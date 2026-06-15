@@ -1,0 +1,1035 @@
+"use client";
+
+import Link from "next/link";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiJson } from "@/lib/api";
+import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
+import { BalancedCardTabs } from "@/components/BalancedCardTabs";
+import { EvidenceModal } from "@/components/EvidenceModal";
+import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
+import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
+
+type Me = {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  staffScorecardTier?: "TopManagement" | "Middle" | "Normal";
+};
+
+type StrategicPeriod = { id: string; name: string; startYear: number; endYear: number };
+type Fy = { id: string; year: number; isActive?: boolean; strategicPeriod?: StrategicPeriod };
+
+type UserOption = {
+  id: string;
+  name: string;
+  email?: string;
+  department?: { id: string; name: string } | null;
+  role?: string | null;
+  staffScorecardTier?: string | null;
+};
+
+type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
+
+type InitiativeRow = {
+  id: string;
+  title: string;
+  targetOutput?: number;
+  department?: { id: string; name: string } | null;
+  responsibleUsers?: { user: { id: string; name: string; email?: string } }[];
+};
+
+type IndividualAssignment = {
+  id: string;
+  departmentKpiId?: string;
+  weight: number;
+  targetOutput: number;
+  isProcessOwner: boolean;
+  perspective: Perspective;
+  measure: "Number" | "Percentage" | "Currency";
+  department: string;
+  no: number;
+  srNo?: string | null;
+  corporateKpiId: string;
+  corporateTitle: string;
+  corporateTargetOutput: number;
+  strategicObjective?: string | null;
+  specificObjective?: string | null;
+  kpiTitle: string;
+  initiativeId?: string | null;
+  initiativeTitle?: string | null;
+  initiativeTargetOutput?: number | null;
+  owningDepartment?: { id: string; name: string } | null;
+  responsibleUsers?: { user: { id: string; name: string; email?: string } }[];
+  initiative?: InitiativeRow | null;
+  initiatives?: InitiativeRow[];
+  risks?: { id: string; title: string }[];
+};
+
+type WeightBudget = {
+  staffScorecardTier: "TopManagement" | "Middle" | "Normal";
+  targetUser?: {
+    id: string;
+    name: string;
+    email: string;
+    role: string | null;
+    staffScorecardTier: "TopManagement" | "Middle" | "Normal";
+  };
+  currentPerspectiveSums: Record<string, number>;
+  targetPerspectiveWeights: Record<string, number>;
+  byPerspective: Record<string, { sum: number; target: number; delta: number }>;
+  totalLineWeight: number;
+  validation: { ok: boolean; errors: string[] };
+  assignments: IndividualAssignment[];
+};
+
+type Goal = { id: string; title?: string; fiscalYearId: string };
+type StrategicObjectiveRef = { id: string; title: string; goalId: string };
+type StrategicOutcomeRef = { id: string; title: string; strategicObjectiveId: string };
+type KeyStrategicActionRef = { id: string; title: string; strategicOutcomeId: string };
+
+const PERSPECTIVE_ORDER: readonly Perspective[] = ["Financial", "Customer", "InternalProcess", "LearningAndGrowth"];
+
+const PERSP_LABEL: Record<Perspective, string> = {
+  Financial: "Financial",
+  Customer: "Customer",
+  InternalProcess: "Internal process",
+  LearningAndGrowth: "Learning & growth"
+};
+
+const PERSPECTIVE_STYLES: Record<
+  Perspective,
+  {
+    /** Card surface (light tint) for summary rows */
+    surface: string;
+    /** Header row inside the perspective table */
+    header: string;
+    /** Border tint for the perspective card */
+    border: string;
+    /** Pill text colour for the perspective label */
+    pillText: string;
+    /** Solid swatch for legend / icons */
+    swatch: string;
+  }
+> = {
+  Financial: {
+    surface: "bg-sky-50",
+    header: "bg-sky-100",
+    border: "border-sky-200",
+    pillText: "text-sky-900",
+    swatch: "bg-sky-400"
+  },
+  Customer: {
+    surface: "bg-emerald-50",
+    header: "bg-emerald-100",
+    border: "border-emerald-200",
+    pillText: "text-emerald-900",
+    swatch: "bg-emerald-400"
+  },
+  InternalProcess: {
+    surface: "bg-amber-50",
+    header: "bg-amber-100",
+    border: "border-amber-200",
+    pillText: "text-amber-900",
+    swatch: "bg-amber-400"
+  },
+  LearningAndGrowth: {
+    surface: "bg-violet-50",
+    header: "bg-violet-100",
+    border: "border-violet-200",
+    pillText: "text-violet-900",
+    swatch: "bg-violet-400"
+  }
+};
+
+/** Matches API `staffTierPolicy` — perspective sums vs tier targets. */
+const WEIGHT_TOLERANCE = 0.02;
+const MIN_LINE_WEIGHT_PCT = 0.1;
+
+export default function IndividualScorecardPage() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Reference data
+  const [fys, setFys] = useState<Fy[]>([]);
+  const [fyId, setFyId] = useState("");
+  const [users, setUsers] = useState<UserOption[]>([]);
+  const [selectedUserId, setSelectedUserId] = useState("");
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [objectives, setObjectives] = useState<StrategicObjectiveRef[]>([]);
+  const [strategicOutcomes, setStrategicOutcomes] = useState<StrategicOutcomeRef[]>([]);
+  const [keyStrategicActions, setKeyStrategicActions] = useState<KeyStrategicActionRef[]>([]);
+
+  // Budget and edits
+  const [budget, setBudget] = useState<WeightBudget | null>(null);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [draftByAssignmentId, setDraftByAssignmentId] = useState<Record<string, { weight: string; targetOutput: string }>>({});
+  const [savingRedistribution, setSavingRedistribution] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
+
+  // Modals & expansion
+  const [objectiveDetailsRow, setObjectiveDetailsRow] = useState<IndividualAssignment | null>(null);
+  const [responsibilityDetailsRow, setResponsibilityDetailsRow] = useState<IndividualAssignment | null>(null);
+  const [evidenceModal, setEvidenceModal] = useState<{
+    departmentKpiId: string;
+    kpiTitle: string;
+  } | null>(null);
+  const isElevated = roleHasAtLeast(me?.role, "Manager");
+  const normalizedRole = normalizeAppRole(me?.role);
+  const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
+  // Anyone (Employee, Manager, CEO, SystemAdmin) can edit weights on their OWN card.
+  // Elevated roles viewing someone else's card stay read-only.
+  const canEdit = viewingSelf;
+
+  const loadInitial = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const user = await apiJson<Me>("/api/auth/me");
+      const elevated = roleHasAtLeast(user.role, "Manager");
+      const [fyRows, goalRows, objectiveRows, outcomeRows, actionRows, userRows] = await Promise.all([
+        apiJson<Fy[]>(`/api/ref/fiscal-years${elevated ? "?all=1" : ""}`),
+        apiJson<Goal[]>("/api/ref/goals").catch(() => [] as Goal[]),
+        apiJson<StrategicObjectiveRef[]>("/api/ref/strategic-objectives").catch(() => [] as StrategicObjectiveRef[]),
+        apiJson<StrategicOutcomeRef[]>("/api/ref/strategic-outcomes").catch(() => [] as StrategicOutcomeRef[]),
+        apiJson<KeyStrategicActionRef[]>("/api/ref/key-strategic-actions").catch(() => [] as KeyStrategicActionRef[]),
+        elevated
+          ? apiJson<UserOption[]>("/api/ref/user-options").catch(() => [] as UserOption[])
+          : Promise.resolve([] as UserOption[])
+      ]);
+      setMe(user);
+      setFys(fyRows);
+      setGoals(goalRows);
+      setObjectives(objectiveRows);
+      setStrategicOutcomes(outcomeRows);
+      setKeyStrategicActions(actionRows);
+      setUsers(userRows);
+      setFyId((prev) => {
+        if (prev && fyRows.some((row) => row.id === prev)) return prev;
+        return fyRows.find((row) => row.isActive)?.id ?? fyRows[0]?.id ?? "";
+      });
+      setSelectedUserId(user.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadBudget = useCallback(async (userId: string, yearId: string) => {
+    if (!userId || !yearId) {
+      setBudget(null);
+      return;
+    }
+    setBudgetError(null);
+    try {
+      const b = await apiJson<WeightBudget>(
+        `/api/users/${userId}/scorecard-weight-budget?fiscalYearId=${encodeURIComponent(yearId)}`
+      );
+      setBudget(b);
+    } catch (e) {
+      setBudget(null);
+      setBudgetError((e as Error).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadInitial();
+    });
+  }, [loadInitial]);
+
+  useEffect(() => {
+    if (!selectedUserId || !fyId) return;
+    queueMicrotask(() => {
+      void loadBudget(selectedUserId, fyId);
+    });
+  }, [selectedUserId, fyId, loadBudget]);
+
+  const assignmentsByPerspective = useMemo(() => {
+    const grouped = new Map<Perspective, IndividualAssignment[]>();
+    for (const p of PERSPECTIVE_ORDER) grouped.set(p, []);
+    for (const row of budget?.assignments ?? []) {
+      grouped.set(row.perspective, [...(grouped.get(row.perspective) ?? []), row]);
+    }
+    return grouped;
+  }, [budget]);
+
+  /**
+   * Groups the per-user initiative assignments by their parent corporate KPI, per
+   * perspective. The order of groups is determined by the lowest `no` of any child
+   * row, so the table stays stable across renders.
+   */
+  const groupedByPerspectiveAndKpi = useMemo(() => {
+    const result = new Map<Perspective, Array<{ corporateKpiId: string; children: IndividualAssignment[] }>>();
+    for (const p of PERSPECTIVE_ORDER) result.set(p, []);
+    for (const p of PERSPECTIVE_ORDER) {
+      const items = assignmentsByPerspective.get(p) ?? [];
+      const byKpi = new Map<string, IndividualAssignment[]>();
+      for (const row of items) {
+        const list = byKpi.get(row.corporateKpiId) ?? [];
+        list.push(row);
+        byKpi.set(row.corporateKpiId, list);
+      }
+      const groups = Array.from(byKpi.entries()).map(([corporateKpiId, children]) => ({
+        corporateKpiId,
+        children: [...children].sort((a, b) => (a.initiativeTitle ?? "").localeCompare(b.initiativeTitle ?? ""))
+      }));
+      groups.sort((a, b) => {
+        const aMin = Math.min(...a.children.map((row) => row.no));
+        const bMin = Math.min(...b.children.map((row) => row.no));
+        return aMin - bMin;
+      });
+      result.set(p, groups);
+    }
+    return result;
+  }, [assignmentsByPerspective]);
+
+  /** Sum of a number-string drafts (used to roll up children into a parent total). */
+  const sumNumberDrafts = (values: Array<string | number | null | undefined>) =>
+    values.reduce<number>((acc, raw) => acc + (Number.isFinite(Number(raw)) ? Number(raw) : 0), 0);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      if (!budget) {
+        setDraftByAssignmentId({});
+        return;
+      }
+      setDraftByAssignmentId(
+        budget.assignments.reduce<Record<string, { weight: string; targetOutput: string }>>((acc, row) => {
+          acc[row.id] = { weight: String(row.weight), targetOutput: String(row.targetOutput) };
+          return acc;
+        }, {})
+      );
+    });
+  }, [budget]);
+
+  const draftTotalWeight = useMemo(() => {
+    if (!budget) return 0;
+    return budget.assignments.reduce(
+      (sum, row) => sum + Number(draftByAssignmentId[row.id]?.weight ?? row.weight),
+      0
+    );
+  }, [budget, draftByAssignmentId]);
+
+  /** Draft sum of line weights per perspective (for tier “exceeded” notices). */
+  const draftWeightSumByPerspective = useMemo(() => {
+    const sums: Record<Perspective, number> = {
+      Financial: 0,
+      Customer: 0,
+      InternalProcess: 0,
+      LearningAndGrowth: 0
+    };
+    for (const row of budget?.assignments ?? []) {
+      const w = Number(draftByAssignmentId[row.id]?.weight ?? row.weight);
+      sums[row.perspective] += Number.isFinite(w) ? w : 0;
+    }
+    return sums;
+  }, [budget, draftByAssignmentId]);
+
+  const perspectiveWeightExceeded = useCallback(
+    (p: Perspective) => {
+      const target = budget?.targetPerspectiveWeights[p] ?? 0;
+      const sum = draftWeightSumByPerspective[p];
+      return sum > target + WEIGHT_TOLERANCE;
+    },
+    [budget, draftWeightSumByPerspective]
+  );
+
+  const isLineWeightInvalid = useCallback(
+    (row: IndividualAssignment) => {
+      const w = Number(draftByAssignmentId[row.id]?.weight ?? row.weight);
+      return !Number.isFinite(w) || w < MIN_LINE_WEIGHT_PCT;
+    },
+    [draftByAssignmentId]
+  );
+
+  const hasInvalidWeights = useMemo(() => {
+    if (!budget) return false;
+    return budget.assignments.some((row) => isLineWeightInvalid(row));
+  }, [budget, isLineWeightInvalid]);
+
+  /** True when any draft weight or target output differs from persisted values. */
+  const hasUnsavedEdits = useMemo(() => {
+    if (!budget) return false;
+    return budget.assignments.some((row) => {
+      const d = draftByAssignmentId[row.id];
+      if (!d) return false;
+      const dw = Math.round(Number(d.weight) * 10) / 10;
+      const rw = Math.round(Number(row.weight) * 10) / 10;
+      const dt = Number(d.targetOutput);
+      const rt = Number(row.targetOutput);
+      if (Number.isFinite(dw) && dw !== rw) return true;
+      if (Number.isFinite(dt) && Number.isFinite(rt) && Math.abs(dt - rt) > 0.0001) return true;
+      return false;
+    });
+  }, [budget, draftByAssignmentId]);
+
+  const saveRedistribution = useCallback(async () => {
+    if (!budget || !fyId || !selectedUserId) return;
+    setSavingRedistribution(true);
+    setSaveMessage(null);
+    setBudgetError(null);
+    try {
+      await apiJson(`/api/users/${selectedUserId}/scorecard-assignments/redistribute`, {
+        method: "PUT",
+        body: JSON.stringify({
+          fiscalYearId: fyId,
+          assignments: budget.assignments.map((row) => ({
+            id: row.id,
+            weight: Math.round(Number(draftByAssignmentId[row.id]?.weight ?? row.weight) * 10) / 10,
+            targetOutput: Number(
+              Number(draftByAssignmentId[row.id]?.targetOutput ?? row.targetOutput).toFixed(4)
+            )
+          }))
+        })
+      });
+      await loadBudget(selectedUserId, fyId);
+      setSaveMessage("Changes saved.");
+    } catch (e) {
+      setBudgetError((e as Error).message);
+    } finally {
+      setSavingRedistribution(false);
+    }
+  }, [budget, draftByAssignmentId, fyId, loadBudget, selectedUserId]);
+
+  useEffect(() => {
+    if (!canEdit || !budget || savingRedistribution || hasInvalidWeights || !hasUnsavedEdits) {
+      return;
+    }
+    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void saveRedistribution();
+    }, 1000);
+    return () => {
+      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [
+    budget,
+    canEdit,
+    draftByAssignmentId,
+    hasInvalidWeights,
+    hasUnsavedEdits,
+    saveRedistribution,
+    savingRedistribution
+  ]);
+
+  const objectiveDetails = useMemo(() => {
+    if (!objectiveDetailsRow) return null;
+    const objective =
+      objectives.find(
+        (item) => item.title.trim().toLowerCase() === (objectiveDetailsRow.strategicObjective ?? "").trim().toLowerCase()
+      ) ?? null;
+    const goal = objective ? goals.find((item) => item.id === objective.goalId) : null;
+    const relatedOutcomes = objective ? strategicOutcomes.filter((item) => item.strategicObjectiveId === objective.id) : [];
+    const selectedOutcome = relatedOutcomes[0];
+    const relatedActions = selectedOutcome
+      ? keyStrategicActions.filter((item) => item.strategicOutcomeId === selectedOutcome.id)
+      : [];
+    const selectedAction = relatedActions[0];
+    return {
+      goal: goal?.title || "Not specified",
+      strategicObjective: objectiveDetailsRow.strategicObjective || objective?.title || "Not specified",
+      strategicOutcome: selectedOutcome?.title || "Not specified",
+      keyStrategicAction: selectedAction?.title || "Not specified",
+      kpi: objectiveDetailsRow.specificObjective || objectiveDetailsRow.kpiTitle || "Not specified"
+    };
+  }, [objectiveDetailsRow, goals, objectives, strategicOutcomes, keyStrategicActions]);
+
+  const responsibilityDetails = useMemo(() => {
+    if (!responsibilityDetailsRow) return [];
+    const uniqueById = new Map<string, { id: string; name: string; email?: string }>();
+    const initiativeUsers = responsibilityDetailsRow.initiative?.responsibleUsers ?? [];
+    for (const join of initiativeUsers) uniqueById.set(join.user.id, join.user);
+    if (uniqueById.size === 0) {
+      for (const join of responsibilityDetailsRow.responsibleUsers ?? []) {
+        uniqueById.set(join.user.id, join.user);
+      }
+    }
+    return [...uniqueById.values()];
+  }, [responsibilityDetailsRow]);
+
+  const userPickerOptions = useMemo(() => {
+    if (!isElevated) return [] as UserOption[];
+    // Prioritize Employees, but allow viewing any user's card.
+    const sorted = [...users].sort((a, b) => {
+      const aEmp = a.role === "Employee" ? 0 : 1;
+      const bEmp = b.role === "Employee" ? 0 : 1;
+      if (aEmp !== bEmp) return aEmp - bEmp;
+      return a.name.localeCompare(b.name);
+    });
+    return sorted;
+  }, [isElevated, users]);
+
+  if (loading) {
+    return <p className="text-sm text-slate-600" role="status">Loading individual card access…</p>;
+  }
+
+  if (error || !me) {
+    return (
+      <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-900" role="alert">
+        <p className="font-medium">Could not verify user access</p>
+        <p className="text-sm">{error ?? "Please sign in again."}</p>
+      </div>
+    );
+  }
+
+  // Restrict access: only Employee can view their own card; elevated roles can view any user's card.
+  if (normalizedRole !== "Employee" && !isElevated) {
+    return (
+      <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900" role="region">
+        <p className="font-medium">Individual card access</p>
+        <p className="text-sm">
+          Your current role is <span className="font-semibold">{me.role}</span>. This page is not available for your role.
+        </p>
+        <p className="text-sm">
+          Use <Link href="/corporate-scorecard" className="underline">Corporate card</Link> or{" "}
+          <Link href="/department-scorecards" className="underline">Department card</Link> for shared views.
+        </p>
+      </div>
+    );
+  }
+
+  const targetUser = budget?.targetUser ?? null;
+  const showFloatingSave = canEdit && !!budget && budget.assignments.length > 0;
+  const individualCardPrintRootId = "individual-card-print-root";
+  const selectedFy = fys.find((fy) => fy.id === fyId);
+  const selectedUserOption = users.find((user) => user.id === selectedUserId);
+  const printDepartment =
+    selectedUserOption?.department?.name ??
+    budget?.assignments.find((row) => row.department)?.department ??
+    "—";
+  const printMetadata = {
+    title: "Individual Card",
+    quarter: "Plan phase",
+    userName: targetUser?.name ?? me.name,
+    department: printDepartment,
+    strategicPeriod: selectedFy?.strategicPeriod?.name ?? "—",
+    fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—"
+  };
+
+  return (
+    <>
+    <div className={showFloatingSave ? "space-y-6 pb-28 md:pb-32" : "space-y-6"}>
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold text-slate-900">Individual Card</h1>
+            <p className="mt-2 text-sm text-slate-600">
+              Individual-level planning view of cascaded KPI lines. {canEdit
+                ? "Each initiative line needs a weight of at least 0.1%. Aim for 100% total across all lines; changes auto-save after you edit."
+                : "Read-only view of the selected user's individual card."}
+            </p>
+          </div>
+          {budget && budget.assignments.length > 0 ? (
+            <ScorecardPdfExportButton
+              rootId={individualCardPrintRootId}
+              documentTitle={`Individual Card ${targetUser?.name ?? me.name} FY ${fys.find((fy) => fy.id === fyId)?.year ?? ""}`}
+            />
+          ) : null}
+        </div>
+        <BalancedCardTabs active="individual" />
+      </section>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h2 className="text-lg font-semibold text-slate-900">Filters</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Choose a fiscal year{isElevated ? " and a user" : ""} to view individual KPI lines.
+        </p>
+        <div className={`mt-4 grid gap-3 ${isElevated ? "sm:grid-cols-2" : ""}`}>
+          {isElevated ? (
+            <label className="text-sm">
+              <span className="mb-1 block text-slate-700">User</span>
+              <select
+                className="w-full rounded-md border border-slate-300 px-3 py-2"
+                value={selectedUserId}
+                onChange={(e) => setSelectedUserId(e.target.value)}
+              >
+                <option value={me.id}>{me.name} (you)</option>
+                {userPickerOptions
+                  .filter((u) => u.id !== me.id)
+                  .map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.name}
+                      {user.role ? ` — ${user.role}` : ""}
+                      {user.department?.name ? ` · ${user.department.name}` : ""}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          ) : null}
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-700">Fiscal year</span>
+            <select
+              className="w-full rounded-md border border-slate-300 px-3 py-2"
+              value={fyId}
+              onChange={(e) => setFyId(e.target.value)}
+            >
+              {fys.length === 0 ? <option value="">No fiscal years</option> : null}
+              {fys.map((fy) => (
+                <option key={fy.id} value={fy.id}>
+                  FY {fy.year}
+                  {fy.isActive ? " (active)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {!canEdit && targetUser && !viewingSelf ? (
+          <p className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+            Read-only view —&nbsp;
+            <span className="font-medium">{targetUser.name}</span>
+            {targetUser.role ? ` (${targetUser.role})` : ""}. Only the assigned employee can edit their own line weights.
+          </p>
+        ) : null}
+      </section>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h2 className="text-lg font-semibold text-slate-900">Perspective Weight Distribution</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Each perspective has a target percentage of total weight set by the scorecard tier.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {PERSPECTIVE_ORDER.map((p) => {
+            const style = PERSPECTIVE_STYLES[p];
+            const row = budget?.byPerspective[p];
+            return (
+              <div key={p} className={`rounded-lg border ${style.border} ${style.surface} p-3`}>
+                <div className="flex items-center gap-2">
+                  <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
+                  <p className={`text-xs font-semibold uppercase tracking-wide ${style.pillText}`}>
+                    {PERSP_LABEL[p]}
+                  </p>
+                </div>
+                <p className="mt-2 text-sm text-slate-700">
+                  Target:&nbsp;<span className="font-semibold">{row?.target ?? 0}%</span>
+                </p>
+                <p className="text-sm text-slate-700">
+                  Current:&nbsp;<span className="font-semibold">{(row?.sum ?? 0).toFixed(1)}%</span>
+                </p>
+                <p className="text-xs text-slate-600">
+                  Delta:&nbsp;{(row?.delta ?? 0).toFixed(1)}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section id={individualCardPrintRootId} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <ScorecardPrintHeader metadata={printMetadata} />
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold text-slate-900">KPI Lines by Perspective</h2>
+          {canEdit && budget && budget.assignments.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+              <span className="text-slate-700">
+                Total weight (draft):&nbsp;
+                <strong
+                  className={Math.abs(draftTotalWeight - 100) > 0.01 ? "text-amber-700" : "text-emerald-700"}
+                >
+                  {draftTotalWeight.toFixed(1)}%
+                </strong>
+                <span className="ml-1 text-xs text-slate-500">target 100%</span>
+              </span>
+            </div>
+          ) : null}
+        </div>
+        {budgetError ? <p className="mt-2 text-sm text-rose-700">{budgetError}</p> : null}
+        {!budget || budget.assignments.length === 0 ? (
+          <p className="mt-2 text-sm text-slate-600">No KPI assignments for this user in the selected fiscal year.</p>
+        ) : null}
+        {!budget?.validation.ok && budget?.validation.errors?.length ? (
+          <ul className="mt-3 list-disc rounded-md border border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-900">
+            {budget.validation.errors.map((e) => (
+              <li key={e}>{e}</li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="mt-4 space-y-4">
+          {PERSPECTIVE_ORDER.map((perspective) => {
+            const groups = groupedByPerspectiveAndKpi.get(perspective) ?? [];
+            if (groups.length === 0) return null;
+            const style = PERSPECTIVE_STYLES[perspective];
+            const totalInitiatives = groups.reduce((sum, g) => sum + g.children.length, 0);
+            return (
+              <article key={perspective} className={`overflow-hidden rounded-lg border ${style.border}`}>
+                <header
+                  className={`flex flex-col gap-2 border-b ${style.border} ${style.header} px-3 py-2`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className={`flex items-center gap-2 font-semibold ${style.pillText}`}>
+                      <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
+                      {PERSP_LABEL[perspective]}
+                    </h3>
+                    <span className={`text-xs ${style.pillText}`}>
+                      {groups.length} KPI{groups.length === 1 ? "" : "s"} · {totalInitiatives} initiative
+                      {totalInitiatives === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  {perspectiveWeightExceeded(perspective) ? (
+                    <p
+                      className="rounded-md border border-rose-300 bg-rose-50 px-2 py-1.5 text-xs font-medium text-rose-900"
+                      role="alert"
+                    >
+                      Weight exceeded: your lines in this quadrant sum to{" "}
+                      <span className="tabular-nums">{draftWeightSumByPerspective[perspective].toFixed(1)}%</span>,
+                      which is above your tier target of{" "}
+                      <span className="tabular-nums">
+                        {(budget?.targetPerspectiveWeights[perspective] ?? 0).toFixed(1)}%
+                      </span>
+                      .
+                    </p>
+                  ) : null}
+                </header>
+                <div className={`overflow-x-auto ${style.surface}`}>
+                  <table className="w-full min-w-[1100px] table-fixed break-words text-left text-sm">
+                    <thead className={`${style.header}`}>
+                      <tr>
+                        <th className="w-12 p-2 text-left align-top">No.</th>
+                        <th className="w-16 p-2 text-left align-top">SR No.</th>
+                        <th className="w-40 p-2 text-left align-top">Strategic Objective</th>
+                        <th className="p-2 text-left align-top">Specific objective / Initiative</th>
+                        <th className="w-28 p-2 text-left align-top">Department</th>
+                        <th className="w-24 p-2 text-left align-top">Measure</th>
+                        <th className="w-32 p-2 text-left align-top">Target Output</th>
+                        <th className="w-28 whitespace-nowrap p-2 text-left align-top">Weight</th>
+                        <th className="w-32 whitespace-nowrap p-2 text-left align-top">Responsibility</th>
+                        <th className="w-28 p-2 text-left align-top">Evidence</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {groups.map((group) => {
+                        const representative = group.children[0];
+                        const parentTarget = sumNumberDrafts(
+                          group.children.map((row) => draftByAssignmentId[row.id]?.targetOutput ?? row.targetOutput)
+                        );
+                        const parentWeight = sumNumberDrafts(
+                          group.children.map((row) => draftByAssignmentId[row.id]?.weight ?? row.weight)
+                        );
+                        const aggregatedUserIds = new Set<string>();
+                        for (const child of group.children) {
+                          for (const join of child.initiative?.responsibleUsers ?? []) {
+                            aggregatedUserIds.add(join.user.id);
+                          }
+                        }
+                        if (aggregatedUserIds.size === 0) {
+                          for (const join of representative.responsibleUsers ?? []) {
+                            aggregatedUserIds.add(join.user.id);
+                          }
+                        }
+                        const aggregatedUserCount = aggregatedUserIds.size;
+                        return (
+                          <Fragment key={group.corporateKpiId}>
+                            <tr className="border-t border-white/60 bg-white/80 align-top">
+                              <td className="p-2 font-semibold text-slate-900">{representative.no}</td>
+                              <td className="p-2 text-slate-700">{representative.srNo || "—"}</td>
+                              <td className="p-2">
+                                <button
+                                  type="button"
+                                  className="text-left text-indigo-700 underline hover:text-indigo-900"
+                                  onClick={() => setObjectiveDetailsRow(representative)}
+                                >
+                                  {representative.strategicObjective || "Not specified"}
+                                </button>
+                              </td>
+                              <td className="p-2 font-medium text-slate-900">
+                                {representative.specificObjective || representative.corporateTitle}
+                              </td>
+                              <td className="p-2 text-slate-700">
+                                {representative.owningDepartment?.name ?? representative.department}
+                              </td>
+                              <td className="p-2 text-slate-700">{representative.measure}</td>
+                              <td className="p-2 font-semibold text-slate-900 tabular-nums">
+                                {Number(parentTarget.toFixed(4))}
+                              </td>
+                              <td className="p-2 font-semibold text-slate-900 tabular-nums">
+                                {parentWeight.toFixed(1)}%
+                              </td>
+                              <td className="p-2">
+                                <button
+                                  type="button"
+                                  className="text-indigo-700 underline hover:text-indigo-900 disabled:cursor-not-allowed disabled:text-slate-400"
+                                  onClick={() => setResponsibilityDetailsRow(representative)}
+                                  disabled={aggregatedUserCount === 0}
+                                >
+                                  {aggregatedUserCount > 0
+                                    ? `${aggregatedUserCount} user${aggregatedUserCount === 1 ? "" : "s"}`
+                                    : "—"}
+                                </button>
+                              </td>
+                              <td className="p-2 text-xs text-slate-400">—</td>
+                            </tr>
+                            {group.children.map((row) => {
+                              const draft = draftByAssignmentId[row.id];
+                              const initiativeUserCount = new Set(
+                                (row.initiative?.responsibleUsers ?? []).map((j) => j.user.id)
+                              ).size;
+                              const invalidW = isLineWeightInvalid(row);
+                              return (
+                                <tr
+                                  key={row.id}
+                                  className={`border-t border-white/60 bg-white/40 align-top ${
+                                    invalidW ? "outline outline-2 -outline-offset-2 outline-rose-500" : ""
+                                  }`}
+                                >
+                                  <td className="p-2 text-slate-400" />
+                                  <td className="p-2 text-slate-400" />
+                                  <td className="p-2 text-slate-400" />
+                                  <td className="p-2">
+                                    <div className="flex items-start gap-2 pl-6 text-slate-800">
+                                      <span aria-hidden="true" className="select-none text-slate-400">
+                                        ↳
+                                      </span>
+                                      <span>{row.initiativeTitle || "Direct KPI line"}</span>
+                                    </div>
+                                  </td>
+                                  <td className="p-2 text-slate-700">
+                                    {row.initiative?.department?.name ?? row.department}
+                                  </td>
+                                  <td className="p-2 text-slate-700">{row.measure}</td>
+                                  <td className="p-2 tabular-nums">
+                                    {canEdit ? (
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        value={draft?.targetOutput ?? String(row.targetOutput)}
+                                        onChange={(e) =>
+                                          setDraftByAssignmentId((prev) => ({
+                                            ...prev,
+                                            [row.id]: {
+                                              weight: prev[row.id]?.weight ?? String(row.weight),
+                                              targetOutput: e.target.value
+                                            }
+                                          }))
+                                        }
+                                        className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                                      />
+                                    ) : (
+                                      <span className="text-slate-700">
+                                        {row.initiativeTargetOutput ?? row.targetOutput}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="p-2 tabular-nums">
+                                    {canEdit ? (
+                                      <div className="flex items-center gap-1">
+                                        <input
+                                          type="number"
+                                          min={MIN_LINE_WEIGHT_PCT}
+                                          max={100}
+                                          step="0.1"
+                                          value={draft?.weight ?? String(row.weight)}
+                                          onChange={(e) =>
+                                            setDraftByAssignmentId((prev) => ({
+                                              ...prev,
+                                              [row.id]: {
+                                                weight: e.target.value,
+                                                targetOutput: prev[row.id]?.targetOutput ?? String(row.targetOutput)
+                                              }
+                                            }))
+                                          }
+                                          className={`w-full min-w-0 flex-1 rounded border bg-white px-2 py-1 ${
+                                            invalidW ? "border-rose-500" : "border-slate-300"
+                                          }`}
+                                          aria-invalid={invalidW}
+                                        />
+                                        <span>%</span>
+                                      </div>
+                                    ) : (
+                                      <span>{row.weight.toFixed(1)}%</span>
+                                    )}
+                                  </td>
+                                  <td className="p-2">
+                                    <button
+                                      type="button"
+                                      className="text-indigo-700 underline hover:text-indigo-900 disabled:cursor-not-allowed disabled:text-slate-400"
+                                      onClick={() => setResponsibilityDetailsRow(row)}
+                                      disabled={initiativeUserCount === 0}
+                                    >
+                                      {initiativeUserCount > 0
+                                        ? `${initiativeUserCount} user${initiativeUserCount === 1 ? "" : "s"}`
+                                        : "—"}
+                                    </button>
+                                  </td>
+                                  <td className="p-2">
+                                    {row.departmentKpiId ? (
+                                      <button
+                                        type="button"
+                                        className="text-xs font-medium text-indigo-700 hover:underline"
+                                        onClick={() =>
+                                          setEvidenceModal({
+                                            departmentKpiId: row.departmentKpiId!,
+                                            kpiTitle: row.initiativeTitle || row.kpiTitle
+                                          })
+                                        }
+                                      >
+                                        Open evidence
+                                      </button>
+                                    ) : (
+                                      <span className="text-xs text-slate-400">—</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {canEdit ? (
+        <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm" role="region" aria-label="Next action">
+          <h2 className="text-base font-semibold text-emerald-950">Open staff workspace</h2>
+          <p className="mt-1 text-sm text-emerald-950">Enter monthly values and evidence on your assigned KPIs.</p>
+          <Link
+            href="/staff"
+            className="mt-3 inline-flex rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800"
+          >
+            Open individual workspace
+          </Link>
+        </section>
+      ) : null}
+
+      {objectiveDetailsRow ? (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="objective-details-title"
+        >
+          <div className="w-full max-w-xl rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h3 id="objective-details-title" className="text-lg font-semibold text-slate-900">
+                  Strategy details
+                </h3>
+                <p className="mt-1 text-sm text-slate-600">Context for this individual KPI line.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setObjectiveDetailsRow(null)}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+            <dl className="space-y-2 text-sm">
+              <div className="rounded-md border border-emerald-300 bg-emerald-50/40 px-3 py-2">
+                <dt className="font-medium text-emerald-800">Goal</dt>
+                <dd className="text-slate-900">{objectiveDetails?.goal ?? "Not specified"}</dd>
+              </div>
+              <div className="rounded-md border border-blue-300 bg-blue-50/40 px-3 py-2">
+                <dt className="font-medium text-blue-800">Strategic Objective</dt>
+                <dd className="text-slate-900">{objectiveDetails?.strategicObjective ?? "Not specified"}</dd>
+              </div>
+              <div className="rounded-md border border-purple-300 bg-purple-50/40 px-3 py-2">
+                <dt className="font-medium text-purple-800">Strategic Outcome</dt>
+                <dd className="text-slate-900">{objectiveDetails?.strategicOutcome ?? "Not specified"}</dd>
+              </div>
+              <div className="rounded-md border border-amber-300 bg-amber-50/40 px-3 py-2">
+                <dt className="font-medium text-amber-800">Key Strategic Action</dt>
+                <dd className="text-slate-900">{objectiveDetails?.keyStrategicAction ?? "Not specified"}</dd>
+              </div>
+              <div className="rounded-md border border-rose-300 bg-rose-50/40 px-3 py-2">
+                <dt className="font-medium text-rose-800">KPI</dt>
+                <dd className="text-slate-900">{objectiveDetails?.kpi ?? "Not specified"}</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      ) : null}
+
+      {responsibilityDetailsRow ? (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="responsibility-details-title"
+        >
+          <div className="w-full max-w-xl rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h3 id="responsibility-details-title" className="text-lg font-semibold text-slate-900">
+                  Responsibility details
+                </h3>
+                <p className="mt-1 text-sm text-slate-600">Users assigned to this KPI line.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResponsibilityDetailsRow(null)}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+            </div>
+            {responsibilityDetails.length > 0 ? (
+              <ul className="space-y-2">
+                {responsibilityDetails.map((user) => (
+                  <li key={user.id} className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+                    <p className="text-sm font-medium text-slate-900">{user.name}</p>
+                    {user.email ? <p className="text-xs text-slate-600">{user.email}</p> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-slate-500">No users assigned.</p>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+
+    {showFloatingSave ? (
+      <div
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-[90] flex justify-end p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6"
+        aria-live="polite"
+      >
+        <div className="pointer-events-auto flex max-w-[min(100vw-2rem,22rem)] flex-col gap-2 rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-xl backdrop-blur-md sm:max-w-none sm:flex-row sm:items-center sm:gap-4">
+          <div className="text-xs text-slate-600 sm:text-sm">
+            <span className="font-medium text-slate-900">Draft total</span>{" "}
+            <span className={`tabular-nums ${hasInvalidWeights ? "font-semibold text-rose-600" : "text-slate-800"}`}>
+              {draftTotalWeight.toFixed(1)}%
+            </span>
+            {hasInvalidWeights ? (
+              <span className="mt-1 block text-rose-700">Each line weight must be at least 0.1%.</span>
+            ) : null}
+            {saveMessage && !hasInvalidWeights ? (
+              <span className="mt-1 block text-emerald-700">{saveMessage}</span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={() => void saveRedistribution()}
+            disabled={savingRedistribution || !hasUnsavedEdits || hasInvalidWeights}
+            className="shrink-0 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-md transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {savingRedistribution ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      </div>
+    ) : null}
+
+    {evidenceModal && fyId ? (
+      <EvidenceModal
+        open
+        onClose={() => setEvidenceModal(null)}
+        departmentKpiId={evidenceModal.departmentKpiId}
+        fiscalYearId={fyId}
+        viewerUserId={selectedUserId || me?.id || ""}
+        kpiTitle={evidenceModal.kpiTitle}
+        canEdit={canEdit}
+      />
+    ) : null}
+    </>
+  );
+}

@@ -1,0 +1,549 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Measure {
+  Percentage
+  Number
+  Currency
+}
+
+enum BalancedScorecardPerspective {
+  Financial
+  Customer
+  InternalProcess
+  LearningAndGrowth
+}
+
+enum ScorecardStatus {
+  Draft
+  Submitted
+  Moderated
+  Approved
+  Locked
+}
+
+enum ReminderDigestMode {
+  single
+  daily_digest
+  weekly_digest
+}
+
+enum ReminderFrequency {
+  daily
+  weekly
+  monthly
+  custom
+}
+
+enum ReminderDeliveryStatus {
+  queued
+  sent
+  failed
+}
+
+enum StaffScorecardTier {
+  TopManagement
+  Middle
+  Normal
+}
+
+enum KpiApplicabilityScope {
+  SelectedDepartments
+  AllDepartments
+  OrganizationWide
+}
+
+enum PreliminaryReviewStatus {
+  Open
+  Closed
+}
+
+enum AppNotificationType {
+  ReviewSubmitted
+  ReviewClosed
+  ReviewReopened
+  ReviewComment
+  ReviewUpdated
+}
+
+model Role {
+  id    String @id @default(cuid())
+  name  String @unique
+  users User[]
+}
+
+model User {
+  id                 String                 @id @default(cuid())
+  email              String                 @unique
+  name               String
+  passwordHash       String?
+  roleId             String
+  role               Role                   @relation(fields: [roleId], references: [id])
+  staffScorecardTier StaffScorecardTier     @default(Normal)
+  /// Home / primary org unit (e.g. for scoping, responsibility groupings)
+  departmentId      String?
+  department         Department?            @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  assignments        IndividualKPICascaded[]
+  reminderPreference ReminderPreference?
+  corporateKpiResponsibilities CorporateKpiResponsibleUser[]
+  corporateKpiInitiativeResponsibilities CorporateKpiInitiativeResponsibleUser[]
+  authoredPreliminaryReviews PreliminaryReview[] @relation("PreliminaryReviewAuthor")
+  preliminaryReviewComments  PreliminaryReviewComment[] @relation("PreliminaryReviewCommentAuthor")
+  notifications              AppNotification[]
+  moderatedScorecards          IndividualScorecardSelfAssessment[] @relation("ScorecardModerator")
+}
+
+model Department {
+  id                 String                  @id @default(cuid())
+  name               String                  @unique
+  parentDepartmentId String?
+  parentDepartment   Department?             @relation("DepartmentHierarchy", fields: [parentDepartmentId], references: [id])
+  childDepartments   Department[]            @relation("DepartmentHierarchy")
+  cascadedKpi        DepartmentKPICascaded[]
+  owningCorporateKpis CorporateKPI[]         @relation("CorporateKPICOwningDepartment")
+  applicableCorporateKpis CorporateKpiApplicableDepartment[]
+  initiativeCorporateKpis CorporateKpiInitiative[]
+  users                   User[]
+}
+
+model FiscalYear {
+  id                   String                 @id @default(cuid())
+  year                 Int                    @unique
+  isActive             Boolean                @default(true)
+  startMonth           Int                    @default(7)
+  endMonth             Int                    @default(6)
+  strategicPeriodId    String
+  goal                 String
+  strategicObjective   String
+  strategicOutcome     String
+  keyStrategicAction   String
+  kpi                  String
+  strategicPeriod      StrategicPeriod        @relation(fields: [strategicPeriodId], references: [id])
+  goals                Goal[]
+  corporateKpis        CorporateKPI[]
+  individualAssignments IndividualKPICascaded[]
+  strategicKpis        StrategicKPI[]
+}
+
+model StrategicPeriod {
+  id          String       @id @default(cuid())
+  name        String
+  isActive    Boolean      @default(true)
+  startYear   Int
+  endYear     Int
+  startMonth  Int          @default(7)
+  endMonth    Int          @default(6)
+  fiscalYears FiscalYear[]
+  goals       Goal[]
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@unique([startYear, endYear])
+}
+
+model Goal {
+  id                String               @id @default(cuid())
+  title             String
+  strategicPeriodId String
+  fiscalYearId      String
+  strategicPeriod   StrategicPeriod      @relation(fields: [strategicPeriodId], references: [id], onDelete: Cascade)
+  fiscalYear        FiscalYear           @relation(fields: [fiscalYearId], references: [id], onDelete: Restrict)
+  objectives        StrategicObjective[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@unique([fiscalYearId, title])
+}
+
+model StrategicObjective {
+  id        String             @id @default(cuid())
+  title     String
+  goalId    String
+  goal      Goal               @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  outcomes  StrategicOutcome[]
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  @@unique([goalId, title])
+}
+
+model StrategicOutcome {
+  id                 String               @id @default(cuid())
+  title              String
+  strategicObjectiveId String
+  strategicObjective StrategicObjective   @relation(fields: [strategicObjectiveId], references: [id], onDelete: Cascade)
+  keyActions         KeyStrategicAction[]
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  @@unique([strategicObjectiveId, title])
+}
+
+model KeyStrategicAction {
+  id                String          @id @default(cuid())
+  title             String
+  strategicOutcomeId String
+  strategicOutcome  StrategicOutcome @relation(fields: [strategicOutcomeId], references: [id], onDelete: Cascade)
+  kpis              StrategicKPI[]
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@unique([strategicOutcomeId, title])
+}
+
+model StrategicKPI {
+  id                 String             @id @default(cuid())
+  title              String
+  timeframe          String?
+  keyStrategicActionId String
+  fiscalYearId       String
+  keyStrategicAction KeyStrategicAction @relation(fields: [keyStrategicActionId], references: [id], onDelete: Cascade)
+  fiscalYear         FiscalYear         @relation(fields: [fiscalYearId], references: [id], onDelete: Restrict)
+  /// When set, this hierarchy row is the strategy-tree view of a corporate BSC KPI; delete the corporate KPI to remove both.
+  corporateKpiId     String?            @unique
+  corporateKpi       CorporateKPI?      @relation("StrategicKpiToCorporateKpi", fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  /// When set, this StrategicKPI is a child KPI nested under another StrategicKPI (a "Specific activity").
+  parentStrategicKpiId String?
+  parentStrategicKpi   StrategicKPI?    @relation("StrategicKpiNesting", fields: [parentStrategicKpiId], references: [id], onDelete: Cascade)
+  childStrategicKpis   StrategicKPI[]   @relation("StrategicKpiNesting")
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@unique([keyStrategicActionId, parentStrategicKpiId, title])
+}
+
+model CorporateKPI {
+  id                            String                 @id @default(cuid())
+  no                            Int                    @unique @default(autoincrement())
+  srNo                          String?
+  title                         String
+  strategicObjective            String
+  specificObjective             String
+  perspective                   BalancedScorecardPerspective
+  measure                       Measure
+  targetOutput                  Float
+  weight                        Float
+  fiscalYearId                  String
+  fiscalYear                    FiscalYear             @relation(fields: [fiscalYearId], references: [id])
+  owningDepartmentId            String?
+  owningDepartment              Department?            @relation("CorporateKPICOwningDepartment", fields: [owningDepartmentId], references: [id], onDelete: SetNull)
+  applicabilityScope            KpiApplicabilityScope  @default(SelectedDepartments)
+  applicableDepartments         CorporateKpiApplicableDepartment[]
+  useCanonicalFinancialValues  Boolean                 @default(false)
+  financialValues               FinancialKPIValue[]
+  createdAt                     DateTime               @default(now())
+  updatedAt                     DateTime               @updatedAt
+  departmentKpis                DepartmentKPICascaded[]
+  linkedFromStrategicKpi         StrategicKPI?          @relation("StrategicKpiToCorporateKpi")
+  responsibleUsers               CorporateKpiResponsibleUser[]
+  initiatives                    CorporateKpiInitiative[]
+  risks                          CorporateKpiRisk[]
+}
+
+model CorporateKpiInitiative {
+  id             String       @id @default(cuid())
+  corporateKpiId String
+  title          String
+  details        String?
+  targetOutput   Float        @default(0)
+  departmentId   String?
+  sortOrder      Int          @default(0)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  corporateKpi   CorporateKPI @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  department     Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  cascadedDepartmentKpis DepartmentKPICascaded[]
+  responsibleUsers CorporateKpiInitiativeResponsibleUser[]
+}
+
+model CorporateKpiInitiativeResponsibleUser {
+  corporateKpiInitiativeId String
+  userId                   String
+  corporateKpiInitiative   CorporateKpiInitiative @relation(fields: [corporateKpiInitiativeId], references: [id], onDelete: Cascade)
+  user                     User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([corporateKpiInitiativeId, userId])
+}
+
+model CorporateKpiRisk {
+  id             String       @id @default(cuid())
+  corporateKpiId String
+  title          String
+  details        String?
+  sortOrder      Int          @default(0)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  corporateKpi   CorporateKPI @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+}
+
+model CorporateKpiResponsibleUser {
+  corporateKpiId String
+  userId         String
+  corporateKpi   CorporateKPI @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([corporateKpiId, userId])
+}
+
+model CorporateKpiApplicableDepartment {
+  corporateKpiId String
+  departmentId   String
+  corporateKpi   CorporateKPI @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  department     Department   @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@id([corporateKpiId, departmentId])
+}
+
+model FinancialKPIValue {
+  id             String        @id @default(cuid())
+  corporateKpiId String
+  month          Int
+  value          Float
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  corporateKpi   CorporateKPI  @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+
+  @@unique([corporateKpiId, month])
+}
+
+model DepartmentKPICascaded {
+  id             String                 @id @default(cuid())
+  corporateKpiId String
+  departmentId   String
+  corporateKpiInitiativeId String
+  targetOutput   Float
+  weight         Float
+  createdAt      DateTime               @default(now())
+  corporateKpi   CorporateKPI           @relation(fields: [corporateKpiId], references: [id])
+  department     Department             @relation(fields: [departmentId], references: [id])
+  initiative     CorporateKpiInitiative @relation(fields: [corporateKpiInitiativeId], references: [id], onDelete: Cascade)
+  individualKpis IndividualKPICascaded[]
+
+  @@unique([corporateKpiId, departmentId, corporateKpiInitiativeId])
+}
+
+model IndividualKPICascaded {
+  id                String                  @id @default(cuid())
+  departmentKpiId   String
+  userId            String
+  fiscalYearId      String
+  targetOutput      Float
+  weight            Float
+  isProcessOwner   Boolean                 @default(false)
+  isActive          Boolean                 @default(true)
+  createdAt         DateTime                @default(now())
+  departmentKpi     DepartmentKPICascaded   @relation(fields: [departmentKpiId], references: [id])
+  user              User                    @relation(fields: [userId], references: [id])
+  fiscalYear        FiscalYear              @relation(fields: [fiscalYearId], references: [id])
+  scorecards        IndividualScorecardSelfAssessment[]
+
+  @@unique([departmentKpiId, userId, fiscalYearId])
+}
+
+model IndividualScorecardSelfAssessment {
+  id                    String         @id @default(cuid())
+  individualKpiId       String         @unique
+  targetOutput          Float
+  weight                Float
+  status                ScorecardStatus @default(Draft)
+  narrative             String?
+  month1                Float          @default(0)
+  month2                Float          @default(0)
+  month3                Float          @default(0)
+  month4                Float          @default(0)
+  month5                Float          @default(0)
+  month6                Float          @default(0)
+  month7                Float          @default(0)
+  month8                Float          @default(0)
+  month9                Float          @default(0)
+  month10               Float          @default(0)
+  month11               Float          @default(0)
+  month12               Float          @default(0)
+  q1Total               Float          @default(0)
+  q2Total               Float          @default(0)
+  q3Total               Float          @default(0)
+  q4Total               Float          @default(0)
+  q1Achieve             Float          @default(0)
+  q2Achieve             Float          @default(0)
+  q3Achieve             Float          @default(0)
+  q4Achieve             Float          @default(0)
+  q1Weighted            Float          @default(0)
+  q2Weighted            Float          @default(0)
+  q3Weighted            Float          @default(0)
+  q4Weighted            Float          @default(0)
+  cumulativeTotal       Float          @default(0)
+  cumulativeAchieve     Float          @default(0)
+  cumulativeWeighted    Float          @default(0)
+  moderatedWeight       Float          @default(0)
+  moderatedMonth1       Float          @default(0)
+  moderatedMonth2       Float          @default(0)
+  moderatedMonth3       Float          @default(0)
+  moderatedMonth4       Float          @default(0)
+  moderatedMonth5       Float          @default(0)
+  moderatedMonth6       Float          @default(0)
+  moderatedMonth7       Float          @default(0)
+  moderatedMonth8       Float          @default(0)
+  moderatedMonth9       Float          @default(0)
+  moderatedMonth10      Float          @default(0)
+  moderatedMonth11      Float          @default(0)
+  moderatedMonth12      Float          @default(0)
+  moderatedQ1Total      Float          @default(0)
+  moderatedQ2Total      Float          @default(0)
+  moderatedQ3Total      Float          @default(0)
+  moderatedQ4Total      Float          @default(0)
+  moderatedQ1Achieve    Float          @default(0)
+  moderatedQ2Achieve    Float          @default(0)
+  moderatedQ3Achieve    Float          @default(0)
+  moderatedQ4Achieve    Float          @default(0)
+  moderatedQ1Weighted   Float          @default(0)
+  moderatedQ2Weighted   Float          @default(0)
+  moderatedQ3Weighted   Float          @default(0)
+  moderatedQ4Weighted   Float          @default(0)
+  moderatedCumulativeTotal    Float    @default(0)
+  moderatedCumulativeAchieve  Float    @default(0)
+  moderatedCumulativeWeighted Float    @default(0)
+  moderatedById             String?
+  moderatedAt               DateTime?
+  updatedAt             DateTime       @updatedAt
+  individualKpi         IndividualKPICascaded @relation(fields: [individualKpiId], references: [id])
+  moderatedBy           User?          @relation("ScorecardModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
+  evidenceArtifacts     EvidenceArtifact[]
+  evidenceNarrative     EvidenceNarrative?
+  preliminaryReviews    PreliminaryReview[]
+}
+
+/// Optional manager feedback / calibration note on an individual scorecard (Check phase).
+model PreliminaryReview {
+  id          String                  @id @default(cuid())
+  scorecardId String
+  authorId    String
+  comment     String
+  status      PreliminaryReviewStatus @default(Open)
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+  scorecard   IndividualScorecardSelfAssessment @relation(fields: [scorecardId], references: [id], onDelete: Cascade)
+  author      User                    @relation("PreliminaryReviewAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  comments    PreliminaryReviewComment[]
+
+  @@index([scorecardId])
+}
+
+model PreliminaryReviewComment {
+  id        String            @id @default(cuid())
+  reviewId  String
+  authorId  String
+  comment   String
+  createdAt DateTime          @default(now())
+  review    PreliminaryReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  author    User              @relation("PreliminaryReviewCommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([reviewId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorRole  String?
+  action     String
+  entityType String
+  entityId   String?
+  beforeJson String?
+  afterJson  String?
+  source     String
+  createdAt  DateTime @default(now())
+}
+
+/// In-app notification delivered to a user (e.g. preliminary review events).
+model AppNotification {
+  id              String              @id @default(cuid())
+  userId          String
+  type            AppNotificationType
+  title           String
+  message         String
+  reviewId        String?
+  scorecardId     String?
+  departmentKpiId String?
+  actorId         String?
+  readAt          DateTime?
+  createdAt       DateTime            @default(now())
+  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, scorecardId])
+  @@index([userId, createdAt])
+}
+
+model EvidenceArtifact {
+  id           String   @id @default(cuid())
+  scorecardId  String
+  fileName     String
+  fileUrl      String
+  mimeType     String?
+  fileHash     String?
+  valid        Boolean  @default(false)
+  complete     Boolean  @default(false)
+  timely       Boolean  @default(false)
+  independent  Boolean  @default(false)
+  confidence   Float    @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  scorecard    IndividualScorecardSelfAssessment @relation(fields: [scorecardId], references: [id], onDelete: Cascade)
+}
+
+model EvidenceNarrative {
+  id               String   @id @default(cuid())
+  scorecardId      String   @unique
+  summary          String
+  blockers         String
+  correctiveAction String
+  timeline         String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  scorecard        IndividualScorecardSelfAssessment @relation(fields: [scorecardId], references: [id], onDelete: Cascade)
+}
+
+model ReminderPreference {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  channel       String   @default("email")
+  enabled       Boolean  @default(true)
+  timezone      String   @default("UTC")
+  language      String   @default("en")
+  digestMode    ReminderDigestMode @default(daily_digest)
+  frequency     ReminderFrequency @default(daily)
+  triggerTypes  String[]
+  sendTimeLocal String   @default("09:00")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  schedules     ReminderSchedule[]
+  dispatchLogs  ReminderDispatchLog[]
+}
+
+model ReminderSchedule {
+  id                   String   @id @default(cuid())
+  reminderPreferenceId String
+  triggerType          String
+  triggerOffsetDays    Int      @default(0)
+  templateId           String?
+  createdAt            DateTime @default(now())
+  reminderPreference   ReminderPreference @relation(fields: [reminderPreferenceId], references: [id], onDelete: Cascade)
+}
+
+model ReminderDispatchLog {
+  id                   String   @id @default(cuid())
+  reminderPreferenceId String
+  recipient            String
+  trigger              String
+  renderedTemplateVersion String?
+  deliveryStatus       ReminderDeliveryStatus @default(queued)
+  sentAt               DateTime?
+  createdAt            DateTime @default(now())
+  reminderPreference   ReminderPreference @relation(fields: [reminderPreferenceId], references: [id], onDelete: Cascade)
+}

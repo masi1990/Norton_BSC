@@ -1,0 +1,6 @@
+-- AlterTable
+ALTER TABLE "FiscalYear" ALTER COLUMN "goal" DROP DEFAULT,
+ALTER COLUMN "strategicObjective" DROP DEFAULT,
+ALTER COLUMN "strategicOutcome" DROP DEFAULT,
+ALTER COLUMN "keyStrategicAction" DROP DEFAULT,
+ALTER COLUMN "kpi" DROP DEFAULT;

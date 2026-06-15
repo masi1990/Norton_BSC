@@ -1,0 +1,2 @@
+-- Intentionally left empty.
+-- Replaced by a later migration to preserve correct migration ordering.

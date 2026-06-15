@@ -1,0 +1,468 @@
+{
+  "info": {
+    "_postman_id": "b6f8b1af-5f7e-4f8a-9a48-0d61a93da2d7",
+    "name": "PMS-BSC MVP Flow",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "MVP end-to-end flow: references -> KPI -> cascade -> assignment -> scorecard update."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3001"
+    },
+    {
+      "key": "adminUserId",
+      "value": "admin-1"
+    },
+    {
+      "key": "pmUserId",
+      "value": "pm-1"
+    },
+    {
+      "key": "staffEmail",
+      "value": "staff1@example.com"
+    },
+    {
+      "key": "staffName",
+      "value": "Staff One"
+    },
+    {
+      "key": "roleId",
+      "value": ""
+    },
+    {
+      "key": "departmentId",
+      "value": ""
+    },
+    {
+      "key": "fiscalYearId",
+      "value": ""
+    },
+    {
+      "key": "userId",
+      "value": ""
+    },
+    {
+      "key": "corporateKpiId",
+      "value": ""
+    },
+    {
+      "key": "departmentKpiId",
+      "value": ""
+    },
+    {
+      "key": "scorecardId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "health"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Create Role (Staff)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set('roleId', body.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{adminUserId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "SystemAdmin"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\":\"Staff\"}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/ref/roles",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "ref",
+            "roles"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Create Department (ICT)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set('departmentId', body.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{adminUserId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "SystemAdmin"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\":\"ICT\"}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/ref/departments",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "ref",
+            "departments"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Create Fiscal Year (2026)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set('fiscalYearId', body.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{adminUserId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "SystemAdmin"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"year\":2026}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/ref/fiscal-years",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "ref",
+            "fiscal-years"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Create User (Staff One)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set('userId', body.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{adminUserId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "SystemAdmin"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"email\":\"{{staffEmail}}\",\"name\":\"{{staffName}}\",\"roleId\":\"{{roleId}}\"}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/ref/users",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "ref",
+            "users"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Create Corporate KPI",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "pm.collectionVariables.set('corporateKpiId', body.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{pmUserId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "PMChampion"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"title\":\"Customer Complaints Resolved\",\"strategicObjective\":\"Improve service\",\"specificObjective\":\"Resolve complaints\",\"measure\":\"Number\",\"targetOutput\":100,\"weight\":20,\"fiscalYearId\":\"{{fiscalYearId}}\"}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/kpis/corporate",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "kpis",
+            "corporate"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Cascade KPI to Department",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "if (Array.isArray(body) && body.length > 0) {",
+              "  pm.collectionVariables.set('departmentKpiId', body[0].id);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{pmUserId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "PMChampion"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"corporateKpiId\":\"{{corporateKpiId}}\",\"departmentIds\":[\"{{departmentId}}\"]}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/kpis/cascade/departments",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "kpis",
+            "cascade",
+            "departments"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Assign KPI to Individual",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{pmUserId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "PMChampion"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"departmentKpiId\":\"{{departmentKpiId}}\",\"userIds\":[\"{{userId}}\"],\"fiscalYearId\":\"{{fiscalYearId}}\"}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/kpis/cascade/individuals",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "kpis",
+            "cascade",
+            "individuals"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Set scorecardId manually",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "health"
+          ]
+        },
+        "description": "Use Prisma Studio to copy scorecard ID, then set collection variable `scorecardId` manually before next request."
+      }
+    },
+    {
+      "name": "Update Scorecard Months (Staff)",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "x-user-id",
+            "value": "{{userId}}"
+          },
+          {
+            "key": "x-user-role",
+            "value": "Staff"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"month1\":10,\"month2\":15,\"month3\":5,\"narrative\":\"Quarter started well\"}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/scorecards/{{scorecardId}}/months",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "scorecards",
+            "{{scorecardId}}",
+            "months"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Get Scorecard",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/scorecards/{{scorecardId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "scorecards",
+            "{{scorecardId}}"
+          ]
+        }
+      }
+    }
+  ]
+}

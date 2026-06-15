@@ -1,0 +1,362 @@
+# PMS-BSC Phased Incremental Implementation Plan
+
+This document groups the work from `summary.md` into an execution-ready phased and incremental plan.
+
+## 1) Implementation Principles
+
+- Deliver in small, reversible increments.
+- Keep backend authorization as source of truth.
+- Preserve login/auth behavior on every increment.
+- Add tests with each increment (not at the end).
+- Prefer compatibility-first migrations (`expand -> migrate -> contract`).
+
+---
+
+## 2) Phase Map (High Level)
+
+### Phase 0 - Foundation and Baseline
+- Objective: stable local environment, baseline auth and navigation working.
+- Output: reproducible startup, known-good test baseline, active context visibility.
+
+### Phase 1 - Core Domain and CRUD Stability
+- Objective: stabilize strategy hierarchy + KPI cascade CRUD and role guards.
+- Output: reliable Plan layer and core Do entry points.
+
+### Phase 2 - Governance and Workflow
+- Objective: harden moderation, approvals, reminders, and audit quality.
+- Output: robust Check/Act governance operations.
+
+### Phase 3 - Reporting and Analytics (Incremental)
+- Objective: ship reports in prioritized waves with role-based access.
+- Output: executive, operations, and audit dashboards.
+
+### Phase 4 - Optimization and Advanced Intelligence
+- Objective: add higher-order analytics and performance improvements.
+- Output: advanced metrics, correlation views, scaling readiness.
+
+---
+
+## 3) Incremental Plan by Phase
+
+## Phase 0 - Foundation and Baseline
+
+### Increment 0.1: Environment Readiness
+- Tasks:
+  - Validate `DATABASE_URL`, `JWT_SECRET`, `NEXT_PUBLIC_API_URL`.
+  - Run `npm install` and `npm run dev:all:clean`.
+  - Verify web (`3000`) and API health (`/health`).
+- Deliverables:
+  - Developer startup checklist verified.
+  - Baseline runbook for local setup.
+- Exit criteria:
+  - Login page accessible.
+  - API reachable and healthy.
+
+### Increment 0.2: Authentication Baseline
+- Tasks:
+  - Validate `/api/auth/login` and `/api/auth/me`.
+  - Verify token storage and Bearer header injection via `apiJson`.
+  - Validate role-based landing behavior.
+- Deliverables:
+  - Auth smoke test evidence.
+  - Known test users/roles documented.
+- Exit criteria:
+  - 401/403/200 cases confirmed for auth-protected routes.
+
+### Increment 0.3: Navigation and Role Access Baseline
+- Tasks:
+  - Validate role visibility via `nav-config`.
+  - Validate backend route guards match nav expectations.
+- Deliverables:
+  - Role-to-page matrix verified.
+- Exit criteria:
+  - No role can access unauthorized backend route.
+
+---
+
+## Phase 1 - Core Domain and CRUD Stability
+
+### Increment 1.1: Strategy Hierarchy Integrity
+- Scope:
+  - Strategic Period -> Fiscal Year -> Goal -> Strategic Objective -> Strategic Outcome -> Key Strategic Action -> Strategic KPI.
+- Tasks:
+  - Validate create/read/update flows for hierarchy entities.
+  - Enforce active period/fiscal year logic.
+  - Add consistency validation where needed.
+- Deliverables:
+  - Stable hierarchy CRUD with guardrails.
+  - Regression tests for hierarchy constraints.
+- Exit criteria:
+  - End-to-end hierarchy creation works without orphan/inconsistent links.
+
+### Increment 1.2: Corporate KPI Foundations
+- Scope:
+  - Corporate KPI creation, ownership, applicability scope, responsible users, financial values.
+- Tasks:
+  - Validate role permissions for KPI creation/editing.
+  - Verify applicable department sync behavior.
+  - Ensure active fiscal year constraints are enforced.
+- Deliverables:
+  - Reliable corporate KPI lifecycle.
+  - API tests for role and validation coverage.
+- Exit criteria:
+  - Corporate KPI operations pass success and failure-path tests.
+
+### Increment 1.3: Cascade to Department and Individual
+- Scope:
+  - Corporate -> Department -> Individual KPI cascade and assignment.
+- Tasks:
+  - Validate cascade materialization behavior.
+  - Validate assigned weights and staff tier weight policy checks.
+  - Ensure assignment changes remain consistent downstream.
+- Deliverables:
+  - Working KPI cascade with consistent totals.
+  - Policy-compliance checks surfaced.
+- Exit criteria:
+  - New/updated corporate KPI reflects correctly in cascaded levels.
+
+### Increment 1.4: Individual Self-Assessment Baseline
+- Scope:
+  - Individual monthly/quarterly/cumulative scorecard capture.
+- Tasks:
+  - Validate self-assessment update lifecycle and status transitions.
+  - Ensure access control for self vs manager/elevated roles.
+- Deliverables:
+  - Stable individual scorecard data entry path.
+- Exit criteria:
+  - Users can submit and retrieve individual scorecards safely.
+
+---
+
+## Phase 2 - Governance and Workflow
+
+### Increment 2.1: Moderation and Status Workflow
+- Tasks:
+  - Validate status transition rules (`Draft -> Submitted -> Moderated/Approved -> Locked`).
+  - Ensure transition checks reject invalid state jumps.
+- Deliverables:
+  - Controlled moderation pipeline.
+- Exit criteria:
+  - Invalid transitions consistently return validation errors.
+
+### Increment 2.2: Audit Trail Hardening
+- Tasks:
+  - Ensure create/update/delete actions write `AuditLog`.
+  - Validate `beforeJson`/`afterJson` quality for critical entities.
+  - Add tests for audit generation on mutating routes.
+- Deliverables:
+  - Auditable change history for governance-critical operations.
+- Exit criteria:
+  - Mutation endpoints produce traceable audit entries.
+
+### Increment 2.3: Evidence Quality and Narrative Governance
+- Tasks:
+  - Validate evidence artifact quality flags and narrative fields.
+  - Introduce minimum completeness checks for selected workflows.
+- Deliverables:
+  - Evidence quality baseline suitable for reporting.
+- Exit criteria:
+  - Missing/invalid evidence can be identified deterministically.
+
+### Increment 2.4: Reminder Pipeline Reliability
+- Tasks:
+  - Validate preference, schedule, and dispatch log consistency.
+  - Add operational checks for failed/queued reminders.
+- Deliverables:
+  - Reliable reminder data flow for engagement analytics.
+- Exit criteria:
+  - Reminder logs are complete and report-ready.
+
+---
+
+## Phase 3 - Reporting and Analytics (Incremental Waves)
+
+### Increment 3.1: Report Platform Foundation
+- Tasks:
+  - Establish report endpoint conventions (`/api/reports/...`).
+  - Implement role-based access for report APIs.
+  - Create shared aggregation/query utilities.
+- Deliverables:
+  - Reusable reporting backend foundation.
+- Exit criteria:
+  - At least one report endpoint shipping with standardized contract.
+
+### Increment 3.2: Phase 1 Report Wave (Quick Wins)
+- Reports:
+  - Strategic Period Performance Summary
+  - Corporate KPI Health Report
+  - Department Scorecard Rollup
+  - Individual KPI Achievement Report
+  - Submission Discipline Report
+  - Audit Overview Dashboard
+  - Privileged Action Report
+  - Change Throughput Report
+  - Reminder Effectiveness Dashboard
+  - Missing Evidence Report
+- Exit criteria:
+  - All Phase 1 reports available with filters and role guards.
+
+### Increment 3.3: Phase 2 Report Wave (Governance)
+- Reports:
+  - Moderation Funnel
+  - PDCA Completion Index
+  - Staff Tier Compliance Report
+  - Manager Accountability Report
+  - Who-Changed-What
+  - Change History by Entity
+  - Sensitive Entity Change
+  - Admin Activity Dashboard
+  - Data Integrity Dashboard
+  - Channel/Frequency Optimization
+- Exit criteria:
+  - Governance/audit dashboard set complete and validated.
+
+### Increment 3.4: Phase 3/4 Report Wave (Optimization + Advanced)
+- Reports:
+  - Cross-Department Comparison
+  - Strategy Alignment
+  - Evidence Quality Scorecard
+  - Behavioral Impact
+  - Corrective Action Effectiveness
+  - Rework Ratio
+  - Lead Time to Stabilization
+  - Policy Violation Signals
+  - Anomaly Report
+  - Evidence-to-Outcome Correlation
+  - KPI impact decomposition
+  - Predictive risk flags
+  - Strategy drift monitor
+- Exit criteria:
+  - Advanced reports available with documented assumptions and performance targets.
+
+---
+
+## Phase 4 - Optimization and Scale
+
+### Increment 4.1: Performance and Cost Optimization
+- Tasks:
+  - Add pre-aggregations/materialized views for heavy reports.
+  - Tune slow queries and index strategy.
+- Exit criteria:
+  - Report latency targets met for default and common filters.
+
+### Increment 4.2: Data Quality and Observability
+- Tasks:
+  - Add analytics QA checks (missing keys, stale data, null spikes).
+  - Add telemetry for report endpoint performance/errors.
+- Exit criteria:
+  - Data quality checks automated and visible.
+
+### Increment 4.3: UX Maturity
+- Tasks:
+  - Improve chart interactions, drilldowns, exports.
+  - Align role journeys with swimlane flow and onboarding docs.
+- Exit criteria:
+  - Consistent report UX across roles and pages.
+
+---
+
+## 4) Cross-Cutting Implementation Tracks
+
+### Track A - Database
+- Maintain schema quality and migration safety.
+- Enforce constraints and relation integrity.
+- Use compatibility migration strategy for breaking changes.
+
+### Track B - Backend
+- Keep guard + validation + DTO patterns consistent.
+- Centralize shared report queries where possible.
+- Ensure all mutating operations remain auditable.
+
+### Track C - Frontend
+- Reuse `apiJson` and existing auth token helpers.
+- Keep role-based navigation and route access coherent.
+- Provide loading/empty/error states for all report pages.
+
+### Track D - Security/Compliance
+- Preserve 401/403 behavior in every increment.
+- Mask sensitive fields in analytics payloads.
+- Restrict audit/report access by role.
+
+### Track E - Testing/Quality
+- API tests for success + validation + authz failures.
+- Smoke tests for login and critical role journeys.
+- Lint and regression checks before each merge.
+
+---
+
+## 5) Implementation Cadence (Suggested)
+
+- Sprint 1: Phase 0 + Phase 1 increments 1.1 and 1.2
+- Sprint 2: Phase 1 increments 1.3 and 1.4 + Phase 2 increment 2.1
+- Sprint 3: Phase 2 increments 2.2 to 2.4
+- Sprint 4: Phase 3 increments 3.1 and 3.2
+- Sprint 5: Phase 3 increment 3.3
+- Sprint 6: Phase 3 increment 3.4
+- Sprint 7+: Phase 4 optimization increments
+
+---
+
+## 6) Exit Criteria by Milestone
+
+### Milestone A (Core Platform Ready)
+- Login/authz stable
+- Strategy hierarchy and KPI cascade stable
+- Individual scorecard workflow stable
+
+### Milestone B (Governance Ready)
+- Moderation workflow enforced
+- Audit trails complete and reliable
+- Evidence/reminder pipelines report-ready
+
+### Milestone C (Analytics Ready)
+- Phase 1 and Phase 2 reports shipped
+- Standard report schema used for each report
+- Role-based report access enforced
+
+### Milestone D (Intelligence Ready)
+- Advanced analytics shipped with defined assumptions
+- Performance and data quality SLAs met
+
+---
+
+## 7) Ready-to-Use Increment Template
+
+Use this for each increment:
+
+```text
+Increment ID:
+Phase:
+Objective:
+
+Scope:
+- DB:
+- Backend:
+- Frontend:
+- Reports (if any):
+
+Dependencies:
+- Prior increments:
+- Data dependencies:
+
+Implementation steps:
+1)
+2)
+3)
+
+Validation:
+- Automated:
+- Manual:
+
+Security checks:
+- 401/403 behavior:
+- Sensitive fields masking:
+
+Deliverables:
+- Files/modules changed:
+- Tests added/updated:
+- Docs updated:
+
+Exit criteria:
+- 
+```

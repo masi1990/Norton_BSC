@@ -1,0 +1,24 @@
+.root {
+  color: #0f172a;
+}
+
+.rootEmbedded {
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  padding: 1rem;
+  box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.06);
+}
+
+.panel {
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px 0 rgb(15 23 42 / 0.06);
+  overflow: hidden;
+}
+
+.tabList {
+  border-bottom: 1px solid #e2e8f0;
+  background-color: rgb(241 245 249 / 0.5);
+}

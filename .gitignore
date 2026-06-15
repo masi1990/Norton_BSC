@@ -1,0 +1,16 @@
+node_modules/
+.tools/
+dist/
+.next/
+out/
+build/
+coverage/
+.DS_Store
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.vercel
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
