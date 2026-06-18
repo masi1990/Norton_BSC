@@ -30,6 +30,44 @@ export async function listDepartmentIdsForAll(): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+export function isLineInitiativeTitle(
+  corporate: { title: string; specificObjective: string | null },
+  initiativeTitle: string
+) {
+  return initiativeTitle === corporate.specificObjective || initiativeTitle === corporate.title;
+}
+
+/** Real child initiatives only — empty when the KPI is a standalone line (placeholder initiative). */
+export function realInitiativesForCorporate<
+  T extends { title: string }
+>(corporate: { title: string; specificObjective: string | null }, initiatives: T[]): T[] {
+  const real = initiatives.filter((row) => !isLineInitiativeTitle(corporate, row.title));
+  return real.length > 0 ? real : [];
+}
+
+/** Removes duplicate auto-created line initiatives left by concurrent cascade calls. */
+async function dedupeStandaloneLineInitiatives(
+  corporate: { id: string; title: string; specificObjective: string },
+  initiatives: Array<{ id: string; title: string }>
+) {
+  const lineRows = initiatives.filter((row) => isLineInitiativeTitle(corporate, row.title));
+  if (lineRows.length <= 1) return;
+  for (const dup of lineRows.slice(1)) {
+    await deleteInitiativeCascadeRecords(dup.id);
+    await prisma.corporateKpiInitiative.delete({ where: { id: dup.id } });
+  }
+}
+
+/** Serial cleanup for standalone KPI lines — call once before parallel user cascades. */
+export async function dedupeCorporateKpiLineInitiatives(corporateKpiId: string): Promise<void> {
+  const corporate = await prisma.corporateKPI.findUnique({
+    where: { id: corporateKpiId },
+    include: { initiatives: { orderBy: { sortOrder: "asc" } } }
+  });
+  if (!corporate) return;
+  await dedupeStandaloneLineInitiatives(corporate, corporate.initiatives);
+}
+
 /**
  * KPI lines without child initiatives still need one initiative row for department/individual
  * cascades (schema requires corporateKpiInitiativeId on DepartmentKPICascaded).
@@ -174,21 +212,17 @@ async function deleteDepartmentKpiCascadeRecords(departmentKpiIds: string[]): Pr
 
   const individualKpis = await prisma.individualKPICascaded.findMany({
     where: { departmentKpiId: { in: departmentKpiIds } },
-    select: {
-      id: true,
-      scorecards: { select: { id: true } }
-    }
+    select: { id: true }
   });
+  const individualKpiIds = individualKpis.map((row) => row.id);
 
-  const scorecardIds = individualKpis.flatMap((row) => row.scorecards.map((scorecard) => scorecard.id));
-  if (scorecardIds.length > 0) {
+  if (individualKpiIds.length > 0) {
+    // Scorecards reference individual KPI rows with ON DELETE RESTRICT — remove them first.
     await prisma.individualScorecardSelfAssessment.deleteMany({
-      where: { id: { in: scorecardIds } }
+      where: { individualKpiId: { in: individualKpiIds } }
     });
-  }
-  if (individualKpis.length > 0) {
     await prisma.individualKPICascaded.deleteMany({
-      where: { id: { in: individualKpis.map((row) => row.id) } }
+      where: { id: { in: individualKpiIds } }
     });
   }
   await prisma.departmentKPICascaded.deleteMany({

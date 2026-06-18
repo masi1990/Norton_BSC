@@ -70,6 +70,37 @@ enum AppNotificationType {
   ReviewReopened
   ReviewComment
   ReviewUpdated
+  IndividualCardSigned
+  IndividualCardReturnedForAmendments
+  IndividualCardManagerApproved
+  IndividualCardCeoApproved
+  IndividualCardAmendmentsAddressed
+  ScorecardSubmitted
+  ScorecardModerated
+  ScorecardApproved
+  ActPerformanceManagerSubmitted
+  ActPerformanceCeoApproved
+  ActPerformanceReturnedForAmendments
+}
+
+enum ActPerformanceDecisionType {
+  PIP
+  IDP
+}
+
+enum ActPerformanceDecisionStatus {
+  PendingManager
+  ManagerSubmitted
+  CeoApproved
+  ReturnedForAmendments
+}
+
+enum IndividualCardSignatureStatus {
+  PendingEmployee
+  EmployeeSigned
+  ManagerApproved
+  CeoApproved
+  ReturnedForAmendments
 }
 
 model Role {
@@ -85,6 +116,8 @@ model User {
   passwordHash       String?
   roleId             String
   role               Role                   @relation(fields: [roleId], references: [id])
+  /// When false, the user may sign in and view records but cannot change data (e.g. after leaving the organisation).
+  isActive           Boolean                @default(true)
   staffScorecardTier StaffScorecardTier     @default(Normal)
   /// Home / primary org unit (e.g. for scoping, responsibility groupings)
   departmentId      String?
@@ -97,6 +130,14 @@ model User {
   preliminaryReviewComments  PreliminaryReviewComment[] @relation("PreliminaryReviewCommentAuthor")
   notifications              AppNotification[]
   moderatedScorecards          IndividualScorecardSelfAssessment[] @relation("ScorecardModerator")
+  individualCardSignatures     IndividualCardSignature[] @relation("IndividualCardSigner")
+  managerApprovedCardSignatures IndividualCardSignature[] @relation("ManagerCardApprover")
+  ceoApprovedCardSignatures    IndividualCardSignature[] @relation("CeoCardApprover")
+  amendmentRequestedCardSignatures IndividualCardSignature[] @relation("AmendmentRequester")
+  actPerformanceDecisions          ActPerformanceDecision[] @relation("ActPerformanceEmployee")
+  managerActPerformanceDecisions   ActPerformanceDecision[] @relation("ActPerformanceManager")
+  ceoActPerformanceDecisions       ActPerformanceDecision[] @relation("ActPerformanceCeo")
+  amendmentActPerformanceDecisions ActPerformanceDecision[] @relation("ActPerformanceAmendmentRequester")
 }
 
 model Department {
@@ -129,6 +170,8 @@ model FiscalYear {
   corporateKpis        CorporateKPI[]
   individualAssignments IndividualKPICascaded[]
   strategicKpis        StrategicKPI[]
+  individualCardSignatures IndividualCardSignature[]
+  actPerformanceDecisions  ActPerformanceDecision[]
 }
 
 model StrategicPeriod {
@@ -446,6 +489,66 @@ model PreliminaryReviewComment {
   @@index([reviewId])
 }
 
+/// Employee acceptance and digital signature on the Plan-phase individual BSC card.
+model IndividualCardSignature {
+  id                  String                        @id @default(cuid())
+  userId              String
+  fiscalYearId        String
+  status              IndividualCardSignatureStatus @default(PendingEmployee)
+  employeeSignedAt    DateTime?
+  employeeSignedName  String?
+  departmentName      String?
+  signatureData       String?
+  managerApprovedAt   DateTime?
+  managerApprovedById String?
+  ceoApprovedAt       DateTime?
+  ceoApprovedById     String?
+  amendmentComments        String?
+  amendmentRequestedAt     DateTime?
+  amendmentRequestedById   String?
+  amendmentReturnStatus    IndividualCardSignatureStatus?
+  amendmentAddressedAt     DateTime?
+  createdAt           DateTime                      @default(now())
+  updatedAt           DateTime                      @updatedAt
+  user                User                          @relation("IndividualCardSigner", fields: [userId], references: [id], onDelete: Cascade)
+  fiscalYear          FiscalYear                    @relation(fields: [fiscalYearId], references: [id], onDelete: Cascade)
+  managerApprovedBy   User?                         @relation("ManagerCardApprover", fields: [managerApprovedById], references: [id], onDelete: SetNull)
+  ceoApprovedBy       User?                         @relation("CeoCardApprover", fields: [ceoApprovedById], references: [id], onDelete: SetNull)
+  amendmentRequestedBy User?                        @relation("AmendmentRequester", fields: [amendmentRequestedById], references: [id], onDelete: SetNull)
+
+  @@unique([userId, fiscalYearId])
+  @@index([fiscalYearId, status])
+}
+
+/// Act-phase performance decision (PIP / IDP) after moderated results — manager proposes, CEO adopts.
+model ActPerformanceDecision {
+  id                       String                       @id @default(cuid())
+  userId                   String
+  fiscalYearId             String
+  selfCumulativeScore      Float
+  moderatedCumulativeScore Float
+  managerDecision          ActPerformanceDecisionType?
+  managerFeedback          String?
+  managerSubmittedAt       DateTime?
+  managerSubmittedById     String?
+  status                   ActPerformanceDecisionStatus @default(PendingManager)
+  ceoComments              String?
+  ceoApprovedAt            DateTime?
+  ceoApprovedById          String?
+  amendmentRequestedAt     DateTime?
+  amendmentRequestedById   String?
+  createdAt                DateTime                     @default(now())
+  updatedAt                DateTime                     @updatedAt
+  user                     User                         @relation("ActPerformanceEmployee", fields: [userId], references: [id], onDelete: Cascade)
+  fiscalYear               FiscalYear                   @relation(fields: [fiscalYearId], references: [id], onDelete: Cascade)
+  managerSubmittedBy       User?                        @relation("ActPerformanceManager", fields: [managerSubmittedById], references: [id], onDelete: SetNull)
+  ceoApprovedBy            User?                        @relation("ActPerformanceCeo", fields: [ceoApprovedById], references: [id], onDelete: SetNull)
+  amendmentRequestedBy     User?                        @relation("ActPerformanceAmendmentRequester", fields: [amendmentRequestedById], references: [id], onDelete: SetNull)
+
+  @@unique([userId, fiscalYearId])
+  @@index([fiscalYearId, status])
+}
+
 model AuditLog {
   id         String   @id @default(cuid())
   actorId    String?
@@ -461,21 +564,25 @@ model AuditLog {
 
 /// In-app notification delivered to a user (e.g. preliminary review events).
 model AppNotification {
-  id              String              @id @default(cuid())
-  userId          String
-  type            AppNotificationType
-  title           String
-  message         String
-  reviewId        String?
-  scorecardId     String?
-  departmentKpiId String?
-  actorId         String?
-  readAt          DateTime?
-  createdAt       DateTime            @default(now())
-  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                        String              @id @default(cuid())
+  userId                    String
+  type                      AppNotificationType
+  title                     String
+  message                   String
+  reviewId                  String?
+  scorecardId               String?
+  departmentKpiId           String?
+  individualCardSignatureId String?
+  actPerformanceDecisionId  String?
+  actorId                   String?
+  readAt                    DateTime?
+  createdAt                 DateTime            @default(now())
+  user                      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, readAt])
   @@index([userId, scorecardId])
+  @@index([userId, individualCardSignatureId])
+  @@index([userId, actPerformanceDecisionId])
   @@index([userId, createdAt])
 }
 

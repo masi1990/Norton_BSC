@@ -11,13 +11,14 @@
     "dev": "npm run -w apps/api dev",
     "dev:web": "npm run -w apps/web dev",
     "dev:all": "concurrently -n api,web -c cyan,magenta \"npm run -w apps/api dev\" \"npm run -w apps/web dev\"",
-    "dev:all:clean": "sh -c 'for port in 3000 3001; do pids=$(lsof -ti tcp:$port 2>/dev/null); if [ -n \"$pids\" ]; then echo \"Killing process(es) on port $port: $pids\"; kill -9 $pids; fi; done; npm run dev:all'",
+    "dev:all:clean": "sh -c 'npm run db:generate && for port in 3000 3001; do pids=$(lsof -ti tcp:$port 2>/dev/null); if [ -n \"$pids\" ]; then echo \"Killing process(es) on port $port: $pids\"; kill -9 $pids; fi; done; npm run dev:all'",
     "test": "npm run -w apps/api test",
     "test:web": "npm run -w apps/web lint",
     "db:generate": "npm run -w apps/api db:generate",
     "db:migrate": "npm run -w apps/api db:migrate",
     "db:migrate:deploy": "npm run -w apps/api db:migrate:deploy",
-    "bootstrap-admin": "npm run -w apps/api bootstrap-admin"
+    "bootstrap-admin": "npm run -w apps/api bootstrap-admin",
+    "postinstall": "npm run db:generate"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",

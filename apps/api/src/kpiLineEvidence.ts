@@ -1,6 +1,5 @@
 import type { Request } from "express";
 import { prisma } from "./prisma.js";
-import { normalizeRoleName } from "./auth.js";
 import { ensureViewerScorecardForKpiLine } from "./scorecardEnsure.js";
 
 export type KpiLineEvidenceArtifact = {
@@ -43,24 +42,14 @@ export type KpiLineEvidenceResponse = {
   artifacts: KpiLineEvidenceArtifact[];
 };
 
-export const userMayAccessKpiLine = async (
-  req: Request,
-  departmentKpiId: string,
-  fiscalYearId: string
-): Promise<boolean> => {
-  if (!req.user) return false;
-  const role = normalizeRoleName(req.user.role);
-  if (role !== "Employee") return true;
-  const assignment = await prisma.individualKPICascaded.findFirst({
-    where: { userId: req.user.id, departmentKpiId, fiscalYearId, isActive: true }
-  });
-  return !!assignment;
-};
+/** Any signed-in user may view team evidence on a KPI line. */
+export const userMayAccessKpiLine = async (req: Request, _departmentKpiId: string, _fiscalYearId: string) =>
+  !!req.user;
 
 export const loadKpiLineEvidence = async (input: {
   departmentKpiId: string;
   fiscalYearId: string;
-  viewerUserId: string;
+  actingUserId: string;
 }): Promise<KpiLineEvidenceResponse> => {
   const departmentKpi = await prisma.departmentKPICascaded.findUnique({
     where: { id: input.departmentKpiId },
@@ -73,7 +62,11 @@ export const loadKpiLineEvidence = async (input: {
     throw new Error("KPI line not found");
   }
 
-  await ensureViewerScorecardForKpiLine(input);
+  await ensureViewerScorecardForKpiLine({
+    departmentKpiId: input.departmentKpiId,
+    fiscalYearId: input.fiscalYearId,
+    viewerUserId: input.actingUserId
+  });
 
   const refreshedAssignments = await prisma.individualKPICascaded.findMany({
     where: { departmentKpiId: input.departmentKpiId, fiscalYearId: input.fiscalYearId, isActive: true },
@@ -88,8 +81,8 @@ export const loadKpiLineEvidence = async (input: {
     }
   });
 
-  const viewerAssignment = refreshedAssignments.find((row) => row.userId === input.viewerUserId);
-  const viewerScorecard = viewerAssignment?.scorecards[0] ?? null;
+  const actingAssignment = refreshedAssignments.find((row) => row.userId === input.actingUserId);
+  const actingScorecard = actingAssignment?.scorecards[0] ?? null;
 
   const artifacts: KpiLineEvidenceArtifact[] = [];
   const narratives: KpiLineNarrativeEntry[] = [];
@@ -104,7 +97,7 @@ export const loadKpiLineEvidence = async (input: {
         timeline: scorecard.evidenceNarrative.timeline,
         updatedAt: scorecard.evidenceNarrative.updatedAt.toISOString(),
         owner: { id: assignment.user.id, name: assignment.user.name },
-        canEdit: assignment.userId === input.viewerUserId
+        canEdit: assignment.userId === input.actingUserId
       });
     }
     for (const artifact of scorecard.evidenceArtifacts) {
@@ -119,7 +112,7 @@ export const loadKpiLineEvidence = async (input: {
         complete: artifact.complete,
         createdAt: artifact.createdAt.toISOString(),
         owner: { id: assignment.user.id, name: assignment.user.name },
-        canEdit: assignment.userId === input.viewerUserId
+        canEdit: assignment.userId === input.actingUserId
       });
     }
   }
@@ -137,13 +130,13 @@ export const loadKpiLineEvidence = async (input: {
     fiscalYearId: input.fiscalYearId,
     kpiTitle,
     initiativeTitle,
-    scorecardId: viewerScorecard?.id ?? null,
-    locked: viewerScorecard?.status === "Locked",
-    narrative: viewerScorecard?.evidenceNarrative
+    scorecardId: actingScorecard?.id ?? null,
+    locked: actingScorecard?.status === "Locked",
+    narrative: actingScorecard?.evidenceNarrative
       ? {
-          summary: viewerScorecard.evidenceNarrative.summary,
-          correctiveAction: viewerScorecard.evidenceNarrative.correctiveAction,
-          timeline: viewerScorecard.evidenceNarrative.timeline
+          summary: actingScorecard.evidenceNarrative.summary,
+          correctiveAction: actingScorecard.evidenceNarrative.correctiveAction,
+          timeline: actingScorecard.evidenceNarrative.timeline
         }
       : null,
     narratives,
@@ -156,7 +149,7 @@ export const loadCorporateInitiativeEvidence = async (input: {
   /** Omit for standalone KPI lines without child initiatives: evidence is gathered across the whole KPI line. */
   initiativeId?: string | null;
   fiscalYearId: string;
-  viewerUserId: string;
+  actingUserId: string;
 }): Promise<KpiLineEvidenceResponse> => {
   const corporateKpi = await prisma.corporateKPI.findUnique({
     where: { id: input.corporateKpiId },
@@ -185,8 +178,8 @@ export const loadCorporateInitiativeEvidence = async (input: {
 
   const artifacts: KpiLineEvidenceArtifact[] = [];
   const narratives: KpiLineNarrativeEntry[] = [];
-  let viewerScorecardId: string | null = null;
-  let viewerDepartmentKpiId = "";
+  let actingScorecardId: string | null = null;
+  let actingDepartmentKpiId = "";
   let locked = false;
   let narrative: KpiLineEvidenceResponse["narrative"] = null;
 
@@ -194,11 +187,11 @@ export const loadCorporateInitiativeEvidence = async (input: {
     const bundle = await loadKpiLineEvidence({
       departmentKpiId: departmentKpi.id,
       fiscalYearId: input.fiscalYearId,
-      viewerUserId: input.viewerUserId
+      actingUserId: input.actingUserId
     });
-    if (!viewerScorecardId && bundle.scorecardId) {
-      viewerScorecardId = bundle.scorecardId;
-      viewerDepartmentKpiId = departmentKpi.id;
+    if (!actingScorecardId && bundle.scorecardId) {
+      actingScorecardId = bundle.scorecardId;
+      actingDepartmentKpiId = departmentKpi.id;
       locked = bundle.locked;
       narrative = bundle.narrative;
     }
@@ -210,11 +203,11 @@ export const loadCorporateInitiativeEvidence = async (input: {
   narratives.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
   return {
-    departmentKpiId: viewerDepartmentKpiId || departmentKpis[0]?.id || "",
+    departmentKpiId: actingDepartmentKpiId || departmentKpis[0]?.id || "",
     fiscalYearId: input.fiscalYearId,
     kpiTitle,
     initiativeTitle,
-    scorecardId: viewerScorecardId,
+    scorecardId: actingScorecardId,
     locked,
     narrative,
     narratives,

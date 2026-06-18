@@ -42,8 +42,8 @@ const PDCA_STAGE_LINKS = [
     tone: "border-emerald-200 bg-emerald-50 text-emerald-950",
     description: "Apply executive decisions, pull reporting, and loop governance changes back into setup.",
     links: [
-      { href: "/executive", label: "Executive decisions" },
-      { href: "/dashboard", label: "Reporting and exports" },
+      { href: "/executive", label: "Executive decisions & quadrant totals" },
+      { href: "/staff/act", label: "CEO-adopted scorecard" },
       { href: "/setup", label: "Administration and governance" }
     ]
   }

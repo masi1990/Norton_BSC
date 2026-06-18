@@ -1,19 +1,25 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
+import { downloadIndividualCardPdf } from "@/lib/scorecardPdfBuilder";
 import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
+import { IndividualCardSignatureSection } from "@/components/IndividualCardSignatureSection";
+import type { IndividualCardSignatureRecord } from "@/components/DigitalSignaturePad";
+import { displayAssignmentRows, isStandaloneKpiGroup } from "@/lib/kpiInitiatives";
 
 type Me = {
   id: string;
   email: string;
   name: string;
   role: string;
+  isActive?: boolean;
   staffScorecardTier?: "TopManagement" | "Middle" | "Normal";
 };
 
@@ -147,6 +153,7 @@ const WEIGHT_TOLERANCE = 0.02;
 const MIN_LINE_WEIGHT_PCT = 0.1;
 
 export default function IndividualScorecardPage() {
+  const searchParams = useSearchParams();
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -165,6 +172,8 @@ export default function IndividualScorecardPage() {
   const [budget, setBudget] = useState<WeightBudget | null>(null);
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [draftByAssignmentId, setDraftByAssignmentId] = useState<Record<string, { weight: string; targetOutput: string }>>({});
+  /** Last persisted values — used to detect edits and drive partial saves. */
+  const [savedBaseline, setSavedBaseline] = useState<Record<string, { weight: string; targetOutput: string }>>({});
   const [savingRedistribution, setSavingRedistribution] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -176,12 +185,19 @@ export default function IndividualScorecardPage() {
     departmentKpiId: string;
     kpiTitle: string;
   } | null>(null);
+  const [cardSignature, setCardSignature] = useState<IndividualCardSignatureRecord | null>(null);
   const isElevated = roleHasAtLeast(me?.role, "Manager");
   const normalizedRole = normalizeAppRole(me?.role);
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
   // Anyone (Employee, Manager, CEO, SystemAdmin) can edit weights on their OWN card.
   // Elevated roles viewing someone else's card stay read-only.
-  const canEdit = viewingSelf;
+  const canEdit = viewingSelf && me?.isActive !== false;
+  // After signing, weight edits are locked until the employee resubmits or the card is returned for amendments.
+  const cardSignatureLocksEdits =
+    !!cardSignature &&
+    cardSignature.status !== "PendingEmployee" &&
+    cardSignature.status !== "ReturnedForAmendments";
+  const canEditAssignments = canEdit && !cardSignatureLocksEdits;
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
@@ -195,9 +211,7 @@ export default function IndividualScorecardPage() {
         apiJson<StrategicObjectiveRef[]>("/api/ref/strategic-objectives").catch(() => [] as StrategicObjectiveRef[]),
         apiJson<StrategicOutcomeRef[]>("/api/ref/strategic-outcomes").catch(() => [] as StrategicOutcomeRef[]),
         apiJson<KeyStrategicActionRef[]>("/api/ref/key-strategic-actions").catch(() => [] as KeyStrategicActionRef[]),
-        elevated
-          ? apiJson<UserOption[]>("/api/ref/user-options").catch(() => [] as UserOption[])
-          : Promise.resolve([] as UserOption[])
+        apiJson<UserOption[]>("/api/ref/user-options").catch(() => [] as UserOption[])
       ]);
       setMe(user);
       setFys(fyRows);
@@ -206,31 +220,46 @@ export default function IndividualScorecardPage() {
       setStrategicOutcomes(outcomeRows);
       setKeyStrategicActions(actionRows);
       setUsers(userRows);
+      const urlUserId = searchParams.get("userId");
+      const urlFyId = searchParams.get("fyId");
       setFyId((prev) => {
+        if (urlFyId && fyRows.some((row) => row.id === urlFyId)) return urlFyId;
         if (prev && fyRows.some((row) => row.id === prev)) return prev;
         return fyRows.find((row) => row.isActive)?.id ?? fyRows[0]?.id ?? "";
       });
-      setSelectedUserId(user.id);
+      if (urlUserId && userRows.some((row) => row.id === urlUserId)) {
+        setSelectedUserId(urlUserId);
+      } else {
+        setSelectedUserId(user.id);
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [searchParams]);
 
   const loadBudget = useCallback(async (userId: string, yearId: string) => {
     if (!userId || !yearId) {
       setBudget(null);
+      setCardSignature(null);
       return;
     }
     setBudgetError(null);
     try {
-      const b = await apiJson<WeightBudget>(
-        `/api/users/${userId}/scorecard-weight-budget?fiscalYearId=${encodeURIComponent(yearId)}`
-      );
+      const [b, sig] = await Promise.all([
+        apiJson<WeightBudget>(
+          `/api/users/${userId}/scorecard-weight-budget?fiscalYearId=${encodeURIComponent(yearId)}`
+        ),
+        apiJson<IndividualCardSignatureRecord | null>(
+          `/api/individual-card-signatures?userId=${encodeURIComponent(userId)}&fiscalYearId=${encodeURIComponent(yearId)}`
+        ).catch(() => null)
+      ]);
       setBudget(b);
+      setCardSignature(sig);
     } catch (e) {
       setBudget(null);
+      setCardSignature(null);
       setBudgetError((e as Error).message);
     }
   }, []);
@@ -292,19 +321,34 @@ export default function IndividualScorecardPage() {
     values.reduce<number>((acc, raw) => acc + (Number.isFinite(Number(raw)) ? Number(raw) : 0), 0);
 
   useEffect(() => {
-    void Promise.resolve().then(() => {
-      if (!budget) {
-        setDraftByAssignmentId({});
-        return;
-      }
-      setDraftByAssignmentId(
-        budget.assignments.reduce<Record<string, { weight: string; targetOutput: string }>>((acc, row) => {
-          acc[row.id] = { weight: String(row.weight), targetOutput: String(row.targetOutput) };
-          return acc;
-        }, {})
-      );
-    });
-  }, [budget]);
+    if (!budget) {
+      setDraftByAssignmentId({});
+      setSavedBaseline({});
+      return;
+    }
+    const baseline = budget.assignments.reduce<Record<string, { weight: string; targetOutput: string }>>((acc, row) => {
+      acc[row.id] = { weight: String(row.weight), targetOutput: String(row.targetOutput) };
+      return acc;
+    }, {});
+    setDraftByAssignmentId(baseline);
+    setSavedBaseline(baseline);
+  }, [budget, selectedUserId, fyId]);
+
+  const assignmentDraftDiffersFromBaseline = useCallback(
+    (row: IndividualAssignment) => {
+      const d = draftByAssignmentId[row.id];
+      const b = savedBaseline[row.id];
+      if (!d || !b) return false;
+      const dw = Math.round(Number(d.weight) * 10) / 10;
+      const bw = Math.round(Number(b.weight) * 10) / 10;
+      const dt = Number(d.targetOutput);
+      const bt = Number(b.targetOutput);
+      if (Number.isFinite(dw) && dw !== bw) return true;
+      if (Number.isFinite(dt) && Number.isFinite(bt) && Math.abs(dt - bt) > 0.0001) return true;
+      return false;
+    },
+    [draftByAssignmentId, savedBaseline]
+  );
 
   const draftTotalWeight = useMemo(() => {
     if (!budget) return 0;
@@ -340,35 +384,58 @@ export default function IndividualScorecardPage() {
 
   const isLineWeightInvalid = useCallback(
     (row: IndividualAssignment) => {
+      if (!assignmentDraftDiffersFromBaseline(row)) return false;
       const w = Number(draftByAssignmentId[row.id]?.weight ?? row.weight);
       return !Number.isFinite(w) || w < MIN_LINE_WEIGHT_PCT;
     },
-    [draftByAssignmentId]
+    [assignmentDraftDiffersFromBaseline, draftByAssignmentId]
   );
 
-  const hasInvalidWeights = useMemo(() => {
+  const hasInvalidEditedWeights = useMemo(() => {
     if (!budget) return false;
     return budget.assignments.some((row) => isLineWeightInvalid(row));
   }, [budget, isLineWeightInvalid]);
 
-  /** True when any draft weight or target output differs from persisted values. */
+  /** True when any draft weight or target output differs from the last saved baseline. */
   const hasUnsavedEdits = useMemo(() => {
     if (!budget) return false;
-    return budget.assignments.some((row) => {
-      const d = draftByAssignmentId[row.id];
-      if (!d) return false;
-      const dw = Math.round(Number(d.weight) * 10) / 10;
-      const rw = Math.round(Number(row.weight) * 10) / 10;
-      const dt = Number(d.targetOutput);
-      const rt = Number(row.targetOutput);
-      if (Number.isFinite(dw) && dw !== rw) return true;
-      if (Number.isFinite(dt) && Number.isFinite(rt) && Math.abs(dt - rt) > 0.0001) return true;
-      return false;
-    });
-  }, [budget, draftByAssignmentId]);
+    return budget.assignments.some((row) => assignmentDraftDiffersFromBaseline(row));
+  }, [budget, assignmentDraftDiffersFromBaseline]);
+
+  const buildSavableAssignments = useCallback(() => {
+    if (!budget) return [];
+    return budget.assignments
+      .filter((row) => assignmentDraftDiffersFromBaseline(row))
+      .map((row) => ({
+        id: row.id,
+        weight: Math.round(Number(draftByAssignmentId[row.id]?.weight ?? row.weight) * 10) / 10,
+        targetOutput: Number(
+          Number(draftByAssignmentId[row.id]?.targetOutput ?? row.targetOutput).toFixed(4)
+        )
+      }))
+      .filter((row) => {
+        if (row.weight >= MIN_LINE_WEIGHT_PCT) return true;
+        const baseline = savedBaseline[row.id];
+        const baselineWeight = Math.round(Number(baseline?.weight ?? 0) * 10) / 10;
+        return baselineWeight === 0 && row.weight === 0;
+      });
+  }, [assignmentDraftDiffersFromBaseline, budget, draftByAssignmentId, savedBaseline]);
+
+  const hasSavableEdits = useMemo(() => buildSavableAssignments().length > 0, [buildSavableAssignments]);
 
   const saveRedistribution = useCallback(async () => {
     if (!budget || !fyId || !selectedUserId) return;
+    const assignments = buildSavableAssignments();
+    if (assignments.length === 0) {
+      if (hasInvalidEditedWeights) {
+        setBudgetError("Each edited line weight must be at least 0.1%.");
+      } else if (!hasUnsavedEdits) {
+        setSaveMessage("No changes to save.");
+      } else {
+        setBudgetError("No valid changes to save yet — set each edited line weight to at least 0.1%.");
+      }
+      return;
+    }
     setSavingRedistribution(true);
     setSaveMessage(null);
     setBudgetError(null);
@@ -377,13 +444,7 @@ export default function IndividualScorecardPage() {
         method: "PUT",
         body: JSON.stringify({
           fiscalYearId: fyId,
-          assignments: budget.assignments.map((row) => ({
-            id: row.id,
-            weight: Math.round(Number(draftByAssignmentId[row.id]?.weight ?? row.weight) * 10) / 10,
-            targetOutput: Number(
-              Number(draftByAssignmentId[row.id]?.targetOutput ?? row.targetOutput).toFixed(4)
-            )
-          }))
+          assignments
         })
       });
       await loadBudget(selectedUserId, fyId);
@@ -393,10 +454,18 @@ export default function IndividualScorecardPage() {
     } finally {
       setSavingRedistribution(false);
     }
-  }, [budget, draftByAssignmentId, fyId, loadBudget, selectedUserId]);
+  }, [
+    budget,
+    buildSavableAssignments,
+    fyId,
+    hasInvalidEditedWeights,
+    hasUnsavedEdits,
+    loadBudget,
+    selectedUserId
+  ]);
 
   useEffect(() => {
-    if (!canEdit || !budget || savingRedistribution || hasInvalidWeights || !hasUnsavedEdits) {
+    if (!canEditAssignments || !budget || savingRedistribution || !hasSavableEdits) {
       return;
     }
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
@@ -408,10 +477,9 @@ export default function IndividualScorecardPage() {
     };
   }, [
     budget,
-    canEdit,
+    canEditAssignments,
     draftByAssignmentId,
-    hasInvalidWeights,
-    hasUnsavedEdits,
+    hasSavableEdits,
     saveRedistribution,
     savingRedistribution
   ]);
@@ -452,8 +520,6 @@ export default function IndividualScorecardPage() {
   }, [responsibilityDetailsRow]);
 
   const userPickerOptions = useMemo(() => {
-    if (!isElevated) return [] as UserOption[];
-    // Prioritize Employees, but allow viewing any user's card.
     const sorted = [...users].sort((a, b) => {
       const aEmp = a.role === "Employee" ? 0 : 1;
       const bEmp = b.role === "Employee" ? 0 : 1;
@@ -461,7 +527,39 @@ export default function IndividualScorecardPage() {
       return a.name.localeCompare(b.name);
     });
     return sorted;
-  }, [isElevated, users]);
+  }, [users]);
+
+  const targetUser = budget?.targetUser ?? null;
+  const selectedFy = fys.find((fy) => fy.id === fyId);
+  const selectedUserOption = users.find((user) => user.id === selectedUserId);
+  const printDepartment =
+    selectedUserOption?.department?.name ??
+    budget?.assignments.find((row) => row.department)?.department ??
+    "—";
+  const printMetadata = {
+    title: "Individual Card",
+    quarter: "Plan phase",
+    userName: targetUser?.name ?? me?.name ?? "—",
+    department: printDepartment,
+    strategicPeriod: selectedFy?.strategicPeriod?.name ?? "—",
+    fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—",
+    employeeSignedAt: cardSignature?.employeeSignedAt,
+    employeeSignedName: cardSignature?.employeeSignedName,
+    signatureData: cardSignature?.signatureData,
+    managerApprovedAt: cardSignature?.managerApprovedAt,
+    managerApprovedBy: cardSignature?.managerApprovedBy?.name,
+    ceoApprovedAt: cardSignature?.ceoApprovedAt,
+    ceoApprovedBy: cardSignature?.ceoApprovedBy?.name
+  };
+
+  const handleExportPdf = useCallback(() => {
+    if (!budget || budget.assignments.length === 0) return;
+    downloadIndividualCardPdf({
+      fileName: `Individual-Card-${(targetUser?.name ?? me?.name ?? "export").replace(/\s+/g, "-")}-FY${selectedFy?.year ?? ""}`,
+      metadata: printMetadata,
+      groupedByPerspectiveAndKpi
+    });
+  }, [budget, groupedByPerspectiveAndKpi, me?.name, printMetadata, selectedFy?.year, targetUser?.name]);
 
   if (loading) {
     return <p className="text-sm text-slate-600" role="status">Loading individual card access…</p>;
@@ -492,23 +590,11 @@ export default function IndividualScorecardPage() {
     );
   }
 
-  const targetUser = budget?.targetUser ?? null;
-  const showFloatingSave = canEdit && !!budget && budget.assignments.length > 0;
+  const showFloatingSave = canEditAssignments && !!budget && budget.assignments.length > 0;
   const individualCardPrintRootId = "individual-card-print-root";
-  const selectedFy = fys.find((fy) => fy.id === fyId);
-  const selectedUserOption = users.find((user) => user.id === selectedUserId);
-  const printDepartment =
-    selectedUserOption?.department?.name ??
-    budget?.assignments.find((row) => row.department)?.department ??
-    "—";
-  const printMetadata = {
-    title: "Individual Card",
-    quarter: "Plan phase",
-    userName: targetUser?.name ?? me.name,
-    department: printDepartment,
-    strategicPeriod: selectedFy?.strategicPeriod?.name ?? "—",
-    fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—"
-  };
+  const fromApprovals = searchParams.get("from") === "approvals";
+  const viewingOtherUser = !!me && selectedUserId !== me.id;
+  const showBackToApprovals = fromApprovals || (viewingOtherUser && isElevated);
 
   return (
     <>
@@ -516,16 +602,28 @@ export default function IndividualScorecardPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
+            {showBackToApprovals ? (
+              <Link
+                href={`/individual-card-approvals${fyId ? `?fyId=${encodeURIComponent(fyId)}` : ""}`}
+                className="mb-2 inline-flex items-center gap-1 text-sm font-medium text-indigo-700 hover:text-indigo-900 hover:underline"
+              >
+                ← Back to card approvals
+              </Link>
+            ) : null}
             <h1 className="text-2xl font-semibold text-slate-900">Individual Card</h1>
             <p className="mt-2 text-sm text-slate-600">
-              Individual-level planning view of cascaded KPI lines. {canEdit
-                ? "Each initiative line needs a weight of at least 0.1%. Aim for 100% total across all lines; changes auto-save after you edit."
-                : "Read-only view of the selected user's individual card."}
+              Individual-level planning view of cascaded KPI lines.               {canEditAssignments
+                ? "Each initiative line needs a weight of at least 0.1% when set. Aim for 100% total across all lines; changes auto-save after you edit, or use Save changes anytime."
+                : cardSignatureLocksEdits
+                  ? cardSignature?.status === "ReturnedForAmendments"
+                    ? "Amendment feedback is shown below — update your KPI lines and sign again."
+                    : "Your card is signed — resubmit below to edit weights and targets."
+                  : "Read-only view of the selected user's individual card."}
             </p>
           </div>
           {budget && budget.assignments.length > 0 ? (
             <ScorecardPdfExportButton
-              rootId={individualCardPrintRootId}
+              onExport={handleExportPdf}
               documentTitle={`Individual Card ${targetUser?.name ?? me.name} FY ${fys.find((fy) => fy.id === fyId)?.year ?? ""}`}
             />
           ) : null}
@@ -536,30 +634,28 @@ export default function IndividualScorecardPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">Filters</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Choose a fiscal year{isElevated ? " and a user" : ""} to view individual KPI lines.
+          Choose a fiscal year and user to view individual KPI lines. You can browse any user&apos;s initiatives; editing is limited to your own card.
         </p>
-        <div className={`mt-4 grid gap-3 ${isElevated ? "sm:grid-cols-2" : ""}`}>
-          {isElevated ? (
-            <label className="text-sm">
-              <span className="mb-1 block text-slate-700">User</span>
-              <select
-                className="w-full rounded-md border border-slate-300 px-3 py-2"
-                value={selectedUserId}
-                onChange={(e) => setSelectedUserId(e.target.value)}
-              >
-                <option value={me.id}>{me.name} (you)</option>
-                {userPickerOptions
-                  .filter((u) => u.id !== me.id)
-                  .map((user) => (
-                    <option key={user.id} value={user.id}>
-                      {user.name}
-                      {user.role ? ` — ${user.role}` : ""}
-                      {user.department?.name ? ` · ${user.department.name}` : ""}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          ) : null}
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-700">User</span>
+            <select
+              className="w-full rounded-md border border-slate-300 px-3 py-2"
+              value={selectedUserId}
+              onChange={(e) => setSelectedUserId(e.target.value)}
+            >
+              <option value={me.id}>{me.name} (you)</option>
+              {userPickerOptions
+                .filter((u) => u.id !== me.id)
+                .map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.name}
+                    {user.role ? ` — ${user.role}` : ""}
+                    {user.department?.name ? ` · ${user.department.name}` : ""}
+                  </option>
+                ))}
+            </select>
+          </label>
           <label className="text-sm">
             <span className="mb-1 block text-slate-700">Fiscal year</span>
             <select
@@ -622,7 +718,7 @@ export default function IndividualScorecardPage() {
         <ScorecardPrintHeader metadata={printMetadata} />
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">KPI Lines by Perspective</h2>
-          {canEdit && budget && budget.assignments.length > 0 ? (
+          {canEditAssignments && budget && budget.assignments.length > 0 ? (
             <div className="flex flex-wrap items-center gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
               <span className="text-slate-700">
                 Total weight (draft):&nbsp;
@@ -652,7 +748,12 @@ export default function IndividualScorecardPage() {
             const groups = groupedByPerspectiveAndKpi.get(perspective) ?? [];
             if (groups.length === 0) return null;
             const style = PERSPECTIVE_STYLES[perspective];
-            const totalInitiatives = groups.reduce((sum, g) => sum + g.children.length, 0);
+            const totalLines = groups.reduce(
+              (sum, g) =>
+                sum +
+                (displayAssignmentRows(g.children).length || (isStandaloneKpiGroup(g.children) ? 1 : 0)),
+              0
+            );
             return (
               <article key={perspective} className={`overflow-hidden rounded-lg border ${style.border}`}>
                 <header
@@ -664,8 +765,8 @@ export default function IndividualScorecardPage() {
                       {PERSP_LABEL[perspective]}
                     </h3>
                     <span className={`text-xs ${style.pillText}`}>
-                      {groups.length} KPI{groups.length === 1 ? "" : "s"} · {totalInitiatives} initiative
-                      {totalInitiatives === 1 ? "" : "s"}
+                      {groups.length} KPI{groups.length === 1 ? "" : "s"} · {totalLines} line
+                      {totalLines === 1 ? "" : "s"}
                     </span>
                   </div>
                   {perspectiveWeightExceeded(perspective) ? (
@@ -720,6 +821,7 @@ export default function IndividualScorecardPage() {
                           }
                         }
                         const aggregatedUserCount = aggregatedUserIds.size;
+                        const standaloneGroup = isStandaloneKpiGroup(group.children);
                         return (
                           <Fragment key={group.corporateKpiId}>
                             <tr className="border-t border-white/60 bg-white/80 align-top">
@@ -742,10 +844,64 @@ export default function IndividualScorecardPage() {
                               </td>
                               <td className="p-2 text-slate-700">{representative.measure}</td>
                               <td className="p-2 font-semibold text-slate-900 tabular-nums">
-                                {Number(parentTarget.toFixed(4))}
+                                {standaloneGroup && canEditAssignments ? (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    value={
+                                      draftByAssignmentId[representative.id]?.targetOutput ??
+                                      String(representative.targetOutput)
+                                    }
+                                    onChange={(e) =>
+                                      setDraftByAssignmentId((prev) => ({
+                                        ...prev,
+                                        [representative.id]: {
+                                          weight:
+                                            prev[representative.id]?.weight ?? String(representative.weight),
+                                          targetOutput: e.target.value
+                                        }
+                                      }))
+                                    }
+                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                                  />
+                                ) : (
+                                  Number(parentTarget.toFixed(4))
+                                )}
                               </td>
                               <td className="p-2 font-semibold text-slate-900 tabular-nums">
-                                {parentWeight.toFixed(1)}%
+                                {standaloneGroup && canEditAssignments ? (
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      min={MIN_LINE_WEIGHT_PCT}
+                                      max={100}
+                                      step="0.1"
+                                      value={
+                                        draftByAssignmentId[representative.id]?.weight ??
+                                        String(representative.weight)
+                                      }
+                                      onChange={(e) =>
+                                        setDraftByAssignmentId((prev) => ({
+                                          ...prev,
+                                          [representative.id]: {
+                                            weight: e.target.value,
+                                            targetOutput:
+                                              prev[representative.id]?.targetOutput ??
+                                              String(representative.targetOutput)
+                                          }
+                                        }))
+                                      }
+                                      className={`w-full min-w-0 flex-1 rounded border bg-white px-2 py-1 ${
+                                        isLineWeightInvalid(representative) ? "border-rose-500" : "border-slate-300"
+                                      }`}
+                                      aria-invalid={isLineWeightInvalid(representative)}
+                                    />
+                                    <span>%</span>
+                                  </div>
+                                ) : (
+                                  `${parentWeight.toFixed(1)}%`
+                                )}
                               </td>
                               <td className="p-2">
                                 <button
@@ -759,9 +915,26 @@ export default function IndividualScorecardPage() {
                                     : "—"}
                                 </button>
                               </td>
-                              <td className="p-2 text-xs text-slate-400">—</td>
+                              <td className="p-2">
+                                {standaloneGroup && representative.departmentKpiId ? (
+                                  <button
+                                    type="button"
+                                    className="text-xs font-medium text-indigo-700 hover:underline"
+                                    onClick={() =>
+                                      setEvidenceModal({
+                                        departmentKpiId: representative.departmentKpiId!,
+                                        kpiTitle: representative.specificObjective || representative.corporateTitle
+                                      })
+                                    }
+                                  >
+                                    Open evidence
+                                  </button>
+                                ) : (
+                                  <span className="text-xs text-slate-400">—</span>
+                                )}
+                              </td>
                             </tr>
-                            {group.children.map((row) => {
+                            {displayAssignmentRows(group.children).map((row) => {
                               const draft = draftByAssignmentId[row.id];
                               const initiativeUserCount = new Set(
                                 (row.initiative?.responsibleUsers ?? []).map((j) => j.user.id)
@@ -782,7 +955,12 @@ export default function IndividualScorecardPage() {
                                       <span aria-hidden="true" className="select-none text-slate-400">
                                         ↳
                                       </span>
-                                      <span>{row.initiativeTitle || "Direct KPI line"}</span>
+                                      <span>
+                                        {row.initiativeTitle ||
+                                          row.specificObjective ||
+                                          row.corporateTitle ||
+                                          "Direct KPI line"}
+                                      </span>
                                     </div>
                                   </td>
                                   <td className="p-2 text-slate-700">
@@ -790,7 +968,7 @@ export default function IndividualScorecardPage() {
                                   </td>
                                   <td className="p-2 text-slate-700">{row.measure}</td>
                                   <td className="p-2 tabular-nums">
-                                    {canEdit ? (
+                                    {canEditAssignments ? (
                                       <input
                                         type="number"
                                         min={0}
@@ -814,7 +992,7 @@ export default function IndividualScorecardPage() {
                                     )}
                                   </td>
                                   <td className="p-2 tabular-nums">
-                                    {canEdit ? (
+                                    {canEditAssignments ? (
                                       <div className="flex items-center gap-1">
                                         <input
                                           type="number"
@@ -886,6 +1064,20 @@ export default function IndividualScorecardPage() {
           })}
         </div>
       </section>
+
+      {budget && budget.assignments.length > 0 ? (
+        <IndividualCardSignatureSection
+          fiscalYearId={fyId}
+          userName={targetUser?.name ?? me.name}
+          department={printDepartment}
+          canSign={canEdit && (!cardSignature || cardSignature.status === "PendingEmployee" || cardSignature.status === "ReturnedForAmendments")}
+          canResubmit={canEdit && (cardSignature?.canResubmit ?? cardSignatureLocksEdits)}
+          signature={cardSignature}
+          onSigned={setCardSignature}
+          onResubmitted={setCardSignature}
+          onApproved={setCardSignature}
+        />
+      ) : null}
 
       {canEdit ? (
         <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm" role="region" aria-label="Next action">
@@ -997,20 +1189,23 @@ export default function IndividualScorecardPage() {
         <div className="pointer-events-auto flex max-w-[min(100vw-2rem,22rem)] flex-col gap-2 rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-xl backdrop-blur-md sm:max-w-none sm:flex-row sm:items-center sm:gap-4">
           <div className="text-xs text-slate-600 sm:text-sm">
             <span className="font-medium text-slate-900">Draft total</span>{" "}
-            <span className={`tabular-nums ${hasInvalidWeights ? "font-semibold text-rose-600" : "text-slate-800"}`}>
+            <span className={`tabular-nums ${hasInvalidEditedWeights ? "font-semibold text-rose-600" : "text-slate-800"}`}>
               {draftTotalWeight.toFixed(1)}%
             </span>
-            {hasInvalidWeights ? (
-              <span className="mt-1 block text-rose-700">Each line weight must be at least 0.1%.</span>
+            {hasInvalidEditedWeights ? (
+              <span className="mt-1 block text-rose-700">Each edited line weight must be at least 0.1%.</span>
             ) : null}
-            {saveMessage && !hasInvalidWeights ? (
+            {budgetError ? (
+              <span className="mt-1 block text-rose-700">{budgetError}</span>
+            ) : null}
+            {saveMessage && !hasInvalidEditedWeights && !budgetError ? (
               <span className="mt-1 block text-emerald-700">{saveMessage}</span>
             ) : null}
           </div>
           <button
             type="button"
             onClick={() => void saveRedistribution()}
-            disabled={savingRedistribution || !hasUnsavedEdits || hasInvalidWeights}
+            disabled={savingRedistribution}
             className="shrink-0 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-md transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {savingRedistribution ? "Saving…" : "Save changes"}
@@ -1025,7 +1220,6 @@ export default function IndividualScorecardPage() {
         onClose={() => setEvidenceModal(null)}
         departmentKpiId={evidenceModal.departmentKpiId}
         fiscalYearId={fyId}
-        viewerUserId={selectedUserId || me?.id || ""}
         kpiTitle={evidenceModal.kpiTitle}
         canEdit={canEdit}
       />

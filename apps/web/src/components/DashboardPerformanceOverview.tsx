@@ -4,9 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { achievementPercentClass, kriBandClass, kriStatusClass } from "@/lib/kri";
-import { canViewQuadrantTotalsReport } from "@/lib/quadrant-totals";
 import { StatusBadge } from "@/components/StatusBadge";
-import { QuadrantTotalsReportPanel } from "@/components/QuadrantTotalsReportPanel";
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
 
@@ -470,16 +468,6 @@ export function DashboardPerformanceOverview() {
           })}
         </div>
       </section>
-
-      {canViewQuadrantTotalsReport(me?.role) ? (
-        <section className="rounded-xl border border-amber-200 bg-white p-5 shadow-sm">
-          <QuadrantTotalsReportPanel
-            variant="dashboard"
-            fiscalYearId={selectedFiscalYearId}
-            departmentId={selectedDepartmentId}
-          />
-        </section>
-      ) : null}
 
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <h3 className="text-lg font-semibold text-slate-900">Status funnel</h3>

@@ -28,3 +28,25 @@ export const verifyAccessToken = (token: string) => {
   }
   return decoded as jwt.JwtPayload & AccessTokenPayload;
 };
+
+export type PasswordResetTokenPayload = {
+  sub: string;
+  purpose: "password-reset";
+};
+
+export const signPasswordResetToken = (payload: { sub: string }) =>
+  jwt.sign({ sub: payload.sub, purpose: "password-reset" }, getSecret(), { expiresIn: "1h" });
+
+export const verifyPasswordResetToken = (token: string): PasswordResetTokenPayload => {
+  const decoded = jwt.verify(token, getSecret());
+  if (
+    typeof decoded === "string" ||
+    !decoded ||
+    typeof decoded !== "object" ||
+    !("sub" in decoded) ||
+    decoded.purpose !== "password-reset"
+  ) {
+    throw new Error("Invalid or expired reset link");
+  }
+  return decoded as jwt.JwtPayload & PasswordResetTokenPayload;
+};

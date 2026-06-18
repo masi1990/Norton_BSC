@@ -611,9 +611,8 @@ export default function DepartmentScorecardsPage() {
           onClose={() => setEvidenceModal(null)}
           departmentKpiId={evidenceModal.departmentKpiId}
           fiscalYearId={selectedFiscalYearId}
-          viewerUserId={me?.id ?? ""}
           kpiTitle={evidenceModal.kpiTitle}
-          canEdit={false}
+          canEdit
         />
       ) : null}
     </div>

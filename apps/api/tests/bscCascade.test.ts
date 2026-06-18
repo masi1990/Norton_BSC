@@ -2,6 +2,7 @@ import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../src/prisma.js";
 import { app } from "../src/app.js";
+import { maybeWipeTestDatabase } from "./testDb.js";
 
 const adminHeaders = {
   "x-user-id": "system-admin-user",
@@ -15,28 +16,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await prisma.auditLog.deleteMany();
-  await prisma.reminderDispatchLog.deleteMany();
-  await prisma.reminderSchedule.deleteMany();
-  await prisma.reminderPreference.deleteMany();
-  await prisma.evidenceArtifact.deleteMany();
-  await prisma.evidenceNarrative.deleteMany();
-  await prisma.individualScorecardSelfAssessment.deleteMany();
-  await prisma.individualKPICascaded.deleteMany();
-  await prisma.departmentKPICascaded.deleteMany();
-  await prisma.corporateKpiApplicableDepartment.deleteMany();
-  await prisma.financialKPIValue.deleteMany();
-  await prisma.corporateKPI.deleteMany();
-  await prisma.strategicKPI.deleteMany();
-  await prisma.keyStrategicAction.deleteMany();
-  await prisma.strategicOutcome.deleteMany();
-  await prisma.strategicObjective.deleteMany();
-  await prisma.goal.deleteMany();
-  await prisma.user.deleteMany();
-  await prisma.department.deleteMany();
-  await prisma.fiscalYear.deleteMany();
-  await prisma.strategicPeriod.deleteMany();
-  await prisma.role.deleteMany();
+  await maybeWipeTestDatabase();
 });
 
 describe("BSC scope → department cascade", () => {
@@ -125,14 +105,18 @@ describe("BSC scope → department cascade", () => {
         measure: "Number",
         targetOutput: 100,
         weight: 100,
-        fiscalYearId: fy.body.id
+        fiscalYearId: fy.body.id,
+        owningDepartmentId: dept.body.id,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [dept.body.id],
+        responsibleUserIds: [user.body.id]
       });
     expect(kpi.status).toBe(201);
     const corpId = kpi.body.id;
     const init = await request(app)
       .post(`/api/kpis/corporate/${corpId}/initiatives`)
       .set(managerHeaders)
-      .send({ title: "Initiative E2E", sortOrder: 10 });
+      .send({ title: "Initiative E2E", sortOrder: 10, responsibleUserIds: [user.body.id] });
     expect(init.status).toBe(201);
     await request(app)
       .put(`/api/kpis/corporate/${corpId}/financial-values`)
@@ -150,17 +134,20 @@ describe("BSC scope → department cascade", () => {
       .set(managerHeaders)
       .send({ corporateKpiId: corpId, departmentIds: [dept.body.id] });
     expect(depCascade.status).toBe(201);
-    const ind = await request(app)
-      .post("/api/kpis/cascade/individuals")
-      .set(managerHeaders)
-      .send({
-        departmentKpiId: depCascade.body[0].id,
-        userIds: [user.body.id],
-        fiscalYearId: fy.body.id,
-        isProcessOwner: true
-      });
-    expect(ind.status).toBe(201);
-    const sc = await prisma.individualScorecardSelfAssessment.findFirstOrThrow();
+    const auto = await request(app)
+      .post(`/api/kpis/cascade/auto-from-corporate/${corpId}`)
+      .set(managerHeaders);
+    expect(auto.status).toBe(201);
+    const assignment = await prisma.individualKPICascaded.findFirstOrThrow({
+      where: { userId: user.body.id, fiscalYearId: fy.body.id }
+    });
+    await prisma.individualKPICascaded.update({
+      where: { id: assignment.id },
+      data: { isProcessOwner: true }
+    });
+    const sc = await prisma.individualScorecardSelfAssessment.findFirstOrThrow({
+      where: { individualKpiId: assignment.id }
+    });
     const res = await request(app)
       .get(`/api/scorecards/${sc.id}`)
       .set("x-user-id", user.body.id)
@@ -203,13 +190,17 @@ describe("BSC scope → department cascade", () => {
         measure: "Number",
         targetOutput: 100,
         weight: 10,
-        fiscalYearId: fy.body.id
+        fiscalYearId: fy.body.id,
+        owningDepartmentId: dept.body.id,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [dept.body.id],
+        responsibleUserIds: [user.body.id]
       });
     expect(kpi.status).toBe(201);
     const initBaseline = await request(app)
       .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
       .set(managerHeaders)
-      .send({ title: "Baseline initiative", sortOrder: 10 });
+      .send({ title: "Baseline initiative", sortOrder: 10, responsibleUserIds: [user.body.id] });
     expect(initBaseline.status).toBe(201);
 
     const depCascade = await request(app)
@@ -218,14 +209,12 @@ describe("BSC scope → department cascade", () => {
       .send({ corporateKpiId: kpi.body.id, departmentIds: [dept.body.id] });
     expect(depCascade.status).toBe(201);
     const indCascade = await request(app)
-      .post("/api/kpis/cascade/individuals")
-      .set(managerHeaders)
-      .send({
-        departmentKpiId: depCascade.body[0].id,
-        userIds: [user.body.id],
-        fiscalYearId: fy.body.id
-      });
+      .post(`/api/kpis/cascade/auto-from-corporate/${kpi.body.id}`)
+      .set(managerHeaders);
     expect(indCascade.status).toBe(201);
+    const indAssignment = await prisma.individualKPICascaded.findFirstOrThrow({
+      where: { userId: user.body.id, fiscalYearId: fy.body.id }
+    });
 
     const i1 = await request(app)
       .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
@@ -244,8 +233,8 @@ describe("BSC scope → department cascade", () => {
       prisma.departmentKPICascaded.findFirstOrThrow({
         where: { corporateKpiId: kpi.body.id, departmentId: dept.body.id }
       }),
-      prisma.individualKPICascaded.findUniqueOrThrow({ where: { id: indCascade.body[0].id } }),
-      prisma.individualScorecardSelfAssessment.findFirstOrThrow({ where: { individualKpiId: indCascade.body[0].id } })
+      prisma.individualKPICascaded.findUniqueOrThrow({ where: { id: indAssignment.id } }),
+      prisma.individualScorecardSelfAssessment.findFirstOrThrow({ where: { individualKpiId: indAssignment.id } })
     ]);
     expect(corpAfter.weight).toBe(60);
     expect(depAfter.weight).toBe(60);
@@ -293,7 +282,8 @@ describe("BSC scope → department cascade", () => {
         fiscalYearId: fy.body.id,
         owningDepartmentId: dept.body.id,
         applicabilityScope: "SelectedDepartments",
-        applicableDepartmentIds: [dept.body.id]
+        applicableDepartmentIds: [dept.body.id],
+        responsibleUserIds: [user.body.id]
       });
     expect(kpi.status).toBe(201);
 
@@ -321,5 +311,264 @@ describe("BSC scope → department cascade", () => {
       .set("x-user-role", "Employee");
     expect(grid.status).toBe(200);
     expect(grid.body.rows.filter((r: { rowType: string }) => r.rowType === "child").length).toBe(1);
+  });
+
+  it("removes individual cascades when a user is dropped from initiative responsibility", async () => {
+    const role = await request(app).post("/api/ref/roles").set(adminHeaders).send({ name: "Employee" });
+    const user = await request(app)
+      .post("/api/ref/users")
+      .set(adminHeaders)
+      .send({
+        email: "removed-resp@example.com",
+        name: "Removed Resp User",
+        roleId: role.body.id
+      });
+    const dept = await request(app).post("/api/ref/departments").set(adminHeaders).send({ name: "Removal Dept" });
+    const period = await request(app)
+      .post("/api/ref/strategic-periods")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ name: "P-Removal", startYear: 2025, endYear: 2029, startMonth: 7, endMonth: 6 });
+    const fy = await request(app)
+      .post("/api/ref/fiscal-years")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ year: 2027, strategicPeriodId: period.body.id });
+
+    const kpi = await request(app)
+      .post("/api/kpis/corporate")
+      .set(managerHeaders)
+      .send({
+        title: "Removal KPI",
+        strategicObjective: "S",
+        specificObjective: "Track removal",
+        measure: "Number",
+        targetOutput: 5,
+        weight: 5,
+        fiscalYearId: fy.body.id,
+        owningDepartmentId: dept.body.id,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [dept.body.id],
+        responsibleUserIds: [user.body.id]
+      });
+    expect(kpi.status).toBe(201);
+
+    const init = await request(app)
+      .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
+      .set(managerHeaders)
+      .send({
+        title: "Removal initiative",
+        targetOutput: 5,
+        responsibleUserIds: [user.body.id]
+      });
+    expect(init.status).toBe(201);
+
+    const budgetBefore = await request(app)
+      .get(`/api/users/${user.body.id}/scorecard-weight-budget?fiscalYearId=${fy.body.id}`)
+      .set("x-user-id", user.body.id)
+      .set("x-user-role", "Employee");
+    expect(budgetBefore.status).toBe(200);
+    expect(budgetBefore.body.assignments.length).toBe(1);
+
+    const patch = await request(app)
+      .patch(`/api/kpis/corporate/${kpi.body.id}/initiatives/${init.body.id}`)
+      .set(managerHeaders)
+      .send({ responsibleUserIds: [] });
+    expect(patch.status).toBe(200);
+
+    const budgetAfter = await request(app)
+      .get(`/api/users/${user.body.id}/scorecard-weight-budget?fiscalYearId=${fy.body.id}`)
+      .set("x-user-id", user.body.id)
+      .set("x-user-role", "Employee");
+    expect(budgetAfter.status).toBe(200);
+    expect(budgetAfter.body.assignments.length).toBe(0);
+
+    const inactiveRows = await prisma.individualKPICascaded.findMany({
+      where: { userId: user.body.id, fiscalYearId: fy.body.id, isActive: false }
+    });
+    expect(inactiveRows.length).toBe(1);
+  });
+
+  it("cascades different initiatives to different responsible users", async () => {
+    const role = await request(app).post("/api/ref/roles").set(adminHeaders).send({ name: "Employee" });
+    const userA = await request(app)
+      .post("/api/ref/users")
+      .set(adminHeaders)
+      .send({
+        email: "split-a@example.com",
+        name: "Split User A",
+        roleId: role.body.id
+      });
+    const userB = await request(app)
+      .post("/api/ref/users")
+      .set(adminHeaders)
+      .send({
+        email: "split-b@example.com",
+        name: "Split User B",
+        roleId: role.body.id
+      });
+    const dept = await request(app).post("/api/ref/departments").set(adminHeaders).send({ name: "Split Dept" });
+    const period = await request(app)
+      .post("/api/ref/strategic-periods")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ name: "P-Split", startYear: 2025, endYear: 2029, startMonth: 7, endMonth: 6 });
+    const fy = await request(app)
+      .post("/api/ref/fiscal-years")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ year: 2028, strategicPeriodId: period.body.id });
+
+    const kpi = await request(app)
+      .post("/api/kpis/corporate")
+      .set(managerHeaders)
+      .send({
+        title: "Shared parent KPI",
+        strategicObjective: "S",
+        specificObjective: "Parent objective",
+        measure: "Number",
+        targetOutput: 20,
+        weight: 10,
+        fiscalYearId: fy.body.id,
+        owningDepartmentId: dept.body.id,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [dept.body.id],
+        responsibleUserIds: [userA.body.id, userB.body.id]
+      });
+    expect(kpi.status).toBe(201);
+
+    const initA = await request(app)
+      .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
+      .set(managerHeaders)
+      .send({ title: "Initiative for A", targetOutput: 10, responsibleUserIds: [userA.body.id] });
+    const initB = await request(app)
+      .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
+      .set(managerHeaders)
+      .send({ title: "Initiative for B", targetOutput: 10, responsibleUserIds: [userB.body.id] });
+    expect(initA.status).toBe(201);
+    expect(initB.status).toBe(201);
+
+    const budgetA = await request(app)
+      .get(`/api/users/${userA.body.id}/scorecard-weight-budget?fiscalYearId=${fy.body.id}`)
+      .set("x-user-id", userA.body.id)
+      .set("x-user-role", "Employee");
+    const budgetB = await request(app)
+      .get(`/api/users/${userB.body.id}/scorecard-weight-budget?fiscalYearId=${fy.body.id}`)
+      .set("x-user-id", userB.body.id)
+      .set("x-user-role", "Employee");
+    expect(budgetA.status).toBe(200);
+    expect(budgetB.status).toBe(200);
+    expect(budgetA.body.assignments).toHaveLength(1);
+    expect(budgetB.body.assignments).toHaveLength(1);
+    expect(budgetA.body.assignments[0].initiativeTitle).toBe("Initiative for A");
+    expect(budgetB.body.assignments[0].initiativeTitle).toBe("Initiative for B");
+  });
+
+  it("cascades standalone KPIs only to corporate responsible users", async () => {
+    const role = await request(app).post("/api/ref/roles").set(adminHeaders).send({ name: "Employee" });
+    const assigned = await request(app)
+      .post("/api/ref/users")
+      .set(adminHeaders)
+      .send({
+        email: "standalone-assigned@example.com",
+        name: "Assigned User",
+        roleId: role.body.id
+      });
+    const unassigned = await request(app)
+      .post("/api/ref/users")
+      .set(adminHeaders)
+      .send({
+        email: "standalone-unassigned@example.com",
+        name: "Unassigned User",
+        roleId: role.body.id
+      });
+    const dept = await request(app).post("/api/ref/departments").set(adminHeaders).send({ name: "Standalone Dept" });
+    const period = await request(app)
+      .post("/api/ref/strategic-periods")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ name: "P-Standalone", startYear: 2025, endYear: 2029, startMonth: 7, endMonth: 6 });
+    const fy = await request(app)
+      .post("/api/ref/fiscal-years")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ year: 2029, strategicPeriodId: period.body.id });
+
+    const kpi = await request(app)
+      .post("/api/kpis/corporate")
+      .set(managerHeaders)
+      .send({
+        title: "Standalone KPI",
+        strategicObjective: "S",
+        specificObjective: "No child initiatives",
+        measure: "Number",
+        targetOutput: 15,
+        weight: 5,
+        fiscalYearId: fy.body.id,
+        owningDepartmentId: dept.body.id,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [dept.body.id],
+        responsibleUserIds: [assigned.body.id]
+      });
+    expect(kpi.status).toBe(201);
+
+    const assignedBudget = await request(app)
+      .get(`/api/users/${assigned.body.id}/scorecard-weight-budget?fiscalYearId=${fy.body.id}`)
+      .set("x-user-id", assigned.body.id)
+      .set("x-user-role", "Employee");
+    const unassignedBudget = await request(app)
+      .get(`/api/users/${unassigned.body.id}/scorecard-weight-budget?fiscalYearId=${fy.body.id}`)
+      .set("x-user-id", unassigned.body.id)
+      .set("x-user-role", "Employee");
+    expect(assignedBudget.status).toBe(200);
+    expect(unassignedBudget.status).toBe(200);
+    expect(assignedBudget.body.assignments).toHaveLength(1);
+    expect(unassignedBudget.body.assignments).toHaveLength(0);
+  });
+
+  it("creates exactly one line initiative for standalone KPIs with multiple responsible users", async () => {
+    const role = await request(app).post("/api/ref/roles").set(adminHeaders).send({ name: "Employee" });
+    const users = await Promise.all(
+      ["multi-a", "multi-b", "multi-c", "multi-d"].map((slug) =>
+        request(app)
+          .post("/api/ref/users")
+          .set(adminHeaders)
+          .send({
+            email: `${slug}@example.com`,
+            name: slug,
+            roleId: role.body.id
+          })
+      )
+    );
+    const dept = await request(app).post("/api/ref/departments").set(adminHeaders).send({ name: "Multi Resp Dept" });
+    const period = await request(app)
+      .post("/api/ref/strategic-periods")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ name: "P-Multi", startYear: 2025, endYear: 2029, startMonth: 7, endMonth: 6 });
+    const fy = await request(app)
+      .post("/api/ref/fiscal-years")
+      .set({ ...adminHeaders, "x-user-role": "Manager" })
+      .send({ year: 2028, strategicPeriodId: period.body.id });
+
+    const kpi = await request(app)
+      .post("/api/kpis/corporate")
+      .set(managerHeaders)
+      .send({
+        title: "Customer compliance KPI",
+        strategicObjective: "Strategic Outcome 1",
+        specificObjective: "% Level of Compliance to Service Delivery Timelines",
+        perspective: "Customer",
+        measure: "Percentage",
+        targetOutput: 50,
+        weight: 5,
+        fiscalYearId: fy.body.id,
+        owningDepartmentId: dept.body.id,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [dept.body.id],
+        responsibleUserIds: users.map((user) => user.body.id),
+        autoExpandDepartments: true
+      });
+    expect(kpi.status).toBe(201);
+
+    const initiatives = await prisma.corporateKpiInitiative.findMany({
+      where: { corporateKpiId: kpi.body.id },
+      orderBy: { sortOrder: "asc" }
+    });
+    expect(initiatives).toHaveLength(1);
+    expect(initiatives[0]?.title).toBe("% Level of Compliance to Service Delivery Timelines");
   });
 });

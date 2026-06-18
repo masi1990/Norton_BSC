@@ -13,9 +13,23 @@ import {
   MANAGER_PLUS_ROLES,
   STANDARD_APP_ROLES
 } from "./app-roles.js";
-import { withUserContext, requireRole, requireUser, normalizeRoleName } from "./auth.js";
+import { withUserContext, requireRole, requireUser, normalizeRoleName, findUserByEmail, blockWritesForInactiveUsers, serializeAuthUserPublic } from "./auth.js";
+import {
+  assertScorecardOwnerActiveForProcessing,
+  assertUserActiveForProcessing,
+  activeStatusByUserIds,
+  findAuthMeUser,
+  findRefUserById,
+  listActiveUserOptions,
+  listRefUsers,
+  serializeAuthMeUser,
+  serializeRefUser,
+  serializeUserOption,
+  type RefUserRow
+} from "./userAccount.js";
 import { writeAudit } from "./audit.js";
-import { signAccessToken } from "./token.js";
+import { signAccessToken, signPasswordResetToken, verifyPasswordResetToken } from "./token.js";
+import { normalizeEmail, buildPasswordResetUrl, sendPasswordResetEmail, sendActPerformanceDecisionEmail } from "./email.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import {
   calculateScorecard,
@@ -37,6 +51,7 @@ import {
   deleteCorporateKpiCascadeRecords,
   deleteInitiativeCascadeRecords,
   ensureLineInitiativeForCorporateKpi,
+  dedupeCorporateKpiLineInitiatives,
   listDepartmentIdsForAll,
   materializeDepartmentKpiCascades,
   resolveDepartmentsForCascade
@@ -86,16 +101,50 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   notificationSummaryForUser,
+  notifyIndividualCardCeoApproved,
+  notifyIndividualCardManagerApproved,
+  notifyIndividualCardReturnedForAmendments,
+  notifyIndividualCardSigned,
+  notifyActPerformanceCeoApproved,
+  notifyActPerformanceManagerSubmitted,
+  notifyActPerformanceReturnedForAmendments,
   notifyReviewComment,
   notifyReviewCreated,
   notifyReviewStatusChanged,
-  notifyReviewUpdated
+  notifyReviewUpdated,
+  notifyScorecardStatusTransition
 } from "./notifications.js";
+import {
+  listIndividualCardSignaturesForReview,
+  loadIndividualCardSignature,
+  loadIndividualCardSignatureById,
+  clearAmendmentCycleFields,
+  resetIndividualCardSignatureForResubmit,
+  returnIndividualCardForAmendments,
+  employeeSignWasReturned,
+  amendmentRequesterUserId,
+  hasAmendmentCycleBeenAddressed,
+  individualCardSignatureInclude,
+  isSignableCardStatus,
+  resolveStatusAfterEmployeeSign,
+  serializeIndividualCardSignature,
+  viewerMayAccessSignature
+} from "./individualCardSignatures.js";
+import {
+  ceoAdoptActDecisions,
+  ceoReturnActDecisionsForAmendments,
+  decisionTypeLabel,
+  listActPerformanceDecisions,
+  loadAdoptedActScorecard,
+  serializeActPerformanceDecision,
+  submitManagerActDecision
+} from "./actPerformanceDecisions.js";
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: "6mb" }));
 app.use(withUserContext);
+app.use(blockWritesForInactiveUsers);
 
 const requireAdmin = requireRole([...ADMIN_ONLY_ROLES]);
 const requireManagerPlus = requireRole([...MANAGER_PLUS_ROLES]);
@@ -392,17 +441,138 @@ const cascadeResponsibleUsers = async (userIds: string[], fiscalYearId: string |
   await Promise.all(unique.map((userId) => ensureUserIndividualCascades(userId, fiscalYearId)));
 };
 
+async function loadCorporateResponsibleUserIds(corporateKpiId: string): Promise<string[]> {
+  const rows = await prisma.corporateKpiResponsibleUser.findMany({
+    where: { corporateKpiId },
+    select: { userId: true }
+  });
+  return rows.map((row) => row.userId);
+}
+
+/** Standalone KPI lines (no real child initiatives) mirror corporate responsibility on the line initiative. */
+async function syncLineInitiativeResponsibleFromCorporate(
+  corporateKpiId: string,
+  userIds: string[],
+  fiscalYearId?: string | null
+) {
+  const corporate = await prisma.corporateKPI.findUnique({
+    where: { id: corporateKpiId },
+    include: { initiatives: { orderBy: { sortOrder: "asc" } } }
+  });
+  if (!corporate) return;
+
+  const realInitiatives = realInitiativesForCorporate(corporate, corporate.initiatives);
+  if (realInitiatives.length > 0) return;
+
+  const lineInitiative = corporate.initiatives[0];
+  if (lineInitiative) {
+    await syncCorporateKpiInitiativeResponsibleUsers(lineInitiative.id, userIds, fiscalYearId);
+  }
+}
+
+function realInitiativesForCorporate<
+  T extends { id: string; title: string }
+>(corporate: { title: string; specificObjective: string }, initiatives: T[]): T[] {
+  const real = initiatives.filter((row) => !isLineInitiativeTitle(corporate, row.title));
+  return real.length > 0 ? real : [];
+}
+
 /** True when the initiative is the auto-created placeholder row for a standalone KPI line. */
 const isLineInitiativeTitle = (
   corporate: { title: string; specificObjective: string },
   initiativeTitle: string
 ) => initiativeTitle === corporate.specificObjective || initiativeTitle === corporate.title;
 
+/**
+ * Whether a user should still have an individual cascade row for a corporate KPI initiative.
+ * Standalone lines use corporate responsibility; KPIs with child initiatives use per-initiative lists.
+ */
+function userShouldHaveInitiativeAssignment(
+  userId: string,
+  corp: {
+    title: string;
+    specificObjective: string;
+    responsibleUsers: Array<{ userId: string }>;
+    initiatives: Array<{
+      id: string;
+      title: string;
+      responsibleUsers: Array<{ userId: string }>;
+    }>;
+  },
+  initiativeId: string
+): boolean {
+  const initiative = corp.initiatives.find((row) => row.id === initiativeId);
+  if (!initiative) return false;
+
+  const realInitiatives = realInitiativesForCorporate(corp, corp.initiatives);
+  if (realInitiatives.length === 0) {
+    return corp.responsibleUsers.some((r) => r.userId === userId);
+  }
+  return initiative.responsibleUsers.some((r) => r.userId === userId);
+}
+
+/**
+ * Deactivates individual cascade rows that no longer match current KPI responsibility.
+ * Scorecard grids and weight budgets filter on `isActive: true`.
+ */
+async function pruneStaleUserIndividualCascades(userId: string, fiscalYearId: string): Promise<number> {
+  const assignments = await prisma.individualKPICascaded.findMany({
+    where: { userId, fiscalYearId, isActive: true },
+    include: {
+      departmentKpi: {
+        select: { corporateKpiId: true, corporateKpiInitiativeId: true }
+      }
+    }
+  });
+  if (assignments.length === 0) return 0;
+
+  const corporateKpiIds = [...new Set(assignments.map((a) => a.departmentKpi.corporateKpiId))];
+  const corporateKpis = await prisma.corporateKPI.findMany({
+    where: { id: { in: corporateKpiIds }, fiscalYearId },
+    include: {
+      responsibleUsers: { select: { userId: true } },
+      initiatives: {
+        include: { responsibleUsers: { select: { userId: true } } }
+      }
+    }
+  });
+  const corpById = new Map(corporateKpis.map((c) => [c.id, c]));
+
+  const staleIds: string[] = [];
+  for (const assignment of assignments) {
+    const corp = corpById.get(assignment.departmentKpi.corporateKpiId);
+    if (
+      !corp ||
+      !userShouldHaveInitiativeAssignment(
+        userId,
+        corp,
+        assignment.departmentKpi.corporateKpiInitiativeId
+      )
+    ) {
+      staleIds.push(assignment.id);
+    }
+  }
+
+  if (staleIds.length > 0) {
+    await prisma.individualKPICascaded.updateMany({
+      where: { id: { in: staleIds } },
+      data: { isActive: false }
+    });
+  }
+  return staleIds.length;
+}
+
 const syncCorporateKpiResponsibleUsers = async (
   corporateKpiId: string,
   userIds: string[],
   fiscalYearId?: string | null
 ) => {
+  const previousRows = await prisma.corporateKpiResponsibleUser.findMany({
+    where: { corporateKpiId },
+    select: { userId: true }
+  });
+  const previousUserIds = previousRows.map((row) => row.userId);
+
   await prisma.corporateKpiResponsibleUser.deleteMany({ where: { corporateKpiId } });
   const existing = new Set(
     (await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true } })).map((u) => u.id)
@@ -420,19 +590,24 @@ const syncCorporateKpiResponsibleUsers = async (
     include: { initiatives: { orderBy: { sortOrder: "asc" } } }
   });
   if (!corporate) return;
-  if (valid.length === 0) return;
-  const lineInitiative =
-    corporate.initiatives.length === 0
-      ? await ensureLineInitiativeForCorporateKpi(corporateKpiId)
-      : corporate.initiatives.length === 1 && isLineInitiativeTitle(corporate, corporate.initiatives[0].title)
-        ? corporate.initiatives[0]
-        : null;
-  if (lineInitiative) {
-    // Standalone KPI line: mirror parent responsibility onto the placeholder initiative
-    // so cascades and responsibility displays stay in sync.
-    await syncCorporateKpiInitiativeResponsibleUsers(lineInitiative.id, valid, fiscalYearId);
+
+  if (valid.length > 0) {
+    const realInitiatives = realInitiativesForCorporate(corporate, corporate.initiatives);
+    if (realInitiatives.length === 0) {
+      await ensureLineInitiativeForCorporateKpi(corporateKpiId);
+      await dedupeCorporateKpiLineInitiatives(corporateKpiId);
+    }
+    await cascadeResponsibleUsers(valid, fiscalYearId);
   }
-  await cascadeResponsibleUsers(valid, fiscalYearId);
+
+  await syncLineInitiativeResponsibleFromCorporate(corporateKpiId, valid, fiscalYearId);
+
+  const removedUserIds = previousUserIds.filter((id) => !valid.includes(id));
+  if (fiscalYearId && removedUserIds.length > 0) {
+    await Promise.all(
+      removedUserIds.map((userId) => pruneStaleUserIndividualCascades(userId, fiscalYearId))
+    );
+  }
 };
 
 const syncCorporateKpiInitiativeResponsibleUsers = async (
@@ -440,18 +615,31 @@ const syncCorporateKpiInitiativeResponsibleUsers = async (
   userIds: string[],
   fiscalYearId?: string | null
 ) => {
+  const previousRows = await prisma.corporateKpiInitiativeResponsibleUser.findMany({
+    where: { corporateKpiInitiativeId: initiativeId },
+    select: { userId: true }
+  });
+  const previousUserIds = previousRows.map((row) => row.userId);
+
   await prisma.corporateKpiInitiativeResponsibleUser.deleteMany({ where: { corporateKpiInitiativeId: initiativeId } });
-  if (userIds.length === 0) return;
   const existing = new Set(
     (await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true } })).map((u) => u.id)
   );
   const valid = userIds.filter((id) => existing.has(id));
-  if (valid.length === 0) return;
-  await prisma.corporateKpiInitiativeResponsibleUser.createMany({
-    data: valid.map((userId) => ({ corporateKpiInitiativeId: initiativeId, userId })),
-    skipDuplicates: true
-  });
-  await cascadeResponsibleUsers(valid, fiscalYearId);
+  if (valid.length > 0) {
+    await prisma.corporateKpiInitiativeResponsibleUser.createMany({
+      data: valid.map((userId) => ({ corporateKpiInitiativeId: initiativeId, userId })),
+      skipDuplicates: true
+    });
+    await cascadeResponsibleUsers(valid, fiscalYearId);
+  }
+
+  const removedUserIds = previousUserIds.filter((id) => !valid.includes(id));
+  if (fiscalYearId && removedUserIds.length > 0) {
+    await Promise.all(
+      removedUserIds.map((userId) => pruneStaleUserIndividualCascades(userId, fiscalYearId))
+    );
+  }
 };
 
 const rollupCorporateKpiWeightFromInitiatives = async (corporateKpiId: string) => {
@@ -582,10 +770,10 @@ async function ensureUserIndividualCascades(userId: string, fiscalYearId: string
       }
     }
   });
-  if (corporateKpis.length === 0) return 0;
 
   const allDeptIds = await listDepartmentIdsForAll();
   let touched = 0;
+  if (corporateKpis.length > 0) {
   for (const corp of corporateKpis) {
     const deptIdsInScope = resolveDepartmentsForCascade(
       corp.applicabilityScope,
@@ -593,22 +781,46 @@ async function ensureUserIndividualCascades(userId: string, fiscalYearId: string
       allDeptIds
     );
 
-    const initiativesUserOwns = corp.initiatives.filter((i) => i.responsibleUsers.length > 0);
-    const isCorporateResponsible = corp.responsibleUsers.length > 0;
-    let targetInitiatives =
-      initiativesUserOwns.length > 0
-        ? initiativesUserOwns
-        : isCorporateResponsible
-          ? corp.initiatives
-          : [];
-    if (targetInitiatives.length === 0 && isCorporateResponsible) {
-      const ensured = await ensureLineInitiativeForCorporateKpi(corp.id);
-      if (ensured) {
-        // The ensured line initiative copies the corporate responsible users (incl. this user).
-        targetInitiatives = [{ ...ensured, responsibleUsers: [{ userId }] }];
+    const realInitiatives = realInitiativesForCorporate(corp, corp.initiatives);
+    let targetInitiatives: Array<{
+      id: string;
+      departmentId: string | null;
+      targetOutput: number;
+    }> = [];
+
+    if (realInitiatives.length === 0) {
+      if (!corp.responsibleUsers.some((row) => row.userId === userId)) continue;
+
+      let lineInitiative = corp.initiatives[0];
+      if (!lineInitiative) {
+        const ensured = await ensureLineInitiativeForCorporateKpi(corp.id);
+        if (!ensured) continue;
+        targetInitiatives = [
+          {
+            id: ensured.id,
+            departmentId: ensured.departmentId,
+            targetOutput: Number(ensured.targetOutput ?? 0)
+          }
+        ];
+      } else {
+        targetInitiatives = [
+          {
+            id: lineInitiative.id,
+            departmentId: lineInitiative.departmentId,
+            targetOutput: Number(lineInitiative.targetOutput ?? 0)
+          }
+        ];
       }
+    } else {
+      targetInitiatives = realInitiatives
+        .filter((initiative) => initiative.responsibleUsers.some((row) => row.userId === userId))
+        .map((initiative) => ({
+          id: initiative.id,
+          departmentId: initiative.departmentId,
+          targetOutput: Number(initiative.targetOutput ?? 0)
+        }));
+      if (targetInitiatives.length === 0) continue;
     }
-    if (targetInitiatives.length === 0) continue;
 
     for (const initiative of targetInitiatives) {
       const departmentId = resolveDepartmentIdForUserCascade(
@@ -673,6 +885,9 @@ async function ensureUserIndividualCascades(userId: string, fiscalYearId: string
       touched += 1;
     }
   }
+  }
+
+  await pruneStaleUserIndividualCascades(userId, fiscalYearId);
   return touched;
 }
 
@@ -711,10 +926,7 @@ app.post("/api/auth/login", async (req, res) => {
       password: z.string().min(8)
     })
     .parse(req.body);
-  const user = await prisma.user.findUnique({
-    where: { email },
-    include: { role: true }
-  });
+  const user = await findUserByEmail(email);
   if (!user?.passwordHash) {
     res.status(401).json({ error: "Invalid credentials" });
     return;
@@ -732,26 +944,68 @@ app.post("/api/auth/login", async (req, res) => {
   });
   res.json({
     accessToken,
-    user: { id: user.id, email: user.email, name: user.name, role }
+    user: serializeAuthUserPublic(user)
   });
 });
 
 app.get("/api/auth/me", requireUser, async (req, res) => {
-  const user = await prisma.user.findUnique({
-    where: { id: req.user!.id },
-    include: { role: true }
-  });
+  const user = await findAuthMeUser(req.user!.id);
   if (!user) {
     res.status(404).json({ error: "User not found" });
     return;
   }
-  res.json({
-    id: user.id,
-    email: user.email,
-    name: user.name,
-    role: normalizeRoleName(user.role.name),
-    staffScorecardTier: user.staffScorecardTier
+  res.json(serializeAuthMeUser(user));
+});
+
+const PASSWORD_RESET_REQUEST_MESSAGE =
+  "If an account exists for that email, a reset link has been sent. Check your inbox and spam folder.";
+
+app.post("/api/auth/forgot-password", async (req, res) => {
+  const { email } = z.object({ email: z.string().email() }).parse(req.body);
+  const user = await findUserByEmail(email);
+  if (user) {
+    const token = signPasswordResetToken({ sub: user.id });
+    const resetUrl = buildPasswordResetUrl(token);
+    await sendPasswordResetEmail(user.email, resetUrl);
+  }
+  res.json({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+});
+
+app.post("/api/auth/reset-password", async (req, res) => {
+  const { token, password } = z
+    .object({
+      token: z.string().min(1),
+      password: z.string().min(8)
+    })
+    .parse(req.body);
+  let payload: { sub: string };
+  try {
+    payload = verifyPasswordResetToken(token);
+  } catch {
+    res.status(400).json({ error: "Invalid or expired reset link. Request a new link from your administrator." });
+    return;
+  }
+  const user = await prisma.user.findUnique({ where: { id: payload.sub } });
+  if (!user) {
+    res.status(400).json({ error: "Invalid or expired reset link. Request a new link from your administrator." });
+    return;
+  }
+  const passwordHash = await hashPassword(password);
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { passwordHash }
   });
+  await writeAudit({
+    prisma,
+    actorId: user.id,
+    actorRole: "self-service",
+    action: "password_reset",
+    entityType: "User",
+    entityId: user.id,
+    after: { id: user.id, email: user.email },
+    source: req.path
+  });
+  res.json({ message: "Password updated. You can sign in with your new password." });
 });
 
 app.post("/api/ref/roles", requireAdmin, async (req, res) => {
@@ -840,7 +1094,8 @@ app.post("/api/ref/users", requireAdmin, async (req, res) => {
       roleId: z.string().min(1),
       password: z.string().min(8).optional(),
       staffScorecardTier: z.nativeEnum(StaffScorecardTier).optional(),
-      departmentId: z.union([z.string().min(1), z.null()]).optional()
+      departmentId: z.union([z.string().min(1), z.null()]).optional(),
+      isActive: z.boolean().optional()
     })
     .parse(req.body);
   if (payload.departmentId) {
@@ -851,9 +1106,15 @@ app.post("/api/ref/users", requireAdmin, async (req, res) => {
     }
   }
   const passwordHash = payload.password ? await hashPassword(payload.password) : undefined;
+  const email = normalizeEmail(payload.email);
+  const existing = await findUserByEmail(email);
+  if (existing) {
+    res.status(409).json({ error: "A user with this email already exists" });
+    return;
+  }
   const created = await prisma.user.create({
     data: {
-      email: payload.email,
+      email,
       name: payload.name,
       roleId: payload.roleId,
       passwordHash,
@@ -862,7 +1123,8 @@ app.post("/api/ref/users", requireAdmin, async (req, res) => {
         : {}),
       ...(payload.departmentId !== undefined
         ? { departmentId: payload.departmentId }
-        : {})
+        : {}),
+      ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {})
     }
   });
   await writeAudit({
@@ -875,21 +1137,8 @@ app.post("/api/ref/users", requireAdmin, async (req, res) => {
     after: { ...created, passwordHash: created.passwordHash ? "[redacted]" : null },
     source: req.path
   });
-  const withDept = await prisma.user.findUniqueOrThrow({
-    where: { id: created.id },
-    include: { department: true }
-  });
-  res.status(201).json({
-    id: withDept.id,
-    email: withDept.email,
-    name: withDept.name,
-    roleId: withDept.roleId,
-    staffScorecardTier: withDept.staffScorecardTier,
-    departmentId: withDept.departmentId,
-    department: withDept.department
-      ? { id: withDept.department.id, name: withDept.department.name }
-      : null
-  });
+  const withDept = await findRefUserById(created.id);
+  res.status(201).json(serializeRefUser(withDept!));
 });
 
 app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
@@ -900,13 +1149,11 @@ app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
       roleId: z.string().min(1).optional(),
       password: z.string().min(8).optional(),
       staffScorecardTier: z.nativeEnum(StaffScorecardTier).optional(),
-      departmentId: z.union([z.string().min(1), z.null()]).optional()
+      departmentId: z.union([z.string().min(1), z.null()]).optional(),
+      isActive: z.boolean().optional()
     })
     .parse(req.body);
-  const before = await prisma.user.findUnique({
-    where: { id: req.params.id },
-    include: { role: true }
-  });
+  const before = await findRefUserById(req.params.id);
   if (!before) {
     res.status(404).json({ error: "User not found" });
     return;
@@ -926,10 +1173,18 @@ app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
     }
   }
   const passwordHash = payload.password ? await hashPassword(payload.password) : undefined;
-  const updated = await prisma.user.update({
+  const normalizedEmail = payload.email ? normalizeEmail(payload.email) : undefined;
+  if (normalizedEmail && normalizedEmail !== before.email.toLowerCase()) {
+    const conflict = await findUserByEmail(normalizedEmail);
+    if (conflict && conflict.id !== before.id) {
+      res.status(409).json({ error: "A user with this email already exists" });
+      return;
+    }
+  }
+  await prisma.user.update({
     where: { id: req.params.id },
     data: {
-      ...(payload.email ? { email: payload.email } : {}),
+      ...(normalizedEmail ? { email: normalizedEmail } : {}),
       ...(payload.name ? { name: payload.name } : {}),
       ...(payload.roleId ? { roleId: payload.roleId } : {}),
       ...(passwordHash ? { passwordHash } : {}),
@@ -938,10 +1193,11 @@ app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
         : {}),
       ...(payload.departmentId !== undefined
         ? { departmentId: payload.departmentId }
-        : {})
-    },
-    include: { role: true, department: true }
+        : {}),
+      ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {})
+    }
   });
+  const updated = (await findRefUserById(req.params.id)) as RefUserRow;
   await writeAudit({
     prisma,
     actorId: req.user?.id,
@@ -949,21 +1205,91 @@ app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
     action: "update",
     entityType: "User",
     entityId: updated.id,
-    before: { id: before.id, email: before.email, name: before.name, role: before.role.name },
-    after: { id: updated.id, email: updated.email, name: updated.name, role: updated.role.name },
+    before: {
+      id: before.id,
+      email: before.email,
+      name: before.name,
+      role: before.role.name,
+      isActive: before.isActive
+    },
+    after: {
+      id: updated.id,
+      email: updated.email,
+      name: updated.name,
+      role: updated.role.name,
+      isActive: updated.isActive
+    },
     source: req.path
   });
+  res.json(serializeRefUser(updated));
+});
+
+app.post("/api/ref/users/:id/password-reset-link", requireAdmin, async (req, res) => {
+  const user = await prisma.user.findUnique({ where: { id: req.params.id } });
+  if (!user) {
+    res.status(404).json({ error: "User not found" });
+    return;
+  }
+  const token = signPasswordResetToken({ sub: user.id });
+  const resetUrl = buildPasswordResetUrl(token);
+  res.json({ resetUrl, expiresIn: "1h", email: user.email });
+});
+
+app.get("/api/ref/users/:id/deletion-impact", requireAdmin, async (req, res) => {
+  const user = await findRefUserById(req.params.id);
+  if (!user) {
+    res.status(404).json({ error: "User not found" });
+    return;
+  }
+  const [
+    individualAssignments,
+    scorecards,
+    corporateResponsibilities,
+    initiativeResponsibilities,
+    cardSignatures,
+    notifications
+  ] = await Promise.all([
+    prisma.individualKPICascaded.count({ where: { userId: user.id } }),
+    prisma.individualScorecardSelfAssessment.count({
+      where: { individualKpi: { userId: user.id } }
+    }),
+    prisma.corporateKpiResponsibleUser.count({ where: { userId: user.id } }),
+    prisma.corporateKpiInitiativeResponsibleUser.count({ where: { userId: user.id } }),
+    prisma.individualCardSignature.count({ where: { userId: user.id } }),
+    prisma.appNotification.count({ where: { userId: user.id } })
+  ]);
   res.json({
-    id: updated.id,
-    email: updated.email,
-    name: updated.name,
-    roleId: updated.roleId,
-    role: updated.role.name,
-    staffScorecardTier: updated.staffScorecardTier,
-    departmentId: updated.departmentId,
-    department: updated.department
-      ? { id: updated.department.id, name: updated.department.name }
-      : null
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role.name,
+    isActive: user.isActive,
+    recommendation:
+      "When someone leaves the organisation, deactivate their account instead of deleting it. They can still sign in to view historical scorecards in read-only mode.",
+    counts: {
+      individualAssignments,
+      scorecards,
+      corporateResponsibilities,
+      initiativeResponsibilities,
+      cardSignatures,
+      notifications
+    },
+    permanentDeleteWillRemove: [
+      individualAssignments > 0
+        ? `${individualAssignments} individual KPI assignment${individualAssignments === 1 ? "" : "s"} and linked scorecard rows`
+        : null,
+      corporateResponsibilities > 0
+        ? `${corporateResponsibilities} corporate KPI responsibility link${corporateResponsibilities === 1 ? "" : "s"}`
+        : null,
+      initiativeResponsibilities > 0
+        ? `${initiativeResponsibilities} initiative responsibility link${initiativeResponsibilities === 1 ? "" : "s"}`
+        : null,
+      cardSignatures > 0
+        ? `${cardSignatures} individual card signature record${cardSignatures === 1 ? "" : "s"}`
+        : null,
+      notifications > 0 ? `${notifications} in-app notification${notifications === 1 ? "" : "s"}` : null,
+      "The user account and login credentials"
+    ].filter((line): line is string => line != null)
   });
 });
 
@@ -973,7 +1299,22 @@ app.delete("/api/ref/users/:id", requireAdmin, async (req, res) => {
     res.status(404).json({ error: "User not found" });
     return;
   }
-  await prisma.user.delete({ where: { id: req.params.id } });
+  await prisma.$transaction(async (tx) => {
+    const assignments = await tx.individualKPICascaded.findMany({
+      where: { userId: req.params.id },
+      select: { id: true, scorecards: { select: { id: true } } }
+    });
+    const scorecardIds = assignments.flatMap((row) => row.scorecards.map((scorecard) => scorecard.id));
+    if (scorecardIds.length > 0) {
+      await tx.individualScorecardSelfAssessment.deleteMany({
+        where: { id: { in: scorecardIds } }
+      });
+    }
+    if (assignments.length > 0) {
+      await tx.individualKPICascaded.deleteMany({ where: { userId: req.params.id } });
+    }
+    await tx.user.delete({ where: { id: req.params.id } });
+  });
   await writeAudit({
     prisma,
     actorId: req.user?.id,
@@ -993,62 +1334,19 @@ app.get("/api/ref/roles", requireAdmin, async (_req, res) => {
 });
 
 app.get("/api/ref/users", requireAdmin, async (_req, res) => {
-  const rows = await prisma.user.findMany({
-    orderBy: { email: "asc" },
-    include: { role: true, department: true }
-  });
-  res.json(
-    rows.map((u) => ({
-      id: u.id,
-      email: u.email,
-      name: u.name,
-      roleId: u.roleId,
-      role: u.role.name,
-      staffScorecardTier: u.staffScorecardTier,
-      departmentId: u.departmentId,
-      department: u.department
-        ? { id: u.department.id, name: u.department.name }
-        : null
-    }))
-  );
+  const rows = await listRefUsers();
+  res.json(rows.map(serializeRefUser));
 });
 
-app.get("/api/ref/user-options", requireRole([...CREATOR_ROLES]), async (_req, res) => {
-  const rows = await prisma.user.findMany({
-    orderBy: { name: "asc" },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      departmentId: true,
-      department: { select: { id: true, name: true } },
-      role: { select: { name: true } },
-      staffScorecardTier: true
-    }
-  });
-  res.json(
-    rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      email: r.email,
-      departmentId: r.departmentId,
-      department: r.department,
-      role: normalizeRoleName(r.role.name),
-      staffScorecardTier: r.staffScorecardTier
-    }))
-  );
+app.get("/api/ref/user-options", requireUser, requireRole([...STANDARD_APP_ROLES]), async (_req, res) => {
+  const rows = await listActiveUserOptions();
+  res.json(rows.map(serializeUserOption));
 });
 
 app.get(
   "/api/users/:id/scorecard-weight-budget",
   requireUser,
   async (req, res) => {
-    const isSelf = req.user!.id === req.params.id;
-    const isElevated = ["SystemAdmin", "CEO", "Manager"].includes(normalizeRoleName(req.user?.role ?? ""));
-    if (!isSelf && !isElevated) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
     const query = z
       .object({ fiscalYearId: z.string().min(1) })
       .parse(req.query);
@@ -1185,11 +1483,8 @@ app.put(
   requireUser,
   requireRole([...STANDARD_APP_ROLES]),
   async (req, res) => {
-    const role = normalizeRoleName(req.user?.role ?? "");
-    const isSelf = req.user!.id === req.params.id;
-    const isElevated = ["SystemAdmin", "Manager", "CEO"].includes(role);
-    if (!isSelf && !isElevated) {
-      res.status(403).json({ error: "Forbidden" });
+    if (req.user!.id !== req.params.id) {
+      res.status(403).json({ error: "You can only edit your own individual card assignments" });
       return;
     }
 
@@ -1200,7 +1495,7 @@ app.put(
           .array(
             z.object({
               id: z.string().min(1),
-              weight: z.number().min(0.1).max(100),
+              weight: z.number().min(0).max(100),
               targetOutput: z.number().nonnegative().optional()
             })
           )
@@ -1306,6 +1601,413 @@ app.put(
     });
   }
 );
+
+app.get("/api/individual-card-signatures", requireUser, async (req, res) => {
+  const query = z
+    .object({
+      userId: z.string().min(1),
+      fiscalYearId: z.string().min(1)
+    })
+    .parse(req.query);
+
+  const row = await loadIndividualCardSignature(query.userId, query.fiscalYearId);
+  if (!row) {
+    res.json(null);
+    return;
+  }
+  res.json(serializeIndividualCardSignature(row, req.user!));
+});
+
+app.get(
+  "/api/individual-card-signatures/review",
+  requireUser,
+  requireRole([...CEO_OR_MANAGER_ROLES, "SystemAdmin"]),
+  async (req, res) => {
+    const query = z
+      .object({
+        fiscalYearId: z.string().min(1).optional()
+      })
+      .parse(req.query);
+
+    let fiscalYearId = query.fiscalYearId;
+    if (!fiscalYearId) {
+      const active = await prisma.fiscalYear.findFirst({ where: { isActive: true }, orderBy: { year: "desc" } });
+      fiscalYearId = active?.id;
+    }
+    if (!fiscalYearId) {
+      res.status(400).json({ error: "No fiscal year configured" });
+      return;
+    }
+
+    const rows = await listIndividualCardSignaturesForReview(fiscalYearId, req.user!.role);
+    res.json({
+      fiscalYearId,
+      count: rows.length,
+      items: rows.map((row) => serializeIndividualCardSignature(row, req.user!))
+    });
+  }
+);
+
+app.post("/api/individual-card-signatures/sign", requireUser, async (req, res) => {
+  const body = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      signatureData: z.string().min(1).max(2_000_000)
+    })
+    .parse(req.body);
+
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    include: { department: true }
+  });
+  if (!user) {
+    res.status(404).json({ error: "User not found" });
+    return;
+  }
+
+  const existing = await loadIndividualCardSignature(user.id, body.fiscalYearId);
+  if (existing && !isSignableCardStatus(existing.status)) {
+    res.status(409).json({ error: "This individual card has already been signed." });
+    return;
+  }
+
+  const wasReturned = employeeSignWasReturned(existing);
+  const nextStatus = resolveStatusAfterEmployeeSign(existing);
+  const amendmentRequesterId = amendmentRequesterUserId(existing);
+
+  const assignments = await prisma.individualKPICascaded.findMany({
+    where: { userId: user.id, fiscalYearId: body.fiscalYearId, isActive: true },
+    include: { departmentKpi: { include: { corporateKpi: true } } }
+  });
+  if (assignments.length === 0) {
+    res.status(400).json({ error: "No KPI assignments to sign for this fiscal year." });
+    return;
+  }
+
+  const departmentName =
+    user.department?.name ??
+    (
+      await prisma.individualKPICascaded.findFirst({
+        where: { userId: user.id, fiscalYearId: body.fiscalYearId, isActive: true },
+        include: { departmentKpi: { include: { department: true } } }
+      })
+    )?.departmentKpi.department.name ??
+    "—";
+
+  const signedAt = new Date();
+  const row = await prisma.individualCardSignature.upsert({
+    where: { userId_fiscalYearId: { userId: user.id, fiscalYearId: body.fiscalYearId } },
+    create: {
+      userId: user.id,
+      fiscalYearId: body.fiscalYearId,
+      status: "EmployeeSigned",
+      employeeSignedAt: signedAt,
+      employeeSignedName: user.name,
+      departmentName,
+      signatureData: body.signatureData
+    },
+    update: {
+      status: nextStatus,
+      employeeSignedAt: signedAt,
+      employeeSignedName: user.name,
+      departmentName,
+      signatureData: body.signatureData,
+      ...(wasReturned ? { amendmentAddressedAt: signedAt } : {})
+    },
+    include: individualCardSignatureInclude
+  });
+
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "sign",
+    entityType: "IndividualCardSignature",
+    entityId: row.id,
+    after: { fiscalYearId: body.fiscalYearId, status: "EmployeeSigned" },
+    source: req.path
+  });
+
+  await notifyIndividualCardSigned(row.id, req.user!.id, {
+    wasAmendmentResign: wasReturned,
+    amendmentRequestedById: amendmentRequesterId
+  });
+
+  res.status(201).json(serializeIndividualCardSignature(row, req.user!));
+});
+
+app.post("/api/individual-card-signatures/resubmit", requireUser, async (req, res) => {
+  const body = z.object({ fiscalYearId: z.string().min(1) }).parse(req.body);
+
+  const existing = await loadIndividualCardSignature(req.user!.id, body.fiscalYearId);
+  if (!existing) {
+    res.status(404).json({ error: "No signature record found for this fiscal year." });
+    return;
+  }
+  if (existing.status === "PendingEmployee") {
+    res.json(serializeIndividualCardSignature(existing, req.user!));
+    return;
+  }
+
+  const row = await resetIndividualCardSignatureForResubmit(req.user!.id, body.fiscalYearId);
+  if (!row) {
+    res.status(404).json({ error: "No signature record found for this fiscal year." });
+    return;
+  }
+
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "resubmit",
+    entityType: "IndividualCardSignature",
+    entityId: row.id,
+    after: { fiscalYearId: body.fiscalYearId, status: "PendingEmployee" },
+    source: req.path
+  });
+
+  res.json(serializeIndividualCardSignature(row, req.user!));
+});
+
+app.post("/api/individual-card-signatures/:id/return-for-amendments", requireUser, async (req, res) => {
+  const role = normalizeRoleName(req.user?.role ?? "");
+  if (!["Manager", "CEO", "SystemAdmin"].includes(role)) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  const body = z.object({ comments: z.string().trim().min(1).max(5000) }).parse(req.body);
+  const result = await returnIndividualCardForAmendments(req.params.id, req.user!.id, body.comments);
+
+  if ("error" in result) {
+    switch (result.error) {
+      case "not_found":
+        res.status(404).json({ error: "Signature record not found" });
+        return;
+      case "invalid_status":
+        res.status(400).json({
+          error: "This card cannot be returned for amendments at its current status."
+        });
+        return;
+      case "self_review":
+        res.status(403).json({ error: "You cannot return your own card for amendments." });
+        return;
+      case "already_addressed":
+        res.status(400).json({
+          error: "Amendments have already been addressed for this review cycle."
+        });
+        return;
+      case "inactive_employee":
+        res.status(403).json({
+          error:
+            "This employee's account is inactive. Their individual card is frozen and cannot be processed further."
+        });
+        return;
+      default:
+        res.status(403).json({ error: "Forbidden" });
+        return;
+    }
+  }
+
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "return_for_amendments",
+    entityType: "IndividualCardSignature",
+    entityId: result.row.id,
+    after: { status: "ReturnedForAmendments", comments: body.comments },
+    source: req.path
+  });
+
+  await notifyIndividualCardReturnedForAmendments(
+    result.row.id,
+    req.user!.id,
+    body.comments
+  );
+
+  res.json(serializeIndividualCardSignature(result.row, req.user!));
+});
+
+app.post("/api/individual-card-signatures/:id/approve", requireUser, async (req, res) => {
+  const role = normalizeRoleName(req.user?.role ?? "");
+  const isManager = role === "Manager" || role === "SystemAdmin";
+  const isCeo = role === "CEO" || role === "SystemAdmin";
+
+  if (!isManager && !isCeo) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  const existing = await loadIndividualCardSignatureById(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: "Signature record not found" });
+    return;
+  }
+  const ownerActiveCheck = await assertUserActiveForProcessing(existing.userId);
+  if (!ownerActiveCheck.ok) {
+    res.status(ownerActiveCheck.status).json({ error: ownerActiveCheck.error });
+    return;
+  }
+  if (existing.userId === req.user!.id) {
+    res.status(403).json({ error: "You cannot approve your own card." });
+    return;
+  }
+  if (hasAmendmentCycleBeenAddressed(existing)) {
+    res.status(400).json({
+      error: "Use close and approve after the employee has addressed your amendment request."
+    });
+    return;
+  }
+
+  const approvedAt = new Date();
+  let updateData: {
+    status: "ManagerApproved" | "CeoApproved";
+    managerApprovedAt?: Date;
+    managerApprovedById?: string;
+    ceoApprovedAt?: Date;
+    ceoApprovedById?: string;
+  } | null = null;
+
+  if (existing.status === "EmployeeSigned" && isManager) {
+    updateData = {
+      status: "ManagerApproved",
+      managerApprovedAt: approvedAt,
+      managerApprovedById: req.user!.id
+    };
+  } else if (existing.status === "ManagerApproved" && isCeo) {
+    updateData = {
+      status: "CeoApproved",
+      ceoApprovedAt: approvedAt,
+      ceoApprovedById: req.user!.id
+    };
+  } else {
+    res.status(400).json({
+      error:
+        role === "CEO"
+          ? "CEO approval is only available after manager approval."
+          : "Manager approval is only available after the employee has signed."
+    });
+    return;
+  }
+
+  const row = await prisma.individualCardSignature.update({
+    where: { id: existing.id },
+    data: updateData,
+    include: individualCardSignatureInclude
+  });
+
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "approve",
+    entityType: "IndividualCardSignature",
+    entityId: row.id,
+    after: { status: row.status },
+    source: req.path
+  });
+
+  if (row.status === "ManagerApproved") {
+    await notifyIndividualCardManagerApproved(row.id, req.user!.id);
+  } else if (row.status === "CeoApproved") {
+    await notifyIndividualCardCeoApproved(row.id, req.user!.id);
+  }
+
+  res.json(serializeIndividualCardSignature(row, req.user!));
+});
+
+app.post("/api/individual-card-signatures/:id/close-and-approve", requireUser, async (req, res) => {
+  const role = normalizeRoleName(req.user?.role ?? "");
+  const isManager = role === "Manager" || role === "SystemAdmin";
+  const isCeo = role === "CEO" || role === "SystemAdmin";
+
+  if (!isManager && !isCeo) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  const existing = await loadIndividualCardSignatureById(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: "Signature record not found" });
+    return;
+  }
+  const ownerActiveCheck = await assertUserActiveForProcessing(existing.userId);
+  if (!ownerActiveCheck.ok) {
+    res.status(ownerActiveCheck.status).json({ error: ownerActiveCheck.error });
+    return;
+  }
+  if (existing.userId === req.user!.id) {
+    res.status(403).json({ error: "You cannot approve your own card." });
+    return;
+  }
+  if (!hasAmendmentCycleBeenAddressed(existing)) {
+    res.status(400).json({
+      error: "Close and approve is only available after the employee has addressed amendment feedback."
+    });
+    return;
+  }
+
+  const approvedAt = new Date();
+  let updateData: {
+    status: "ManagerApproved" | "CeoApproved";
+    managerApprovedAt?: Date;
+    managerApprovedById?: string;
+    ceoApprovedAt?: Date;
+    ceoApprovedById?: string;
+    amendmentAddressedAt: null;
+    amendmentReturnStatus: null;
+  } | null = null;
+
+  if (existing.status === "EmployeeSigned" && isManager) {
+    updateData = {
+      status: "ManagerApproved",
+      managerApprovedAt: approvedAt,
+      managerApprovedById: req.user!.id,
+      ...clearAmendmentCycleFields()
+    };
+  } else if (existing.status === "ManagerApproved" && isCeo) {
+    updateData = {
+      status: "CeoApproved",
+      ceoApprovedAt: approvedAt,
+      ceoApprovedById: req.user!.id,
+      ...clearAmendmentCycleFields()
+    };
+  } else {
+    res.status(400).json({
+      error:
+        role === "CEO"
+          ? "CEO close and approve is only available after manager approval."
+          : "Manager close and approve is only available after the employee has re-signed."
+    });
+    return;
+  }
+
+  const row = await prisma.individualCardSignature.update({
+    where: { id: existing.id },
+    data: updateData,
+    include: individualCardSignatureInclude
+  });
+
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "close_and_approve",
+    entityType: "IndividualCardSignature",
+    entityId: row.id,
+    after: { status: row.status },
+    source: req.path
+  });
+
+  if (row.status === "ManagerApproved") {
+    await notifyIndividualCardManagerApproved(row.id, req.user!.id);
+  } else if (row.status === "CeoApproved") {
+    await notifyIndividualCardCeoApproved(row.id, req.user!.id);
+  }
+
+  res.json(serializeIndividualCardSignature(row, req.user!));
+});
 
 app.get(
   "/api/ref/departments",
@@ -2367,8 +3069,14 @@ app.post("/api/kpis/corporate", requireManagerPlus, async (req, res) => {
   });
   let departmentCascadeCount = 0;
   if (autoExpandDepartments) {
-    // Defer department rows until at least one initiative exists (see expand-departments /
-    // initiative create). materializeDepartmentKpiCascades returns 0 when initiatives.length === 0.
+    const corpForExpand = await prisma.corporateKPI.findUniqueOrThrow({
+      where: { id: withJoins.id },
+      include: { initiatives: { orderBy: { sortOrder: "asc" } } }
+    });
+    if (realInitiativesForCorporate(corpForExpand, corpForExpand.initiatives).length === 0) {
+      await ensureLineInitiativeForCorporateKpi(withJoins.id);
+      await dedupeCorporateKpiLineInitiatives(withJoins.id);
+    }
     departmentCascadeCount = await materializeDepartmentKpiCascades(withJoins.id);
   }
   let linkedStrategicKpi: { id: string } | null = null;
@@ -2597,7 +3305,11 @@ app.post("/api/kpis/corporate/:id/initiatives", requireManagerPlus, async (req, 
       sortOrder: payload.sortOrder ?? 0
     }
   });
-  await syncCorporateKpiInitiativeResponsibleUsers(created.id, responsibleUserIds ?? [], corporate.fiscalYearId);
+  await syncCorporateKpiInitiativeResponsibleUsers(
+    created.id,
+    responsibleUserIds,
+    corporate.fiscalYearId
+  );
   const withResponsible = await prisma.corporateKpiInitiative.findUniqueOrThrow({
     where: { id: created.id },
     include: {
@@ -2652,7 +3364,7 @@ app.patch(
     if (payload.responsibleUserIds !== undefined) {
       await syncCorporateKpiInitiativeResponsibleUsers(
         updated.id,
-        payload.responsibleUserIds ?? [],
+        payload.responsibleUserIds,
         corporate.fiscalYearId
       );
     }
@@ -2863,10 +3575,20 @@ app.patch("/api/kpis/corporate/:id", requireManagerPlus, async (req, res) => {
   }
   // Keep the auto-created placeholder initiative of a standalone KPI line in sync
   // (title + target) so it keeps tracking the parent KPI after edits.
-  const existingInitiatives = await prisma.corporateKpiInitiative.findMany({
+  let existingInitiatives = await prisma.corporateKpiInitiative.findMany({
     where: { corporateKpiId: before.id },
     orderBy: { sortOrder: "asc" }
   });
+  if (
+    existingInitiatives.length > 0 &&
+    realInitiativesForCorporate(before, existingInitiatives).length === 0
+  ) {
+    await dedupeCorporateKpiLineInitiatives(before.id);
+    existingInitiatives = await prisma.corporateKpiInitiative.findMany({
+      where: { corporateKpiId: before.id },
+      orderBy: { sortOrder: "asc" }
+    });
+  }
   if (existingInitiatives.length === 1 && isLineInitiativeTitle(before, existingInitiatives[0].title)) {
     const nextLineTitle = payload.specificObjective ?? payload.title ?? existingInitiatives[0].title;
     await prisma.corporateKpiInitiative.update({
@@ -2894,6 +3616,21 @@ app.patch("/api/kpis/corporate/:id", requireManagerPlus, async (req, res) => {
       where: { corporateKpiId: before.id },
       data: { departmentId: payload.owningDepartmentId ?? null }
     });
+    if (payload.owningDepartmentId) {
+      await prisma.corporateKpiApplicableDepartment.upsert({
+        where: {
+          corporateKpiId_departmentId: {
+            corporateKpiId: before.id,
+            departmentId: payload.owningDepartmentId
+          }
+        },
+        create: {
+          corporateKpiId: before.id,
+          departmentId: payload.owningDepartmentId
+        },
+        update: {}
+      });
+    }
   }
   const withJoins = await prisma.corporateKPI.findUniqueOrThrow({
     where: { id: req.params.id },
@@ -2965,7 +3702,7 @@ app.post(
       .parse(req.body);
     const corporate = await prisma.corporateKPI.findUnique({
       where: { id: parsed.corporateKpiId },
-      include: { initiatives: { orderBy: { sortOrder: "asc" } } }
+      include: { initiatives: { orderBy: { sortOrder: "asc" } }, applicableDepartments: true }
     });
     if (!corporate) {
       res.status(404).json({ error: "Corporate KPI not found" });
@@ -3013,6 +3750,17 @@ app.post(
         });
       }
     }
+    const existingApplicable = new Set(corporate.applicableDepartments.map((row) => row.departmentId));
+    const newApplicable = parsed.departmentIds.filter((id) => !existingApplicable.has(id));
+    if (newApplicable.length > 0) {
+      await prisma.corporateKpiApplicableDepartment.createMany({
+        data: newApplicable.map((departmentId) => ({
+          corporateKpiId: corporate.id,
+          departmentId
+        })),
+        skipDuplicates: true
+      });
+    }
     res.status(201).json(created);
   }
 );
@@ -3020,76 +3768,11 @@ app.post(
 app.post(
   "/api/kpis/cascade/individuals",
   requireManagerPlus,
-  async (req, res) => {
-    const parsed = z
-      .object({
-        departmentKpiId: z.string().min(1),
-        userIds: z.array(z.string().min(1)).min(1),
-        fiscalYearId: z.string().min(1),
-        isProcessOwner: z.boolean().optional()
-      })
-      .parse(req.body);
-    const depKpi = await prisma.departmentKPICascaded.findUnique({
-      where: { id: parsed.departmentKpiId },
-      include: { corporateKpi: true }
+  async (_req, res) => {
+    res.status(400).json({
+      error:
+        "Individual KPI lines are materialized from corporate KPI responsibility. Assign users on the corporate KPI instead."
     });
-    if (!depKpi) {
-      res.status(404).json({ error: "Department KPI not found" });
-      return;
-    }
-    if (depKpi.corporateKpi.fiscalYearId !== parsed.fiscalYearId) {
-      res.status(400).json({ error: "Fiscal year mismatch with corporate KPI" });
-      return;
-    }
-    const created = [];
-    for (const userId of parsed.userIds) {
-      const assignment = await prisma.individualKPICascaded.upsert({
-        where: {
-          departmentKpiId_userId_fiscalYearId: {
-            departmentKpiId: depKpi.id,
-            userId,
-            fiscalYearId: parsed.fiscalYearId
-          }
-        },
-        create: {
-          departmentKpiId: depKpi.id,
-          userId,
-          fiscalYearId: parsed.fiscalYearId,
-          targetOutput: depKpi.targetOutput,
-          weight: 0,
-          isProcessOwner: parsed.isProcessOwner ?? false
-        },
-        update: {
-          targetOutput: depKpi.targetOutput,
-          isActive: true,
-          ...(parsed.isProcessOwner != null ? { isProcessOwner: parsed.isProcessOwner } : {})
-        }
-      });
-      const existingScorecard = await prisma.individualScorecardSelfAssessment.findUnique({
-        where: { individualKpiId: assignment.id }
-      });
-      if (!existingScorecard) {
-        await prisma.individualScorecardSelfAssessment.create({
-          data: {
-            individualKpiId: assignment.id,
-            targetOutput: assignment.targetOutput,
-            weight: assignment.weight
-          }
-        });
-      }
-      created.push(assignment);
-      await writeAudit({
-        prisma,
-        actorId: req.user?.id,
-        actorRole: req.user?.role,
-        action: "upsert",
-        entityType: "IndividualKPICascaded",
-        entityId: assignment.id,
-        after: assignment,
-        source: req.path
-      });
-    }
-    res.status(201).json(created);
   }
 );
 
@@ -3140,17 +3823,6 @@ app.post(
       const existing = corporateResponsibleByDepartment.get(user.departmentId) ?? [];
       corporateResponsibleByDepartment.set(user.departmentId, [...existing, user.id]);
     }
-    const initiativeResponsibleByInitiativeAndDepartment = new Map<string, string[]>();
-    for (const initiative of corporate.initiatives) {
-      for (const ru of initiative.responsibleUsers) {
-        const user = ru.user;
-        if (!user.departmentId) continue;
-        if (normalizeRoleName(user.role.name) !== "Employee") continue;
-        const key = `${initiative.id}::${user.departmentId}`;
-        const existing = initiativeResponsibleByInitiativeAndDepartment.get(key) ?? [];
-        initiativeResponsibleByInitiativeAndDepartment.set(key, [...existing, user.id]);
-      }
-    }
     const allEmployeeByDepartment = new Map<string, string[]>();
     for (const u of employees) {
       if (!u.departmentId) continue;
@@ -3158,15 +3830,26 @@ app.post(
       allEmployeeByDepartment.set(u.departmentId, [...existing, u.id]);
     }
 
+    const initiativeById = new Map(corporate.initiatives.map((row) => [row.id, row]));
+    const realInitiatives = realInitiativesForCorporate(corporate, corporate.initiatives);
+
     let individualAssignmentsTouched = 0;
     let scorecardsTouched = 0;
     for (const row of departmentRows) {
-      const preferred =
-        initiativeResponsibleByInitiativeAndDepartment.get(`${row.corporateKpiInitiativeId}::${row.departmentId}`) ??
-        corporateResponsibleByDepartment.get(row.departmentId) ??
-        [];
-      const fallback = allEmployeeByDepartment.get(row.departmentId) ?? [];
-      const targetUsers = preferred.length > 0 ? preferred : fallback;
+      const initiative = initiativeById.get(row.corporateKpiInitiativeId);
+      let targetUsers: string[] = [];
+
+      if (initiative && realInitiatives.length > 0) {
+        targetUsers = initiative.responsibleUsers
+          .map((join) => join.user)
+          .filter((user) => normalizeRoleName(user.role.name) === "Employee")
+          .map((user) => user.id);
+      } else {
+        const preferred = corporateResponsibleByDepartment.get(row.departmentId) ?? [];
+        const fallback = allEmployeeByDepartment.get(row.departmentId) ?? [];
+        targetUsers = preferred.length > 0 ? preferred : fallback;
+      }
+
       for (const userId of targetUsers) {
         const assignment = await prisma.individualKPICascaded.upsert({
           where: {
@@ -3394,6 +4077,12 @@ app.patch(
     after: calculated,
     source: req.path
   });
+  await notifyScorecardStatusTransition(
+    calculated.id,
+    before.status,
+    calculated.status,
+    req.user!.id
+  );
   res.json(calculated);
 });
 
@@ -3417,10 +4106,6 @@ app.get(
 
     if (query.level === "individual") {
       const targetUserId = query.userId ?? req.user!.id;
-      if (targetUserId !== req.user!.id && !isElevated) {
-        res.status(403).json({ error: "Forbidden" });
-        return;
-      }
       if (query.performanceView === "moderation" && !isElevated) {
         res.status(403).json({ error: "Forbidden" });
         return;
@@ -3843,7 +4528,7 @@ app.get("/api/scorecards/:id/evidence", requireUser, async (req, res) => {
     await loadKpiLineEvidence({
       departmentKpiId: assignment.departmentKpiId,
       fiscalYearId: assignment.fiscalYearId,
-      viewerUserId: withOwner.individualKpi.userId
+      actingUserId: req.user!.id
     })
   );
 });
@@ -3879,24 +4564,16 @@ app.get(
     const query = z
       .object({
         fiscalYearId: z.string().min(1),
-        initiativeId: z.string().min(1).optional(),
-        userId: z.string().min(1).optional()
+        initiativeId: z.string().min(1).optional()
       })
       .parse(req.query);
-    const role = normalizeRoleName(req.user?.role ?? "");
-    const isElevated = ["SystemAdmin", "CEO", "Manager"].includes(role);
-    const viewerUserId = query.userId ?? req.user!.id;
-    if (viewerUserId !== req.user!.id && !isElevated) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    await ensureUserIndividualCascades(viewerUserId, query.fiscalYearId);
+    await ensureUserIndividualCascades(req.user!.id, query.fiscalYearId);
     res.json(
       await loadCorporateInitiativeEvidence({
         corporateKpiId: req.params.corporateKpiId,
         initiativeId: query.initiativeId ?? null,
         fiscalYearId: query.fiscalYearId,
-        viewerUserId
+        actingUserId: req.user!.id
       })
     );
   }
@@ -3909,27 +4586,19 @@ app.get(
   async (req, res) => {
     const query = z
       .object({
-        fiscalYearId: z.string().min(1),
-        userId: z.string().min(1).optional()
+        fiscalYearId: z.string().min(1)
       })
       .parse(req.query);
     if (!(await userMayAccessKpiLine(req, req.params.departmentKpiId, query.fiscalYearId))) {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
-    const role = normalizeRoleName(req.user?.role ?? "");
-    const isElevated = ["SystemAdmin", "CEO", "Manager"].includes(role);
-    const viewerUserId = query.userId ?? req.user!.id;
-    if (viewerUserId !== req.user!.id && !isElevated) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    await ensureUserIndividualCascades(viewerUserId, query.fiscalYearId);
+    await ensureUserIndividualCascades(req.user!.id, query.fiscalYearId);
     res.json(
       await loadKpiLineEvidence({
         departmentKpiId: req.params.departmentKpiId,
         fiscalYearId: query.fiscalYearId,
-        viewerUserId
+        actingUserId: req.user!.id
       })
     );
   }
@@ -4005,6 +4674,11 @@ app.post(
       res.status(404).json({ error: "Scorecard not found" });
       return;
     }
+    const ownerCheck = await assertScorecardOwnerActiveForProcessing(scorecard.id);
+    if (!ownerCheck.ok) {
+      res.status(ownerCheck.status).json({ error: ownerCheck.error });
+      return;
+    }
     if (scorecard.status !== "Submitted") {
       res.status(409).json({ error: "Preliminary moderation requires Submitted status" });
       return;
@@ -4060,6 +4734,11 @@ app.post(
     });
     if (!scorecard) {
       res.status(404).json({ error: "Scorecard not found" });
+      return;
+    }
+    const ownerCheck = await assertScorecardOwnerActiveForProcessing(scorecard.id);
+    if (!ownerCheck.ok) {
+      res.status(ownerCheck.status).json({ error: ownerCheck.error });
       return;
     }
     const created = await prisma.preliminaryReview.create({
@@ -4305,6 +4984,11 @@ app.patch(
       res.status(404).json({ error: "Scorecard not found" });
       return;
     }
+    const ownerCheck = await assertScorecardOwnerActiveForProcessing(req.params.scorecardId);
+    if (!ownerCheck.ok) {
+      res.status(ownerCheck.status).json({ error: ownerCheck.error });
+      return;
+    }
     if (!["Submitted", "Moderated", "Approved"].includes(before.status)) {
       res.status(409).json({ error: "Moderated months can only be edited after self-evaluation is submitted" });
       return;
@@ -4357,6 +5041,12 @@ app.patch(
       after: updated,
       source: req.path
     });
+    await notifyScorecardStatusTransition(
+      updated.id,
+      before.status,
+      calculated.status,
+      req.user!.id
+    );
     res.json(updated);
   }
 );
@@ -4381,6 +5071,11 @@ app.post(
         });
         if (!before) {
           results.push({ scorecardId, ok: false, error: "Scorecard not found" });
+          continue;
+        }
+        const ownerCheck = await assertScorecardOwnerActiveForProcessing(scorecardId);
+        if (!ownerCheck.ok) {
+          results.push({ scorecardId, ok: false, error: ownerCheck.error });
           continue;
         }
         if (!["Submitted", "Moderated", "Approved"].includes(before.status)) {
@@ -4413,6 +5108,12 @@ app.post(
           after: updated,
           source: req.path
         });
+        await notifyScorecardStatusTransition(
+          updated.id,
+          before.status,
+          calculated.status,
+          req.user!.id
+        );
         results.push({ scorecardId, ok: true });
       } catch (e) {
         results.push({
@@ -4448,6 +5149,11 @@ app.post(
           results.push({ scorecardId, ok: false, error: "Scorecard not found" });
           continue;
         }
+        const ownerCheck = await assertScorecardOwnerActiveForProcessing(scorecardId);
+        if (!ownerCheck.ok) {
+          results.push({ scorecardId, ok: false, error: ownerCheck.error });
+          continue;
+        }
         const transition = assertTransitionAllowed(before.status, "Approved");
         if (!transition.allowed) {
           results.push({ scorecardId, ok: false, error: transition.reason });
@@ -4468,6 +5174,12 @@ app.post(
           after: { ...updated, rationale: payload.rationale },
           source: req.path
         });
+        await notifyScorecardStatusTransition(
+          updated.id,
+          before.status,
+          updated.status,
+          req.user!.id
+        );
         results.push({ scorecardId, ok: true });
       } catch (e) {
         results.push({
@@ -4498,6 +5210,11 @@ app.post(
       res.status(404).json({ error: "Scorecard not found" });
       return;
     }
+    const ownerCheck = await assertScorecardOwnerActiveForProcessing(req.params.scorecardId);
+    if (!ownerCheck.ok) {
+      res.status(ownerCheck.status).json({ error: ownerCheck.error });
+      return;
+    }
     const transition = assertTransitionAllowed(before.status, "Approved");
     if (!transition.allowed) {
       res.status(409).json({ error: transition.reason });
@@ -4518,6 +5235,12 @@ app.post(
       after: { ...updated, rationale: payload.rationale },
       source: req.path
     });
+    await notifyScorecardStatusTransition(
+      updated.id,
+      before.status,
+      updated.status,
+      req.user!.id
+    );
     res.json(updated);
   }
 );
@@ -4570,6 +5293,10 @@ app.get("/api/moderation/performance-overview", requireManagerPlus, async (req, 
     orderBy: { updatedAt: "desc" }
   });
 
+  const userActiveById = await activeStatusByUserIds(
+    scorecards.map((row) => row.individualKpi.userId)
+  );
+
   const items = scorecards
     .map((row) => {
       const corp = row.individualKpi.departmentKpi.corporateKpi;
@@ -4586,12 +5313,15 @@ app.get("/api/moderation/performance-overview", requireManagerPlus, async (req, 
         effectiveModeratedWeight(row)
       );
       const diff = (mod: number, self: number) => Number((mod - self).toFixed(4));
+      const userIsActive = userActiveById.get(row.individualKpi.userId) ?? true;
 
       return {
         scorecardId: row.id,
         status: row.status,
         userId: row.individualKpi.userId,
         userName: row.individualKpi.user.name,
+        userIsActive,
+        processingFrozen: !userIsActive,
         department: row.individualKpi.departmentKpi.department.name,
         corporateKpiId: corp.id,
         initiativeId,
@@ -5434,6 +6164,267 @@ app.get("/api/reports/quadrant-totals", requireUser, requireCeoOrManager, async 
     },
     ...report
   });
+});
+
+app.get("/api/act/adopted-scorecard", requireUser, async (req, res) => {
+  const query = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      userId: z.string().min(1).optional()
+    })
+    .parse(req.query);
+
+  const targetUserId = query.userId ?? req.user!.id;
+  const role = normalizeRoleName(req.user?.role ?? "");
+  const isElevated = ["Manager", "CEO", "SystemAdmin"].includes(role);
+
+  if (targetUserId !== req.user!.id && !isElevated) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  const result = await loadAdoptedActScorecard(targetUserId, query.fiscalYearId);
+  res.json(result);
+});
+
+app.get("/api/act/performance-decisions", requireUser, requireCeoOrManager, async (req, res) => {
+  const query = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      departmentId: z.string().min(1).optional()
+    })
+    .parse(req.query);
+
+  const result = await listActPerformanceDecisions(
+    query.fiscalYearId,
+    req.user!,
+    query.departmentId
+  );
+  res.json(result);
+});
+
+app.post("/api/act/performance-decisions/:userId/submit", requireUser, requireCeoOrManager, async (req, res) => {
+  const role = normalizeRoleName(req.user?.role ?? "");
+  if (role !== "Manager" && role !== "CEO" && role !== "SystemAdmin") {
+    res.status(403).json({ error: "Only managers and the CEO can submit performance decisions" });
+    return;
+  }
+
+  const body = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      decision: z.enum(["PIP", "IDP"]),
+      feedback: z.string().min(1).max(4000)
+    })
+    .parse(req.body);
+
+  if (req.params.userId === req.user!.id) {
+    res.status(403).json({ error: "You cannot submit a decision for yourself." });
+    return;
+  }
+
+  const result = await submitManagerActDecision(
+    req.params.userId,
+    body.fiscalYearId,
+    req.user!,
+    { decision: body.decision, feedback: body.feedback }
+  );
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "submit_manager_decision",
+    entityType: "ActPerformanceDecision",
+    entityId: result.row.id,
+    after: {
+      status: result.row.status,
+      decision: result.row.managerDecision,
+      moderatedScore: result.row.moderatedCumulativeScore
+    },
+    source: req.path
+  });
+
+  await notifyActPerformanceManagerSubmitted(result.row.id, req.user!.id);
+
+  const employee = result.row;
+  res.json(
+    serializeActPerformanceDecision(
+      employee,
+      {
+        selfCumulativeScore: employee.selfCumulativeScore,
+        moderatedCumulativeScore: employee.moderatedCumulativeScore
+      },
+      {
+        userId: employee.userId,
+        userName: employee.user.name,
+        department: employee.user.department?.name ?? "—",
+        employeeRole: employee.user.role.name
+      },
+      body.fiscalYearId,
+      req.user!
+    )
+  );
+});
+
+app.post("/api/act/performance-decisions/batch/adopt", requireUser, requireCeoOrManager, async (req, res) => {
+  const role = normalizeRoleName(req.user?.role ?? "");
+  if (role !== "CEO" && role !== "SystemAdmin") {
+    res.status(403).json({ error: "Only the CEO can adopt performance decisions" });
+    return;
+  }
+
+  const body = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      userIds: z.array(z.string().min(1)).min(1),
+      comments: z.string().max(4000).optional()
+    })
+    .parse(req.body);
+
+  const result = await ceoAdoptActDecisions(
+    body.fiscalYearId,
+    req.user!.id,
+    body.userIds,
+    body.comments
+  );
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  const updated: ReturnType<typeof serializeActPerformanceDecision>[] = [];
+
+  for (const row of result.rows) {
+    await writeAudit({
+      prisma,
+      actorId: req.user?.id,
+      actorRole: req.user?.role,
+      action: "ceo_adopt",
+      entityType: "ActPerformanceDecision",
+      entityId: row.id,
+      after: { status: row.status, decision: row.managerDecision },
+      source: req.path
+    });
+
+    await notifyActPerformanceCeoApproved(row.id, req.user!.id);
+
+    if (row.managerDecision && row.managerFeedback) {
+      await sendActPerformanceDecisionEmail({
+        to: row.user.email,
+        employeeName: row.user.name,
+        fiscalYearLabel: `FY ${row.fiscalYear.year}`,
+        decisionLabel: decisionTypeLabel(row.managerDecision),
+        selfScore: row.selfCumulativeScore,
+        moderatedScore: row.moderatedCumulativeScore,
+        managerFeedback: row.managerFeedback,
+        ceoComments: body.comments ?? row.ceoComments
+      });
+    }
+
+    updated.push(
+      serializeActPerformanceDecision(
+        row,
+        {
+          selfCumulativeScore: row.selfCumulativeScore,
+          moderatedCumulativeScore: row.moderatedCumulativeScore
+        },
+        {
+          userId: row.userId,
+          userName: row.user.name,
+          department: row.user.department?.name ?? "—",
+          employeeRole: row.user.role.name
+        },
+        body.fiscalYearId,
+        req.user!
+      )
+    );
+  }
+
+  res.json({ count: updated.length, items: updated });
+});
+
+app.post("/api/act/performance-decisions/batch/return", requireUser, requireCeoOrManager, async (req, res) => {
+  const role = normalizeRoleName(req.user?.role ?? "");
+  if (role !== "CEO" && role !== "SystemAdmin") {
+    res.status(403).json({ error: "Only the CEO can return decisions for amendments" });
+    return;
+  }
+
+  const body = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      entries: z
+        .array(
+          z.object({
+            userId: z.string().min(1),
+            comments: z.string().min(1).max(4000)
+          })
+        )
+        .min(1),
+      batchComments: z.string().min(1).max(4000).optional()
+    })
+    .parse(req.body);
+
+  const entries = body.entries.map((entry) => ({
+    userId: entry.userId,
+    comments: entry.comments.trim() || body.batchComments?.trim() || ""
+  }));
+
+  const result = await ceoReturnActDecisionsForAmendments(
+    body.fiscalYearId,
+    req.user!.id,
+    entries
+  );
+
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  const updated: ReturnType<typeof serializeActPerformanceDecision>[] = [];
+
+  for (const row of result.rows) {
+    const entryComments = entries.find((entry) => entry.userId === row.userId)?.comments ?? "";
+    await writeAudit({
+      prisma,
+      actorId: req.user?.id,
+      actorRole: req.user?.role,
+      action: "ceo_return_for_amendments",
+      entityType: "ActPerformanceDecision",
+      entityId: row.id,
+      after: { status: row.status, comments: entryComments },
+      source: req.path
+    });
+
+    await notifyActPerformanceReturnedForAmendments(row.id, req.user!.id, entryComments);
+
+    updated.push(
+      serializeActPerformanceDecision(
+        row,
+        {
+          selfCumulativeScore: row.selfCumulativeScore,
+          moderatedCumulativeScore: row.moderatedCumulativeScore
+        },
+        {
+          userId: row.userId,
+          userName: row.user.name,
+          department: row.user.department?.name ?? "—",
+          employeeRole: row.user.role.name
+        },
+        body.fiscalYearId,
+        req.user!
+      )
+    );
+  }
+
+  res.json({ count: updated.length, items: updated });
 });
 
 app.get("/api/reports/strategy-dashboard", requireUser, requireExecutiveView, async (req, res) => {

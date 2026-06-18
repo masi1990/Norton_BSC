@@ -5,8 +5,8 @@ import { hashPassword } from "./password.js";
 /**
  * Clears all PMS-BSC app data.
  *
- *   npx tsx src/reset-app-data.ts          — wipe + recreate default SystemAdmin
- *   npx tsx src/reset-app-data.ts --empty  — wipe only; no users, roles, or seed data
+ *   CONFIRM_RESET=1 npx tsx src/reset-app-data.ts          — wipe + recreate default SystemAdmin
+ *   CONFIRM_RESET=1 npx tsx src/reset-app-data.ts --empty  — wipe only; no users, roles, or seed data
  */
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? "admin@example.com";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? "securepass1";
@@ -18,6 +18,9 @@ const emptyOnly = process.argv.includes("--empty");
 async function truncateAll() {
   await prisma.$executeRawUnsafe(`
     TRUNCATE TABLE
+      "AppNotification",
+      "ActPerformanceDecision",
+      "IndividualCardSignature",
       "PreliminaryReviewComment",
       "PreliminaryReview",
       "EvidenceArtifact",
@@ -78,6 +81,15 @@ async function bootstrapAdmin() {
 }
 
 async function main() {
+  if (process.env.CONFIRM_RESET !== "1") {
+    console.error(
+      "Refusing to wipe the database without CONFIRM_RESET=1.\n" +
+        "This protects manual dev/demo data. To proceed anyway:\n\n" +
+        "  CONFIRM_RESET=1 npm run db:reset-app-data\n"
+    );
+    process.exitCode = 1;
+    return;
+  }
   console.log("Truncating all application tables…");
   await truncateAll();
   if (emptyOnly) {

@@ -54,8 +54,26 @@ type UserRow = {
   roleId: string;
   role: string;
   staffScorecardTier: string | null;
+  isActive: boolean;
   departmentId: string | null;
   department: { id: string; name: string } | null;
+};
+
+type UserDeletionImpact = {
+  userId: string;
+  email: string;
+  name: string;
+  isActive: boolean;
+  recommendation: string;
+  counts: {
+    individualAssignments: number;
+    scorecards: number;
+    corporateResponsibilities: number;
+    initiativeResponsibilities: number;
+    cardSignatures: number;
+    notifications: number;
+  };
+  permanentDeleteWillRemove: string[];
 };
 
 type GoalRow = { id: string; title: string };
@@ -628,23 +646,35 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
                   <th className="px-3 py-2">Email</th>
                   <th className="px-3 py-2">Role</th>
                   <th className="px-3 py-2">Department</th>
+                  <th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {users.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-3 py-8 text-center text-sm text-slate-500">
+                    <td colSpan={6} className="px-3 py-8 text-center text-sm text-slate-500">
                       No people yet. Click &quot;Add person&quot; to create the first account.
                     </td>
                   </tr>
                 ) : null}
                 {users.map((u) => (
-                  <tr key={u.id}>
+                  <tr key={u.id} className={u.isActive === false ? "bg-slate-50/80" : undefined}>
                     <td className="px-3 py-2 font-medium text-slate-900">{u.name}</td>
                     <td className="px-3 py-2 text-slate-700">{u.email}</td>
                     <td className="px-3 py-2 text-slate-600">{u.role}</td>
                     <td className="px-3 py-2 text-slate-600">{u.department?.name ?? "—"}</td>
+                    <td className="px-3 py-2">
+                      {u.isActive === false ? (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">
+                          Inactive
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-900">
+                          Active
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-right">
                       <button
                         type="button"
@@ -653,6 +683,37 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
                       >
                         Edit
                       </button>
+                      {u.isActive !== false ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runForm(async () => {
+                              await apiJson(`/api/ref/users/${u.id}`, {
+                                method: "PATCH",
+                                body: JSON.stringify({ isActive: false })
+                              });
+                            })
+                          }
+                          className="mr-2 text-amber-700 hover:underline"
+                        >
+                          Deactivate
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runForm(async () => {
+                              await apiJson(`/api/ref/users/${u.id}`, {
+                                method: "PATCH",
+                                body: JSON.stringify({ isActive: true })
+                              });
+                            })
+                          }
+                          className="mr-2 text-emerald-700 hover:underline"
+                        >
+                          Activate
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setModal({ kind: "user-delete", user: u })}
@@ -696,26 +757,26 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
       ) : null}
 
       {canManage && modal.kind === "user-delete" ? (
-        <ModalFrame title="Remove user?" description={`This will delete ${modal.user.email} permanently.`} onClose={closeModal}>
-          {formError ? <p className="mb-3 text-sm text-rose-600">{formError}</p> : null}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={formBusy}
-              onClick={() =>
-                runForm(async () => {
-                  await apiNoContent(`/api/ref/users/${modal.user.id}`, "DELETE");
-                })
-              }
-              className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-            >
-              {formBusy ? "Removing…" : "Remove user"}
-            </button>
-            <button type="button" onClick={closeModal} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium">
-              Cancel
-            </button>
-          </div>
-        </ModalFrame>
+        <UserDeleteModal
+          user={modal.user}
+          busy={formBusy}
+          error={formError}
+          onClose={closeModal}
+          onDeactivate={() =>
+            runForm(async () => {
+              await apiJson(`/api/ref/users/${modal.user.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({ isActive: false })
+              });
+              setModal({ kind: "users-list" });
+            })
+          }
+          onDelete={() =>
+            runForm(async () => {
+              await apiNoContent(`/api/ref/users/${modal.user.id}`, "DELETE");
+            })
+          }
+        />
       ) : null}
 
       {canManage && modal.kind === "departments-list" ? (
@@ -1050,6 +1111,93 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
   );
 }
 
+function UserDeleteModal({
+  user,
+  busy,
+  error,
+  onClose,
+  onDeactivate,
+  onDelete
+}: {
+  user: UserRow;
+  busy: boolean;
+  error: string | null;
+  onClose: () => void;
+  onDeactivate: () => void;
+  onDelete: () => void;
+}) {
+  const [impact, setImpact] = useState<UserDeletionImpact | null>(null);
+  const [impactError, setImpactError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setImpact(null);
+    setImpactError(null);
+    apiJson<UserDeletionImpact>(`/api/ref/users/${user.id}/deletion-impact`)
+      .then((data) => {
+        if (!cancelled) setImpact(data);
+      })
+      .catch((e) => {
+        if (!cancelled) setImpactError(e instanceof Error ? e.message : "Could not load impact summary");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user.id]);
+
+  return (
+    <ModalFrame
+      title="Remove or deactivate user?"
+      description={`${user.name} (${user.email})`}
+      onClose={onClose}
+    >
+      <div className="space-y-4 text-sm text-slate-700">
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950">
+          <strong className="font-semibold">Recommended:</strong> deactivate when someone leaves the organisation.
+          They can still sign in to view historical scorecards in read-only mode across Plan, Do, Check, and Act.
+        </p>
+        {impactError ? <p className="text-rose-700">{impactError}</p> : null}
+        {impact ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+            <p className="font-medium text-slate-900">If you permanently delete this account:</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5">
+              {impact.permanentDeleteWillRemove.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        ) : !impactError ? (
+          <p className="text-slate-500">Loading impact summary…</p>
+        ) : null}
+        {error ? <p className="text-rose-700">{error}</p> : null}
+      </div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {user.isActive !== false ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onDeactivate}
+            className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+          >
+            {busy ? "Saving…" : "Deactivate (recommended)"}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onDelete}
+          className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+        >
+          {busy ? "Removing…" : "Delete permanently"}
+        </button>
+        <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium">
+          Cancel
+        </button>
+      </div>
+    </ModalFrame>
+  );
+}
+
 function UserFormModal({
   mode,
   user,
@@ -1079,6 +1227,7 @@ function UserFormModal({
   const [password, setPassword] = useState("");
   const [departmentId, setDepartmentId] = useState<string>(user?.departmentId ?? "");
   const [tier, setTier] = useState<string>(user?.staffScorecardTier ?? "Normal");
+  const [isActive, setIsActive] = useState(user?.isActive !== false);
 
   useEffect(() => {
     if (sortedRoles.length === 0) return;
@@ -1106,6 +1255,7 @@ function UserFormModal({
           };
           if (password.trim()) body.password = password.trim();
           body.departmentId = departmentId || null;
+          if (mode === "edit") body.isActive = isActive;
           onSubmit(body);
         }}
       >
@@ -1166,6 +1316,22 @@ function UserFormModal({
             ))}
           </select>
         </label>
+        {mode === "edit" ? (
+          <label className="flex items-start gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={isActive}
+              onChange={(e) => setIsActive(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium text-slate-900">Active account</span>
+              <span className="mt-0.5 block text-xs text-slate-600">
+                Inactive users can sign in and view records in read-only mode but cannot save changes.
+              </span>
+            </span>
+          </label>
+        ) : null}
         <div className="flex flex-wrap gap-2 pt-2">
           <button
             type="submit"

@@ -57,6 +57,19 @@ describe("calculateScorecard", () => {
     expect(quarterKriThreshold(374_204)).toBeCloseTo(84_195.9, 1);
   });
 
+  it("caps weighted score at line weight when achievement exceeds 100%", () => {
+    const result = calculateScorecard({
+      measure: Measure.Currency,
+      targetOutput: 123,
+      weight: 5,
+      months: [12, 113, 0, 8, 8, 8, 0, 0, 0, 0, 0, 0]
+    });
+
+    expect(result.q1.achieve).toBeGreaterThan(100);
+    expect(result.q1.weighted).toBe(5);
+    expect(result.q1.weighted).toBeLessThanOrEqual(5);
+  });
+
   it("caps overachievement when policy disabled and computes legacy kri helpers", () => {
     const result = calculateScorecard({
       measure: Measure.Number,

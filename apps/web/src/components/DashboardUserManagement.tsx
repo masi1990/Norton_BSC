@@ -14,6 +14,7 @@ export type UserRow = {
   roleId: string;
   role: string;
   staffScorecardTier: string | null;
+  isActive: boolean;
   departmentId: string | null;
   department: { id: string; name: string } | null;
 };
@@ -52,6 +53,7 @@ type FormState = {
   password: string;
   staffScorecardTier: (typeof TIERS)[number];
   departmentId: string;
+  isActive: boolean;
 };
 
 const emptyForm = (roles: RoleRow[]): FormState => ({
@@ -60,7 +62,8 @@ const emptyForm = (roles: RoleRow[]): FormState => ({
   roleId: roles[0]?.id ?? "",
   password: "",
   staffScorecardTier: "Normal",
-  departmentId: ""
+  departmentId: "",
+  isActive: true
 });
 
 export function DashboardUserManagement({
@@ -81,6 +84,7 @@ export function DashboardUserManagement({
   const [form, setForm] = useState<FormState>(emptyForm([]));
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
+  const [resetLinkMessage, setResetLinkMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!authReady || !canManage) {
@@ -140,6 +144,7 @@ export function DashboardUserManagement({
 
   const openEdit = (user: UserRow) => {
     setEditing(user);
+    setResetLinkMessage(null);
     setForm({
       email: user.email,
       name: user.name,
@@ -149,7 +154,8 @@ export function DashboardUserManagement({
         user.staffScorecardTier && TIERS.includes(user.staffScorecardTier as (typeof TIERS)[number])
           ? (user.staffScorecardTier as (typeof TIERS)[number])
           : "Normal",
-      departmentId: user.departmentId ?? ""
+      departmentId: user.departmentId ?? "",
+      isActive: user.isActive !== false
     });
     setModalOpen(true);
   };
@@ -168,6 +174,7 @@ export function DashboardUserManagement({
           departmentId: deptPayload
         };
         if (form.password.length >= 8) body.password = form.password;
+        body.isActive = form.isActive;
         await apiJson<UserRow>(`/api/ref/users/${editing.id}`, {
           method: "PATCH",
           body: JSON.stringify(body)
@@ -195,6 +202,47 @@ export function DashboardUserManagement({
     }
   };
 
+  const [deleteImpact, setDeleteImpact] = useState<{
+    recommendation: string;
+    permanentDeleteWillRemove: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!deleteTarget) {
+      setDeleteImpact(null);
+      return;
+    }
+    let cancelled = false;
+    apiJson<{ recommendation: string; permanentDeleteWillRemove: string[] }>(
+      `/api/ref/users/${deleteTarget.id}/deletion-impact`
+    )
+      .then((data) => {
+        if (!cancelled) setDeleteImpact(data);
+      })
+      .catch(() => {
+        if (!cancelled) setDeleteImpact(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deleteTarget]);
+
+  const deactivateUser = async (user: UserRow) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await apiJson(`/api/ref/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: false })
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Deactivate failed");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     setSaving(true);
@@ -207,6 +255,22 @@ export function DashboardUserManagement({
       setError(e instanceof Error ? e.message : "Delete failed");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const copyResetLink = async () => {
+    if (!editing) return;
+    setResetLinkMessage(null);
+    setError(null);
+    try {
+      const data = await apiJson<{ resetUrl: string }>(`/api/ref/users/${editing.id}/password-reset-link`, {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      await navigator.clipboard.writeText(data.resetUrl);
+      setResetLinkMessage("Reset link copied to clipboard (valid for 1 hour).");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not generate reset link");
     }
   };
 
@@ -294,12 +358,13 @@ export function DashboardUserManagement({
                   <th className="px-4 py-3 font-semibold text-slate-700">Role</th>
                   <th className="px-4 py-3 font-semibold text-slate-700">Department</th>
                   <th className="px-4 py-3 font-semibold text-slate-700">Scorecard tier</th>
+                  <th className="px-4 py-3 font-semibold text-slate-700">Status</th>
                   <th className="px-4 py-3 font-semibold text-slate-700 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((user) => (
-                  <tr key={user.id} className="transition hover:bg-violet-50/40">
+                  <tr key={user.id} className={`transition hover:bg-violet-50/40 ${user.isActive === false ? "bg-slate-50/70" : ""}`}>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 text-xs font-bold text-white shadow-inner">
@@ -318,6 +383,17 @@ export function DashboardUserManagement({
                     </td>
                     <td className="px-4 py-3 text-slate-600">{user.department?.name ?? "—"}</td>
                     <td className="px-4 py-3 text-slate-600">{tierLabel(user.staffScorecardTier)}</td>
+                    <td className="px-4 py-3">
+                      {user.isActive === false ? (
+                        <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-900">
+                          Inactive
+                        </span>
+                      ) : (
+                        <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-900">
+                          Active
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       <button
                         type="button"
@@ -326,6 +402,15 @@ export function DashboardUserManagement({
                       >
                         Edit
                       </button>
+                      {user.isActive !== false ? (
+                        <button
+                          type="button"
+                          onClick={() => void deactivateUser(user)}
+                          className="mr-2 rounded-md px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
+                        >
+                          Deactivate
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(user)}
@@ -445,7 +530,33 @@ export function DashboardUserManagement({
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none ring-violet-500/25 focus:border-violet-400 focus:ring-4"
                   autoComplete="new-password"
                 />
+                {editing ? (
+                  <button
+                    type="button"
+                    onClick={copyResetLink}
+                    className="mt-2 text-xs font-medium text-violet-700 underline-offset-2 hover:underline"
+                  >
+                    Copy password reset link
+                  </button>
+                ) : null}
+                {resetLinkMessage ? <p className="mt-1 text-xs text-emerald-700">{resetLinkMessage}</p> : null}
               </div>
+              {editing ? (
+                <label className="flex items-start gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={form.isActive}
+                    onChange={(e) => setForm((f) => ({ ...f, isActive: e.target.checked }))}
+                  />
+                  <span>
+                    <span className="font-medium text-slate-900">Active account</span>
+                    <span className="mt-0.5 block text-xs text-slate-500">
+                      Inactive users can sign in in read-only mode across Plan, Do, Check, and Act.
+                    </span>
+                  </span>
+                </label>
+              ) : null}
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4">
               <button
@@ -477,11 +588,23 @@ export function DashboardUserManagement({
       {deleteTarget ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal>
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
-            <h4 className="text-lg font-semibold text-slate-900">Delete user?</h4>
+            <h4 className="text-lg font-semibold text-slate-900">Delete or deactivate user?</h4>
             <p className="mt-2 text-sm text-slate-600">
-              This permanently removes <span className="font-medium">{deleteTarget.name}</span> ({deleteTarget.email}). This cannot be undone.
+              <span className="font-medium">{deleteTarget.name}</span> ({deleteTarget.email})
             </p>
-            <div className="mt-6 flex justify-end gap-2">
+            <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+              Recommended: deactivate when someone leaves. They keep read-only access to historical scorecards.
+            </p>
+            {deleteImpact ? (
+              <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-slate-700">
+                {deleteImpact.permanentDeleteWillRemove.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-3 text-sm text-slate-500">Loading impact summary…</p>
+            )}
+            <div className="mt-6 flex flex-wrap justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
@@ -489,13 +612,25 @@ export function DashboardUserManagement({
               >
                 Cancel
               </button>
+              {deleteTarget.isActive !== false ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    void deactivateUser(deleteTarget).then(() => setDeleteTarget(null));
+                  }}
+                  className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+                >
+                  Deactivate
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={saving}
                 onClick={confirmDelete}
                 className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
               >
-                {saving ? "Deleting…" : "Delete"}
+                {saving ? "Deleting…" : "Delete permanently"}
               </button>
             </div>
           </div>

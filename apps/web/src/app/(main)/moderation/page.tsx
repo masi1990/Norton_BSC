@@ -43,6 +43,8 @@ type ModerationItem = {
   status: string;
   userId: string;
   userName: string;
+  userIsActive?: boolean;
+  processingFrozen?: boolean;
   department: string;
   corporateKpiId: string;
   initiativeId: string | null;
@@ -266,13 +268,13 @@ function ModerationStatusBadge({ status }: { status: string }) {
 }
 
 const isBulkSelectable = (item: ModerationItem) =>
-  item.status === "Submitted" || item.status === "Moderated";
+  !item.processingFrozen && (item.status === "Submitted" || item.status === "Moderated");
 
 const canEditModeration = (item: ModerationItem) =>
-  item.status !== "Locked" && item.status !== "Draft";
+  !item.processingFrozen && item.status !== "Locked" && item.status !== "Draft";
 
 const canApproveModeration = (item: ModerationItem) =>
-  item.status === "Submitted" || item.status === "Moderated";
+  !item.processingFrozen && (item.status === "Submitted" || item.status === "Moderated");
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -546,6 +548,15 @@ function ModerationDetail({
 
   return (
     <div className="space-y-4 rounded-lg border border-amber-200 bg-amber-50/40 p-4">
+      {item.processingFrozen ? (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          <p className="font-medium">Scorecard frozen</p>
+          <p className="mt-1 text-xs text-amber-900">
+            {item.userName}&apos;s account is inactive. Their scorecard is view-only at the current stage and cannot
+            be moderated or approved.
+          </p>
+        </div>
+      ) : null}
       <section>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -622,7 +633,11 @@ function ModerationDetail({
         </div>
       ) : (
         <p className="text-xs text-slate-500">
-          {item.status === "Draft" ? "Awaiting employee self-evaluation submit." : "This line is locked."}
+          {item.processingFrozen
+            ? "Employee account inactive — scorecard frozen at current stage."
+            : item.status === "Draft"
+              ? "Awaiting employee self-evaluation submit."
+              : "This line is locked."}
         </p>
       )}
 
@@ -706,6 +721,11 @@ function EmployeeRow({
         <td className="px-4 py-2.5">
           <div className="font-medium text-slate-900">{item.userName}</div>
           <div className="text-xs text-slate-500">{item.department}</div>
+          {item.processingFrozen ? (
+            <span className="mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-900">
+              Inactive · frozen
+            </span>
+          ) : null}
         </td>
         <td className="px-4 py-2.5 text-right tabular-nums">
           <span className={achievementPercentClass(achieve)}>{fmt(achieve)}%</span>
@@ -749,7 +769,8 @@ function EmployeeRow({
 function KpiGroupCard({
   group,
   view,
-  defaultOpen,
+  open,
+  onToggleOpen,
   expandedScorecardId,
   selectedIds,
   onToggleSelect,
@@ -758,14 +779,14 @@ function KpiGroupCard({
 }: {
   group: KpiGroup;
   view: PerformanceView;
-  defaultOpen: boolean;
+  open: boolean;
+  onToggleOpen: () => void;
   expandedScorecardId: string | null;
   selectedIds: Set<string>;
   onToggleSelect: (scorecardId: string) => void;
   onToggleDetails: (scorecardId: string) => void;
   onSaved: () => void;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
   const employees = group.employees;
   const count = employees.length;
   const avgAchieve = count === 0 ? 0 : employees.reduce((sum, e) => sum + achieveFor(e, view), 0) / count;
@@ -778,7 +799,7 @@ function KpiGroupCard({
       <header className="flex items-start gap-3 px-4 py-3">
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={onToggleOpen}
           className="mt-0.5 flex shrink-0 items-center text-slate-500 hover:text-slate-800"
           aria-expanded={open}
         >
@@ -787,7 +808,7 @@ function KpiGroupCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <span className="text-xs font-medium uppercase tracking-wide text-slate-400">KPI {group.kpiNo}</span>
-            <button type="button" onClick={() => setOpen((v) => !v)} className="text-left text-base font-semibold text-slate-900">
+            <button type="button" onClick={onToggleOpen} className="text-left text-base font-semibold text-slate-900">
               {group.kpiTitle}
             </button>
           </div>
@@ -866,15 +887,17 @@ export default function ModerationPortalPage() {
   const [quadrant, setQuadrant] = useState<"all" | Perspective>("all");
   const [page, setPage] = useState(1);
   const [expandedScorecardId, setExpandedScorecardId] = useState<string | null>(null);
+  const [groupOpenState, setGroupOpenState] = useState<Record<string, boolean>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkFinalizeOpen, setBulkFinalizeOpen] = useState(false);
   const [bulkRationale, setBulkRationale] = useState("");
   const [bulkWorking, setBulkWorking] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
 
-  const loadOverview = useCallback(async (fiscalYearId: string) => {
+  const loadOverview = useCallback(async (fiscalYearId: string, options?: { silent?: boolean }) => {
     if (!fiscalYearId) return;
-    setLoading(true);
+    const silent = options?.silent ?? false;
+    if (!silent) setLoading(true);
     setErr(null);
     try {
       const data = await apiJson<OverviewResponse>(
@@ -883,11 +906,18 @@ export default function ModerationPortalPage() {
       setOverview(data);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load");
-      setOverview(null);
+      if (!silent) setOverview(null);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
+
+  const refreshOverview = useCallback(async () => {
+    if (!fyId) return;
+    const scrollY = window.scrollY;
+    await loadOverview(fyId, { silent: true });
+    requestAnimationFrame(() => window.scrollTo(0, scrollY));
+  }, [fyId, loadOverview]);
 
   const loadInitial = useCallback(async () => {
     setErr(null);
@@ -913,7 +943,34 @@ export default function ModerationPortalPage() {
   const resetPaging = useCallback(() => {
     setPage(1);
     setExpandedScorecardId(null);
+    setGroupOpenState({});
     setSelectedIds(new Set());
+  }, []);
+
+  const isGroupOpen = useCallback(
+    (group: KpiGroup) =>
+      group.groupKey in groupOpenState
+        ? groupOpenState[group.groupKey]!
+        : group.employees.length <= 3,
+    [groupOpenState]
+  );
+
+  const toggleGroupOpen = useCallback((group: KpiGroup) => {
+    setGroupOpenState((prev) => {
+      const currentlyOpen =
+        group.groupKey in prev ? prev[group.groupKey]! : group.employees.length <= 3;
+      return { ...prev, [group.groupKey]: !currentlyOpen };
+    });
+  }, []);
+
+  const openDetails = useCallback((scorecardId: string, group: KpiGroup) => {
+    setGroupOpenState((prev) => {
+      const currentlyOpen =
+        group.groupKey in prev ? prev[group.groupKey]! : group.employees.length <= 3;
+      if (currentlyOpen) return prev;
+      return { ...prev, [group.groupKey]: true };
+    });
+    setExpandedScorecardId((current) => (current === scorecardId ? null : scorecardId));
   }, []);
 
   const employees = useMemo(() => {
@@ -1048,7 +1105,7 @@ export default function ModerationPortalPage() {
         `Copied self-evaluated values for ${data.succeeded}/${data.total} scorecard${data.total === 1 ? "" : "s"}.`
       );
       clearSelection();
-      await loadOverview(fyId);
+      await refreshOverview();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Bulk save failed");
     } finally {
@@ -1077,7 +1134,7 @@ export default function ModerationPortalPage() {
       setBulkRationale("");
       setBulkMessage(`Approved ${data.succeeded}/${data.total} scorecard${data.total === 1 ? "" : "s"}.`);
       clearSelection();
-      await loadOverview(fyId);
+      await refreshOverview();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Bulk approve failed");
     } finally {
@@ -1378,12 +1435,13 @@ export default function ModerationPortalPage() {
                       key={group.groupKey}
                       group={group}
                       view={view}
-                      defaultOpen={group.employees.length <= 3}
+                      open={isGroupOpen(group)}
+                      onToggleOpen={() => toggleGroupOpen(group)}
                       expandedScorecardId={expandedScorecardId}
                       selectedIds={selectedIds}
                       onToggleSelect={toggleSelect}
-                      onToggleDetails={(id) => setExpandedScorecardId((current) => (current === id ? null : id))}
-                      onSaved={() => void loadOverview(fyId)}
+                      onToggleDetails={(id) => openDetails(id, group)}
+                      onSaved={() => void refreshOverview()}
                     />
                   ))}
                 </div>

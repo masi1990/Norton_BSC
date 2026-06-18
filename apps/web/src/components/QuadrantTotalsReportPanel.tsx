@@ -23,6 +23,7 @@ type Props = {
   fiscalYearId?: string;
   departmentId?: string;
   initialPerspective?: Perspective;
+  onFiscalYearResolved?: (id: string) => void;
 };
 
 const RANK_STYLES = [
@@ -280,7 +281,8 @@ export function QuadrantTotalsReportPanel({
   variant,
   fiscalYearId: fiscalYearIdProp,
   departmentId: departmentIdProp,
-  initialPerspective
+  initialPerspective,
+  onFiscalYearResolved
 }: Props) {
   const [data, setData] = useState<QuadrantTotalsReportResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -316,6 +318,9 @@ export function QuadrantTotalsReportPanel({
         if (!selectedFiscalYearId && response.fiscalYear.id) {
           setSelectedFiscalYearId(response.fiscalYear.id);
         }
+        if (response.fiscalYear.id) {
+          onFiscalYearResolved?.(response.fiscalYear.id);
+        }
       })
       .catch((e: Error) => setErr(e.message));
   }, [selectedFiscalYearId, selectedDepartmentId, selectedPerspective, variant]);
@@ -328,7 +333,7 @@ export function QuadrantTotalsReportPanel({
     return <p className="text-sm text-slate-600">Loading quadrant totals…</p>;
   }
 
-  const moreHref = `/dashboard/quadrant-totals?fiscalYearId=${encodeURIComponent(data.fiscalYear.id)}${
+  const moreHref = `/executive?fiscalYearId=${encodeURIComponent(data.fiscalYear.id)}${
     selectedDepartmentId ? `&departmentId=${encodeURIComponent(selectedDepartmentId)}` : ""
   }${selectedPerspective !== "all" ? `&perspective=${encodeURIComponent(selectedPerspective)}` : ""}`;
 

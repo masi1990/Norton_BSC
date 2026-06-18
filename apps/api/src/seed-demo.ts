@@ -6,7 +6,7 @@ import { prisma } from "./prisma.js";
  * cascades, scorecards with months, evidence, preliminary reviews) against a
  * RUNNING dev API (localhost:3001) using dev auth headers.
  *
- * Run after reset: npx tsx src/reset-app-data.ts && npx tsx src/seed-demo.ts
+ * Run after reset: CONFIRM_RESET=1 npx tsx src/reset-app-data.ts && npx tsx src/seed-demo.ts
  */
 const API = process.env.SEED_API_URL ?? "http://localhost:3001";
 const PASSWORD = "securepass1";

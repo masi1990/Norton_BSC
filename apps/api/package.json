@@ -11,7 +11,9 @@
     "db:reset-empty": "tsx src/reset-app-data.ts --empty",
     "seed:demo": "tsx src/seed-demo.ts",
     "test": "vitest run",
+    "test:isolated": "TEST_WIPE_DB=1 vitest run",
     "db:generate": "prisma generate",
+    "postinstall": "prisma generate",
     "db:migrate": "prisma migrate dev --name init",
     "db:migrate:deploy": "prisma migrate deploy"
   },
@@ -23,6 +25,7 @@
     "express": "^4.21.2",
     "express-async-errors": "^3.1.1",
     "jsonwebtoken": "^9.0.3",
+    "nodemailer": "^9.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
@@ -31,6 +34,7 @@
     "@types/express": "^4.17.21",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^22.13.10",
+    "@types/nodemailer": "^8.0.1",
     "@types/supertest": "^6.0.2",
     "prisma": "^6.6.0",
     "supertest": "^7.1.0",

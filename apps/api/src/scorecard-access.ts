@@ -1,24 +1,13 @@
 import type { Request } from "express";
 import { prisma } from "./prisma.js";
-import { normalizeRoleName } from "./auth.js";
 
-export const staffMayAccessScorecard = (req: Request, ownerUserId: string) => {
-  if (!req.user) {
-    return false;
-  }
-  if (normalizeRoleName(req.user.role) === "Employee") {
-    return req.user.id === ownerUserId;
-  }
-  return true;
-};
+/** Any signed-in user may view scorecard content (evidence, narratives, etc.). */
+export const staffMayAccessScorecard = (req: Request, _ownerUserId: string) => !!req.user;
 
-/** Only the scorecard owner (or SystemAdmin) may add/edit evidence and narrative. */
+/** Only the scorecard owner may add/edit evidence and narrative. */
 export const staffMayEditScorecardEvidence = (req: Request, ownerUserId: string) => {
   if (!req.user) {
     return false;
-  }
-  if (normalizeRoleName(req.user.role) === "SystemAdmin") {
-    return true;
   }
   return req.user.id === ownerUserId;
 };

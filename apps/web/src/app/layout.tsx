@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "PMS-BSC",
-  description: "Balanced scorecard — staff through executive portals",
+  title: "ARSO Balance Scorecard (BSC)",
+  description: "Performance Management System",
 };
 
 export default function RootLayout({

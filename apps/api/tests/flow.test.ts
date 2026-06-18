@@ -2,6 +2,7 @@ import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../src/prisma.js";
 import { app } from "../src/app.js";
+import { maybeWipeTestDatabase } from "./testDb.js";
 
 const adminHeaders = {
   "x-user-id": "system-admin-user",
@@ -13,26 +14,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await prisma.auditLog.deleteMany();
-  await prisma.reminderDispatchLog.deleteMany();
-  await prisma.reminderSchedule.deleteMany();
-  await prisma.reminderPreference.deleteMany();
-  await prisma.evidenceArtifact.deleteMany();
-  await prisma.evidenceNarrative.deleteMany();
-  await prisma.individualScorecardSelfAssessment.deleteMany();
-  await prisma.individualKPICascaded.deleteMany();
-  await prisma.departmentKPICascaded.deleteMany();
-  await prisma.corporateKPI.deleteMany();
-  await prisma.strategicKPI.deleteMany();
-  await prisma.keyStrategicAction.deleteMany();
-  await prisma.strategicOutcome.deleteMany();
-  await prisma.strategicObjective.deleteMany();
-  await prisma.goal.deleteMany();
-  await prisma.user.deleteMany();
-  await prisma.department.deleteMany();
-  await prisma.fiscalYear.deleteMany();
-  await prisma.strategicPeriod.deleteMany();
-  await prisma.role.deleteMany();
+  await maybeWipeTestDatabase();
 });
 
 describe("MVP flow", () => {

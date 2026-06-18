@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, Suspense, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { apiJson, apiUrl } from "@/lib/api";
 import { getAccessToken, setAccessToken } from "@/lib/auth-token";
@@ -76,7 +77,7 @@ function LoginForm() {
       router.replace(destination);
       router.refresh();
     } catch {
-      setMessage("Unable to reach API. Confirm apps/api is running on NEXT_PUBLIC_API_URL.");
+      setMessage("Unable to reach the server. Try again later.");
     }
   };
 
@@ -96,12 +97,10 @@ function LoginForm() {
 
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-6 bg-slate-50 p-6 text-slate-900">
-      <div>
-        <h1 className="text-2xl font-semibold">Sign in</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Use an account created by an admin (with a password set). For local dev you can also use{" "}
-          <code className="rounded bg-slate-100 px-1">x-user-id</code> headers via API only.
-        </p>
+      <div className="text-center">
+        <p className="text-sm font-semibold uppercase tracking-wide text-slate-500">ARSO Balance Scorecard (BSC)</p>
+        <h1 className="mt-2 text-2xl font-semibold">Sign in</h1>
+        <p className="mt-1 text-sm text-slate-600">Performance Management System</p>
       </div>
       <form className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 text-slate-900 shadow-sm" onSubmit={onSubmit}>
         <label className="block text-sm font-medium text-slate-700">
@@ -116,7 +115,15 @@ function LoginForm() {
           />
         </label>
         <label className="block text-sm font-medium text-slate-700">
-          <span>Password</span>
+          <div className="flex items-center justify-between gap-2">
+            <span>Password</span>
+            <Link
+              href="/reset-password"
+              className="text-xs font-normal text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
+            >
+              Reset password
+            </Link>
+          </div>
           <input
             type="password"
             required

@@ -9,8 +9,9 @@ import { PORTAL_NAV, canSeeNav } from "@/lib/nav-config";
 import { getPostLoginPath } from "@/lib/post-login";
 import { NavAttentionBadge } from "@/components/NavAttentionBadge";
 import { useNavBadges } from "@/lib/useNavBadges";
+import { useIsReadOnlySession, useSession } from "@/lib/session";
 
-type Me = { id: string; email: string; name: string; role: string };
+type Me = { id: string; email: string; name: string; role: string; isActive: boolean };
 type ActiveContext = {
   fiscalYear: { id: string; year: number; startDate: string; endDate: string } | null;
   strategicPeriod: { id: string; name: string; startYear: number; endYear: number } | null;
@@ -34,7 +35,8 @@ const NAV_META: Record<
       | "hierarchy"
       | "corporate-scorecard"
       | "department-scorecards"
-      | "individual-scorecard";
+      | "individual-scorecard"
+      | "individual-card-approvals";
     group: PdcaPhase;
     lens?: "Corporate" | "Departmental" | "Individual";
   }
@@ -44,11 +46,13 @@ const NAV_META: Record<
   "/corporate-scorecard/kpis": { icon: "corporate-scorecard", group: "Plan", lens: "Corporate" },
   "/department-scorecards": { icon: "department-scorecards", group: "Plan", lens: "Departmental" },
   "/individual-scorecard": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
+  "/individual-card-approvals": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
   "/dashboard": { icon: "dashboard", group: "Check" },
   "/executive": { icon: "executive", group: "Act" },
   "/setup": { icon: "setup", group: "Plan" },
   "/staff": { icon: "staff", group: "Do", lens: "Individual" },
   "/staff/check": { icon: "staff", group: "Check", lens: "Individual" },
+  "/staff/act": { icon: "staff", group: "Act", lens: "Individual" },
   "/manager": { icon: "manager", group: "Do", lens: "Departmental" },
   "/moderation": { icon: "moderation", group: "Check" },
   "/reminders": { icon: "reminders", group: "Do" },
@@ -193,7 +197,8 @@ function NavIcon({
     | "hierarchy"
     | "corporate-scorecard"
     | "department-scorecards"
-    | "individual-scorecard";
+    | "individual-scorecard"
+    | "individual-card-approvals";
   className?: string;
 }) {
   const shared = "h-3.5 w-3.5";
@@ -273,7 +278,7 @@ function NavIcon({
       </svg>
     );
   }
-  if (kind === "individual-scorecard") {
+  if (kind === "individual-scorecard" || kind === "individual-card-approvals") {
     return (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={finalClassName}>
         <circle cx="12" cy="8" r="3" />
@@ -306,14 +311,20 @@ function NavIcon({
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const session = useSession();
+  const readOnlySession = useIsReadOnlySession();
+  const [me, setMe] = useState<Me | null | undefined>(session ?? undefined);
   const [activeContext, setActiveContext] = useState<ActiveContext | null>(null);
 
   useEffect(() => {
+    if (session) {
+      setMe(session);
+      return;
+    }
     apiJson<Me>("/api/auth/me")
-      .then(setMe)
+      .then((user) => setMe({ ...user, isActive: user.isActive !== false }))
       .catch(() => setMe(null));
-  }, [pathname]);
+  }, [session, pathname]);
 
   useEffect(() => {
     apiJson<ActiveContext>("/api/ref/active-context")
@@ -519,6 +530,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               })}
             </div>
           </div>
+          {readOnlySession ? (
+            <div
+              className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+              role="status"
+            >
+              <p className="font-semibold">Read-only account</p>
+              <p className="mt-1 text-amber-900">
+                Your account is inactive. You can browse Plan, Do, Check, and Act records but cannot save changes.
+                Contact your administrator if you need your account reactivated.
+              </p>
+            </div>
+          ) : null}
           {children}
         </main>
       </div>

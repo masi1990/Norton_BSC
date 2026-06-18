@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
@@ -10,6 +11,14 @@ import {
   kriStatusClass,
   type KriStatus
 } from "@/lib/kri";
+import { AdoptedActScorecardBanner, type AdoptedActDecision } from "@/components/AdoptedActScorecardBanner";
+import { ScorecardKpiPager } from "@/components/ScorecardKpiPager";
+import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
+import {
+  groupScorecardRowsByParent,
+  paginateScorecardGroups,
+  type ScorecardRowGroup
+} from "@/lib/scorecardTableLayout";
 import { StatusBadge } from "@/components/StatusBadge";
 
 type Me = { id: string; name: string; role: string };
@@ -60,7 +69,12 @@ type ScorecardPerformance = {
 type ScorecardGridRow = {
   rowKey: string;
   rowType: "parent" | "child";
+  corporateKpiId?: string;
+  departmentKpiId?: string | null;
   no: number;
+  srNo?: string | null;
+  strategicObjective?: string | null;
+  specificObjective?: string | null;
   kpiTitle: string;
   initiativeTitle: string | null;
   department: string;
@@ -73,6 +87,15 @@ type ScorecardGridRow = {
 };
 
 type ScorecardGridResponse = { rows: ScorecardGridRow[]; userId?: string };
+
+type AdoptedScorecardResponse = {
+  adopted: boolean;
+  fiscalYearId: string;
+  userId: string;
+  fiscalYear: { id: string; year: number } | null;
+  user: { id: string; name: string; department: string | null } | null;
+  decision: AdoptedActDecision | null;
+};
 
 const PERSPECTIVE_ORDER: readonly Perspective[] = [
   "Financial",
@@ -361,7 +384,14 @@ function PerformanceRow({
       <td className="p-2 tabular-nums">
         <span className={achievementPercentClass(Number(achieve))}>{fmt(Number(achieve))}%</span>
       </td>
-      <td className="p-2 tabular-nums font-medium">{fmt(Number(weighted))}</td>
+      <td className="p-2">
+        <ScorecardWeightedScore
+          weighted={Number(weighted)}
+          achievePercent={Number(achieve)}
+          weight={row.weight}
+          className="font-medium"
+        />
+      </td>
     </tr>
   );
 }
@@ -369,11 +399,13 @@ function PerformanceRow({
 function KpiLineCard({
   row,
   performanceTab,
-  visibleMonths
+  visibleMonths,
+  nested = false
 }: {
   row: ScorecardGridRow;
   performanceTab: PerformanceTab;
   visibleMonths: MonthKey[];
+  nested?: boolean;
 }) {
   const selfPerf = row.selfPerformance;
   const modPerf = row.performance;
@@ -383,15 +415,38 @@ function KpiLineCard({
       MONTH_KEYS.some((key) => Number(modPerf[key]) !== 0));
 
   return (
-    <article className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-      <header className="border-b border-slate-100 px-4 py-3">
+    <article
+      className={
+        nested
+          ? "overflow-hidden rounded-md border border-slate-200/80 bg-white/80"
+          : "overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm"
+      }
+    >
+      <header className={`border-b border-slate-100 ${nested ? "px-3 py-2" : "px-4 py-3"}`}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">KPI {row.no}</p>
-            <h3 className="font-semibold text-slate-900">{row.initiativeTitle ?? row.kpiTitle}</h3>
-            <p className="mt-1 text-xs text-slate-500">
-              {row.department} · {row.measure}
-            </p>
+            {nested ? (
+              <div className="flex items-start gap-2">
+                <span className="text-slate-400" aria-hidden="true">
+                  ↳
+                </span>
+                <div>
+                  <h4 className="font-medium text-slate-900">{row.initiativeTitle ?? row.kpiTitle}</h4>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {row.department} · {row.measure} · Target {fmt(row.targetOutput)} · Weight{" "}
+                    {row.weight.toFixed(1)}%
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <>
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-400">KPI {row.no}</p>
+                <h3 className="font-semibold text-slate-900">{row.initiativeTitle ?? row.kpiTitle}</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {row.department} · {row.measure}
+                </p>
+              </>
+            )}
           </div>
           <StatusBadge status={selfPerf?.status ?? modPerf?.status ?? "Draft"} />
         </div>
@@ -458,17 +513,97 @@ function KpiLineCard({
   );
 }
 
+function KpiParentGroupCard({
+  group,
+  performanceTab,
+  visibleMonths
+}: {
+  group: ScorecardRowGroup<ScorecardGridRow>;
+  performanceTab: PerformanceTab;
+  visibleMonths: MonthKey[];
+}) {
+  const { parent, children } = group;
+  const isStandalone = children.length === 0 && !!parent.departmentKpiId;
+  const parentTitle = parent.specificObjective || parent.kpiTitle;
+  const modPerf = parent.performance;
+  const parentAchieve =
+    performanceTab === "cumulative"
+      ? modPerf?.cumulativeAchieve
+      : isQuarterTab(performanceTab)
+        ? modPerf?.[`${performanceTab.toLowerCase()}Achieve` as "q1Achieve"]
+        : modPerf?.cumulativeAchieve;
+
+  return (
+    <article className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+      <header className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+              KPI {parent.no}
+              {children.length > 0
+                ? ` · ${children.length} initiative${children.length === 1 ? "" : "s"}`
+                : null}
+            </p>
+            <h3 className="font-semibold text-slate-900">{parentTitle}</h3>
+            {parent.strategicObjective ? (
+              <p className="mt-1 text-xs text-slate-600">{parent.strategicObjective}</p>
+            ) : null}
+            <p className="mt-1 text-xs text-slate-500">
+              {parent.department} · {parent.measure} · Target {fmt(parent.targetOutput)} · Weight{" "}
+              {parent.weight.toFixed(1)}%
+            </p>
+          </div>
+          {!isStandalone && modPerf && Number.isFinite(parentAchieve) ? (
+            <div className="text-right text-xs">
+              <p className="text-slate-500">Parent rollup (moderated)</p>
+              <p className={`mt-0.5 text-sm font-semibold tabular-nums ${achievementPercentClass(parentAchieve!)}`}>
+                {fmt(parentAchieve!)}%
+              </p>
+            </div>
+          ) : null}
+        </div>
+      </header>
+      <div className="space-y-3 p-4">
+        {isStandalone ? (
+          <KpiLineCard row={parent} performanceTab={performanceTab} visibleMonths={visibleMonths} />
+        ) : (
+          children.map((child) => (
+            <KpiLineCard
+              key={child.rowKey}
+              row={child}
+              performanceTab={performanceTab}
+              visibleMonths={visibleMonths}
+              nested
+            />
+          ))
+        )}
+      </div>
+    </article>
+  );
+}
+
 export default function StaffCheckPage() {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const isActView = pathname.includes("/staff/act");
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [fys, setFys] = useState<Fy[]>([]);
-  const [fyId, setFyId] = useState("");
+  const [fyId, setFyId] = useState(searchParams.get("fiscalYearId") ?? "");
   const [users, setUsers] = useState<UserOption[]>([]);
-  const [selectedUserId, setSelectedUserId] = useState("");
+  const [selectedUserId, setSelectedUserId] = useState(searchParams.get("userId") ?? "");
   const [performanceTab, setPerformanceTab] = useState<PerformanceTab>("Q1");
+  const [perspectivePages, setPerspectivePages] = useState<Record<Perspective, number>>({
+    Financial: 0,
+    Customer: 0,
+    InternalProcess: 0,
+    LearningAndGrowth: 0
+  });
   const [grid, setGrid] = useState<ScorecardGridResponse | null>(null);
   const [loadingGrid, setLoadingGrid] = useState(false);
+  const [adoption, setAdoption] = useState<AdoptedScorecardResponse | null>(null);
+  const [loadingAdoption, setLoadingAdoption] = useState(false);
 
   const isElevated = roleHasAtLeast(me?.role, "Manager");
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
@@ -487,8 +622,11 @@ export default function StaffCheckPage() {
       setMe(user);
       setFys(fyRows);
       setUsers(userRows);
-      setSelectedUserId(user.id);
+      const urlUserId = searchParams.get("userId");
+      setSelectedUserId(urlUserId && (urlUserId === user.id || elevated) ? urlUserId : user.id);
       setFyId((prev) => {
+        const urlFy = searchParams.get("fiscalYearId");
+        if (urlFy && fyRows.some((row) => row.id === urlFy)) return urlFy;
         if (prev && fyRows.some((row) => row.id === prev)) return prev;
         return fyRows.find((row) => row.isActive)?.id ?? fyRows[0]?.id ?? "";
       });
@@ -497,7 +635,28 @@ export default function StaffCheckPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [searchParams]);
+
+  const loadAdoption = useCallback(async () => {
+    if (!fyId) {
+      setAdoption(null);
+      return;
+    }
+    const userId = selectedUserId || me?.id;
+    if (!userId) return;
+    setLoadingAdoption(true);
+    try {
+      const params = new URLSearchParams({ fiscalYearId: fyId, userId });
+      const data = await apiJson<AdoptedScorecardResponse>(
+        `/api/act/adopted-scorecard?${params.toString()}`
+      );
+      setAdoption(data);
+    } catch {
+      setAdoption(null);
+    } finally {
+      setLoadingAdoption(false);
+    }
+  }, [fyId, me?.id, selectedUserId]);
 
   const loadGrid = useCallback(async () => {
     if (!fyId) {
@@ -531,8 +690,26 @@ export default function StaffCheckPage() {
 
   useEffect(() => {
     if (!fyId || !me) return;
+    void Promise.resolve().then(() => loadAdoption());
+  }, [fyId, me, loadAdoption, selectedUserId]);
+
+  useEffect(() => {
+    if (!fyId || !me) return;
+    if (isActView && !adoption?.adopted && !loadingAdoption) {
+      setGrid(null);
+      return;
+    }
     void Promise.resolve().then(() => loadGrid());
-  }, [fyId, me, loadGrid]);
+  }, [fyId, me, loadGrid, isActView, adoption?.adopted, loadingAdoption]);
+
+  useEffect(() => {
+    setPerspectivePages({
+      Financial: 0,
+      Customer: 0,
+      InternalProcess: 0,
+      LearningAndGrowth: 0
+    });
+  }, [fyId, performanceTab, selectedUserId]);
 
   const visibleMonths: MonthKey[] = useMemo(() => {
     if (performanceTab === "all") return [...MONTH_KEYS];
@@ -541,18 +718,6 @@ export default function StaffCheckPage() {
   }, [performanceTab]);
 
   const groupedByPerspective = useMemo(() => {
-    const map = new Map<Perspective, ScorecardGridRow[]>();
-    for (const p of PERSPECTIVE_ORDER) map.set(p, []);
-    for (const row of grid?.rows ?? []) {
-      if (row.rowType !== "child") continue;
-      const list = map.get(row.perspective) ?? [];
-      list.push(row);
-      map.set(row.perspective, list);
-    }
-    return map;
-  }, [grid?.rows]);
-
-  const groupedAllByPerspective = useMemo(() => {
     const map = new Map<Perspective, ScorecardGridRow[]>();
     for (const p of PERSPECTIVE_ORDER) map.set(p, []);
     for (const row of grid?.rows ?? []) {
@@ -582,6 +747,11 @@ export default function StaffCheckPage() {
     () => sumGrandAggregate(moderatedPerspectiveAggregates),
     [moderatedPerspectiveAggregates]
   );
+
+  const fiscalYearLabel = adoption?.fiscalYear ? `FY ${adoption.fiscalYear.year}` : "this fiscal year";
+  const displayName =
+    adoption?.user?.name ?? selectedUser?.name ?? (viewingSelf ? me?.name : "Employee") ?? "Employee";
+  const showScorecardGrid = !isActView || adoption?.adopted;
 
   if (loading) {
     return <p className="text-sm text-slate-600">Loading individual moderated scorecard…</p>;
@@ -615,24 +785,118 @@ export default function StaffCheckPage() {
 
   return (
     <div className="space-y-6">
-      <section className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 to-white p-5 shadow-sm">
-        <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">PDCA · Check</p>
-        <h1 className="mt-1 text-2xl font-semibold text-slate-900">Individual moderated scorecard</h1>
+      <section
+        className={
+          isActView
+            ? "rounded-xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-5 shadow-sm"
+            : "rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 to-white p-5 shadow-sm"
+        }
+      >
+        <p
+          className={
+            isActView
+              ? "text-xs font-semibold uppercase tracking-wide text-emerald-800"
+              : "text-xs font-semibold uppercase tracking-wide text-amber-800"
+          }
+        >
+          PDCA · {isActView ? "Act" : "Check"}
+        </p>
+        <h1 className="mt-1 text-2xl font-semibold text-slate-900">
+          {isActView ? "CEO-adopted scorecard" : "Individual moderated scorecard"}
+        </h1>
         <p className="mt-2 text-sm text-slate-600">
-          Read-only comparison of your self-evaluated monthly performance and the moderated results after
-          calibration. To edit self-evaluated months, use the{" "}
-          <Link href="/staff" className="font-medium text-cyan-800 underline">
-            Individual workspace (Do)
-          </Link>
-          .
+          {isActView ? (
+            <>
+              Your official performance record after CEO adoption of moderated results. Compare self-evaluated
+              and moderated lines below; moderated values are the adopted record. During Check, see{" "}
+              <Link href="/staff/check" className="font-medium text-amber-800 underline">
+                moderated scorecard
+              </Link>
+              .
+            </>
+          ) : (
+            <>
+              Read-only comparison of your self-evaluated monthly performance and the moderated results after
+              calibration. To edit self-evaluated months, use the{" "}
+              <Link href="/staff" className="font-medium text-cyan-800 underline">
+                Individual workspace (Do)
+              </Link>
+              . After CEO adoption, view the final record on{" "}
+              <Link href="/staff/act" className="font-medium text-emerald-800 underline">
+                Act scorecard
+              </Link>
+              .
+            </>
+          )}
         </p>
       </section>
 
+      {adoption?.adopted && adoption.decision ? (
+        <AdoptedActScorecardBanner
+          decision={adoption.decision}
+          employeeName={displayName}
+          fiscalYearLabel={fiscalYearLabel}
+          variant={isActView ? "full" : "banner"}
+          actView={isActView}
+        />
+      ) : null}
+
+      {isActView && !loadingAdoption && !adoption?.adopted ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">Adoption pending</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            {viewingSelf
+              ? "Your CEO-adopted scorecard will appear here once the manager has submitted a performance decision and the CEO has adopted your moderated results."
+              : `${displayName} does not yet have a CEO-adopted scorecard for ${fiscalYearLabel}.`}
+          </p>
+          <p className="mt-2 text-sm text-slate-600">
+            {isElevated ? (
+              <>
+                Track decisions on{" "}
+                <Link href="/executive" className="font-medium text-emerald-800 underline">
+                  Executive decisions (Act)
+                </Link>
+                .
+              </>
+            ) : (
+              <>
+                You can still review moderated lines during Check on{" "}
+                <Link href="/staff/check" className="font-medium text-amber-800 underline">
+                  moderated scorecard
+                </Link>
+                .
+              </>
+            )}
+          </p>
+        </section>
+      ) : null}
+
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <nav className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" aria-label="Scorecard view">
-          <span className="rounded-md bg-amber-800 px-3 py-2 text-sm font-medium text-white">
-            Individual moderated scorecard
-          </span>
+          {isActView ? (
+            <span className="rounded-md bg-emerald-800 px-3 py-2 text-sm font-medium text-white">
+              CEO-adopted scorecard
+            </span>
+          ) : (
+            <span className="rounded-md bg-amber-800 px-3 py-2 text-sm font-medium text-white">
+              Individual moderated scorecard
+            </span>
+          )}
+          {isActView ? (
+            <Link
+              href="/staff/check"
+              className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100"
+            >
+              Check view
+            </Link>
+          ) : (
+            <Link
+              href="/staff/act"
+              className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100"
+            >
+              Act view
+            </Link>
+          )}
         </nav>
         {!viewingSelf && selectedUser ? (
           <p className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
@@ -702,20 +966,21 @@ export default function StaffCheckPage() {
       </section>
 
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
-      {loadingGrid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
+      {loadingGrid && showScorecardGrid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
 
-      {!loadingGrid && grid && grid.rows.length > 0 ? (
+      {showScorecardGrid && !loadingGrid && grid && grid.rows.length > 0 ? (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="text-lg font-semibold text-slate-900">Quadrant totals</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines, for every performance
-            view at once. Self-evaluated and moderated totals are shown side by side.
+            {isActView
+              ? "CEO-adopted moderated weighted scores by quadrant. Self-evaluated totals are shown for comparison."
+              : "Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines, for every performance view at once. Self-evaluated and moderated totals are shown side by side."}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
             <span className="font-semibold text-slate-700">Total weight:</span>
             {PERSPECTIVE_ORDER.map((perspective) => {
               const style = PERSPECTIVE_STYLES[perspective];
-              const hasLines = (groupedAllByPerspective.get(perspective) ?? []).some(
+              const hasLines = (groupedByPerspective.get(perspective) ?? []).some(
                 (r) => r.rowType === "parent"
               );
               return (
@@ -751,7 +1016,7 @@ export default function StaffCheckPage() {
                 <ul className="mt-1 space-y-1 text-xs">
                   {PERSPECTIVE_ORDER.map((perspective) => {
                     const style = PERSPECTIVE_STYLES[perspective];
-                    const hasLines = (groupedAllByPerspective.get(perspective) ?? []).some(
+                    const hasLines = (groupedByPerspective.get(perspective) ?? []).some(
                       (r) => r.rowType === "parent"
                     );
                     const selfValue = card.value(selfPerspectiveAggregates[perspective]);
@@ -800,41 +1065,61 @@ export default function StaffCheckPage() {
         </section>
       ) : null}
 
-      {!loadingGrid && grid
+      {showScorecardGrid && !loadingGrid && grid
         ? PERSPECTIVE_ORDER.map((perspective) => {
-            const rows = groupedByPerspective.get(perspective) ?? [];
-            if (rows.length === 0) return null;
+            const allRows = groupedByPerspective.get(perspective) ?? [];
+            const kpiGroups = groupScorecardRowsByParent(allRows);
+            const parentCount = kpiGroups.length;
+            const page = perspectivePages[perspective] ?? 0;
+            const pagedGroups = paginateScorecardGroups(kpiGroups, page);
             const style = PERSPECTIVE_STYLES[perspective];
             return (
               <section
                 key={perspective}
                 className={`overflow-hidden rounded-xl border ${style.border} shadow-sm`}
               >
-                <header className={`flex items-center justify-between px-4 py-3 ${style.header}`}>
+                <header className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 ${style.header}`}>
                   <h2 className={`flex items-center gap-2 text-lg font-semibold ${style.pillText}`}>
                     <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
                     {PERSP_LABEL[perspective]}
                   </h2>
-                  <span className={`text-sm ${style.pillText}`}>
-                    {rows.length} KPI line{rows.length === 1 ? "" : "s"}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className={`text-sm ${style.pillText}`}>
+                      {parentCount} KPI line{parentCount === 1 ? "" : "s"}
+                    </span>
+                    {parentCount > 0 ? (
+                      <ScorecardKpiPager
+                        page={page}
+                        totalItems={parentCount}
+                        onPageChange={(nextPage) =>
+                          setPerspectivePages((prev) => ({ ...prev, [perspective]: nextPage }))
+                        }
+                      />
+                    ) : null}
+                  </div>
                 </header>
                 <div className={`space-y-3 p-4 ${style.surface}`}>
-                  {rows.map((row) => (
-                    <KpiLineCard
-                      key={row.rowKey}
-                      row={row}
-                      performanceTab={performanceTab}
-                      visibleMonths={visibleMonths}
-                    />
-                  ))}
+                  {parentCount === 0 ? (
+                    <p className={`text-sm ${style.pillText}`}>
+                      No KPI lines in this quadrant for the current selection.
+                    </p>
+                  ) : (
+                    pagedGroups.map((group) => (
+                      <KpiParentGroupCard
+                        key={group.parent.rowKey}
+                        group={group}
+                        performanceTab={performanceTab}
+                        visibleMonths={visibleMonths}
+                      />
+                    ))
+                  )}
                 </div>
               </section>
             );
           })
         : null}
 
-      {!loadingGrid && grid && (grid.rows.filter((r) => r.rowType === "child").length === 0) ? (
+      {showScorecardGrid && !loadingGrid && grid && grid.rows.length === 0 ? (
         <p className="text-sm text-slate-600">No individual scorecard lines for this selection.</p>
       ) : null}
     </div>

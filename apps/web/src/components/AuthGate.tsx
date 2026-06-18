@@ -4,14 +4,13 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { clearAccessToken, getAccessToken } from "@/lib/auth-token";
-
-type Me = { id: string; email: string; name: string; role: string };
+import { SessionProvider, type SessionUser } from "@/lib/session";
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const [allowed, setAllowed] = useState(false);
+  const [session, setSession] = useState<SessionUser | null | undefined>(undefined);
 
   useEffect(() => {
     const token = getAccessToken();
@@ -23,9 +22,9 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     }
 
     let cancelled = false;
-    apiJson<Me>("/api/auth/me")
-      .then(() => {
-        if (!cancelled) setAllowed(true);
+    apiJson<SessionUser>("/api/auth/me")
+      .then((me) => {
+        if (!cancelled) setSession({ ...me, isActive: me.isActive !== false });
       })
       .catch(() => {
         clearAccessToken();
@@ -39,7 +38,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     };
   }, [pathname, router, searchParams]);
 
-  if (!allowed) {
+  if (session === undefined) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-100 text-slate-700">
         <div
@@ -51,5 +50,5 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  return <>{children}</>;
+  return <SessionProvider user={session}>{children}</SessionProvider>;
 }

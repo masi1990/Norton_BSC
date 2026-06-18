@@ -63,9 +63,19 @@ const achieve = (total: number, targetOutput: number, allowOverachievement: bool
   return applyOverachievementPolicy((total / targetOutput) * 100, allowOverachievement);
 };
 
-/** Weighted score = weight × (% achievement / 100) */
-const weighted = (achievePercent: number, weight: number): number =>
+/** Uncapped weighted score = weight × (% achievement / 100) */
+export const rawWeightedScore = (achievePercent: number, weight: number): number =>
   (achievePercent * weight) / 100;
+
+/** Weighted score capped at the line weight (over-achievement cannot exceed allocated weight). */
+export const cappedWeightedScore = (achievePercent: number, weight: number): number => {
+  if (weight <= 0) {
+    return 0;
+  }
+  return Math.min(rawWeightedScore(achievePercent, weight), weight);
+};
+
+const weighted = cappedWeightedScore;
 
 export const quarterKriThreshold = (targetOutput: number): number =>
   KRI_THRESHOLD_RATIO * targetOutput * QUARTER_TARGET_SHARE;
