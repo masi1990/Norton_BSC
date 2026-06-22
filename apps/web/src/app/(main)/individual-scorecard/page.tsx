@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "@/lib/api";
+import { isOptimisticLockError } from "@/lib/optimistic-lock";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
@@ -12,7 +13,8 @@ import { downloadIndividualCardPdf } from "@/lib/scorecardPdfBuilder";
 import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
 import { IndividualCardSignatureSection } from "@/components/IndividualCardSignatureSection";
 import type { IndividualCardSignatureRecord } from "@/components/DigitalSignaturePad";
-import { displayAssignmentRows, isStandaloneKpiGroup } from "@/lib/kpiInitiatives";
+import { displayAssignmentRows, isStandaloneKpiGroup, rollupInitiativeTargetOutputs } from "@/lib/kpiInitiatives";
+import { TIER_LABEL, tierDistributionSummary, type StaffScorecardTier } from "@/lib/staff-tier-policy";
 
 type Me = {
   id: string;
@@ -50,6 +52,7 @@ type IndividualAssignment = {
   departmentKpiId?: string;
   weight: number;
   targetOutput: number;
+  updatedAt?: string;
   isProcessOwner: boolean;
   perspective: Perspective;
   measure: "Number" | "Percentage" | "Currency";
@@ -411,7 +414,8 @@ export default function IndividualScorecardPage() {
         weight: Math.round(Number(draftByAssignmentId[row.id]?.weight ?? row.weight) * 10) / 10,
         targetOutput: Number(
           Number(draftByAssignmentId[row.id]?.targetOutput ?? row.targetOutput).toFixed(4)
-        )
+        ),
+        ...(row.updatedAt ? { expectedUpdatedAt: row.updatedAt } : {})
       }))
       .filter((row) => {
         if (row.weight >= MIN_LINE_WEIGHT_PCT) return true;
@@ -450,6 +454,9 @@ export default function IndividualScorecardPage() {
       await loadBudget(selectedUserId, fyId);
       setSaveMessage("Changes saved.");
     } catch (e) {
+      if (isOptimisticLockError(e)) {
+        await loadBudget(selectedUserId, fyId);
+      }
       setBudgetError((e as Error).message);
     } finally {
       setSavingRedistribution(false);
@@ -612,8 +619,9 @@ export default function IndividualScorecardPage() {
             ) : null}
             <h1 className="text-2xl font-semibold text-slate-900">Individual Card</h1>
             <p className="mt-2 text-sm text-slate-600">
-              Individual-level planning view of cascaded KPI lines.               {canEditAssignments
-                ? "Each initiative line needs a weight of at least 0.1% when set. Aim for 100% total across all lines; changes auto-save after you edit, or use Save changes anytime."
+              Individual-level planning view of cascaded KPI lines.{" "}
+              {canEditAssignments
+                ? "Each initiative line needs a weight of at least 0.1% when set. Distribute weights to match your staff tier targets below (100% total). Changes auto-save after you edit, or use Save changes anytime."
                 : cardSignatureLocksEdits
                   ? cardSignature?.status === "ReturnedForAmendments"
                     ? "Amendment feedback is shown below — update your KPI lines and sign again."
@@ -683,9 +691,18 @@ export default function IndividualScorecardPage() {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Perspective Weight Distribution</h2>
+        <h2 className="text-lg font-semibold text-slate-900">Perspective weight distribution</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Each perspective has a target percentage of total weight set by the scorecard tier.
+          Your staff tier sets the target share of total weight for each balanced-scorecard quadrant.
+          {budget?.staffScorecardTier ? (
+            <>
+              {" "}
+              <span className="font-medium text-slate-800">
+                {TIER_LABEL[budget.staffScorecardTier as StaffScorecardTier]}:
+              </span>{" "}
+              {tierDistributionSummary(budget.staffScorecardTier as StaffScorecardTier)}.
+            </>
+          ) : null}
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {PERSPECTIVE_ORDER.map((p) => {
@@ -734,7 +751,14 @@ export default function IndividualScorecardPage() {
         </div>
         {budgetError ? <p className="mt-2 text-sm text-rose-700">{budgetError}</p> : null}
         {!budget || budget.assignments.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-600">No KPI assignments for this user in the selected fiscal year.</p>
+          <p className="mt-2 text-sm text-slate-600">
+            No KPI assignments for this user in the selected fiscal year. Assign the employee as a
+            responsible owner on a corporate KPI line (including Learning &amp; growth) on the{" "}
+            <Link href="/corporate-scorecard/kpis" className="font-medium text-indigo-700 underline">
+              corporate KPI card
+            </Link>
+            , then return here to distribute weights.
+          </p>
         ) : null}
         {!budget?.validation.ok && budget?.validation.errors?.length ? (
           <ul className="mt-3 list-disc rounded-md border border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-900">
@@ -746,8 +770,8 @@ export default function IndividualScorecardPage() {
         <div className="mt-4 space-y-4">
           {PERSPECTIVE_ORDER.map((perspective) => {
             const groups = groupedByPerspectiveAndKpi.get(perspective) ?? [];
-            if (groups.length === 0) return null;
             const style = PERSPECTIVE_STYLES[perspective];
+            const tierTarget = budget?.targetPerspectiveWeights[perspective] ?? 0;
             const totalLines = groups.reduce(
               (sum, g) =>
                 sum +
@@ -766,10 +790,31 @@ export default function IndividualScorecardPage() {
                     </h3>
                     <span className={`text-xs ${style.pillText}`}>
                       {groups.length} KPI{groups.length === 1 ? "" : "s"} · {totalLines} line
-                      {totalLines === 1 ? "" : "s"}
+                      {totalLines === 1 ? "" : "s"} · target {tierTarget.toFixed(0)}%
                     </span>
                   </div>
-                  {perspectiveWeightExceeded(perspective) ? (
+                  {groups.length === 0 ? (
+                    <p className={`rounded-md border ${style.border} bg-white/70 px-2 py-1.5 text-xs ${style.pillText}`}>
+                      {perspective === "LearningAndGrowth" ? (
+                        <>
+                          No Learning &amp; growth lines yet. Ask your manager to create a corporate KPI in this
+                          quadrant on the{" "}
+                          <Link href="/corporate-scorecard/kpis" className="font-medium underline">
+                            corporate KPI card
+                          </Link>{" "}
+                          and assign you as responsible owner (tier target: {tierTarget.toFixed(0)}%).
+                        </>
+                      ) : tierTarget <= 0 ? (
+                        <>Not required for your tier (target 0%).</>
+                      ) : (
+                        <>
+                          No lines in this quadrant yet. Assignments appear when you are a responsible owner on a
+                          matching corporate KPI (tier target: {tierTarget.toFixed(0)}%).
+                        </>
+                      )}
+                    </p>
+                  ) : null}
+                  {groups.length > 0 && perspectiveWeightExceeded(perspective) ? (
                     <p
                       className="rounded-md border border-rose-300 bg-rose-50 px-2 py-1.5 text-xs font-medium text-rose-900"
                       role="alert"
@@ -784,6 +829,7 @@ export default function IndividualScorecardPage() {
                     </p>
                   ) : null}
                 </header>
+                {groups.length > 0 ? (
                 <div className={`overflow-x-auto ${style.surface}`}>
                   <table className="w-full min-w-[1100px] table-fixed break-words text-left text-sm">
                     <thead className={`${style.header}`}>
@@ -803,9 +849,18 @@ export default function IndividualScorecardPage() {
                     <tbody>
                       {groups.map((group) => {
                         const representative = group.children[0];
-                        const parentTarget = sumNumberDrafts(
-                          group.children.map((row) => draftByAssignmentId[row.id]?.targetOutput ?? row.targetOutput)
-                        );
+                        const standaloneGroup = isStandaloneKpiGroup(group.children);
+                        const initiativeRows = displayAssignmentRows(group.children);
+                        const parentTarget = standaloneGroup
+                          ? sumNumberDrafts(
+                              [draftByAssignmentId[representative.id]?.targetOutput ?? representative.targetOutput]
+                            )
+                          : rollupInitiativeTargetOutputs(
+                              representative.measure,
+                              initiativeRows.map(
+                                (row) => draftByAssignmentId[row.id]?.targetOutput ?? row.targetOutput
+                              )
+                            );
                         const parentWeight = sumNumberDrafts(
                           group.children.map((row) => draftByAssignmentId[row.id]?.weight ?? row.weight)
                         );
@@ -821,7 +876,6 @@ export default function IndividualScorecardPage() {
                           }
                         }
                         const aggregatedUserCount = aggregatedUserIds.size;
-                        const standaloneGroup = isStandaloneKpiGroup(group.children);
                         return (
                           <Fragment key={group.corporateKpiId}>
                             <tr className="border-t border-white/60 bg-white/80 align-top">
@@ -1059,6 +1113,7 @@ export default function IndividualScorecardPage() {
                     </tbody>
                   </table>
                 </div>
+                ) : null}
               </article>
             );
           })}

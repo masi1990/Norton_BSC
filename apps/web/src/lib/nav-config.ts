@@ -52,12 +52,41 @@ export const PORTAL_NAV: readonly PortalNavItem[] = [
     step: 6,
     roles: ["Manager", "CEO", "SystemAdmin"]
   },
+  {
+    href: "/corporate-card-approvals",
+    label: "Corporate card approvals",
+    step: 6,
+    roles: ["Manager", "CEO", "SystemAdmin"]
+  },
   { href: "/dashboard", label: "Performance dashboard", step: 7, roles: ["Manager", "CEO", "SystemAdmin"] },
   { href: "/staff", label: "Individual workspace", step: 8, roles: ["Employee", "SystemAdmin"] },
   { href: "/staff/check", label: "Individual moderated scorecard", step: 8, roles: ["Employee", "Manager", "CEO", "SystemAdmin"] },
   { href: "/staff/act", label: "CEO-adopted scorecard (Act)", step: 11, roles: ALL },
+  {
+    href: "/corporate-scorecard/act",
+    label: "Corporate adopted card (Act)",
+    step: 11,
+    roles: ALL
+  },
   { href: "/manager", label: "Manager workspace", step: 9, roles: ["Manager", "SystemAdmin"] },
-  { href: "/moderation", label: "Moderation", step: 10, roles: ["Manager", "CEO", "SystemAdmin"] },
+  {
+    href: "/moderation",
+    label: "Corporate moderated card",
+    step: 10,
+    roles: ["Manager", "CEO", "SystemAdmin"]
+  },
+  {
+    href: "/moderation/corporate-performance",
+    label: "Corporate performance standards",
+    step: 10,
+    roles: ["Manager", "CEO", "SystemAdmin"]
+  },
+  {
+    href: "/moderation/employees",
+    label: "Employee moderation",
+    step: 10,
+    roles: ["Manager", "CEO", "SystemAdmin"]
+  },
   { href: "/executive", label: "Executive decisions (Act)", step: 11, roles: ["Manager", "CEO", "SystemAdmin"] },
   {
     href: "/reminders",

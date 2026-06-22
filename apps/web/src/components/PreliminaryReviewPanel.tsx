@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "@/lib/api";
 
 export type PreliminaryReviewComment = {
@@ -303,12 +303,17 @@ export function PreliminaryReviewPanel({
   const [error, setError] = useState<string | null>(null);
   const [createDraft, setCreateDraft] = useState("");
   const [creating, setCreating] = useState(false);
+  const onReviewsChangedRef = useRef(onReviewsChanged);
+
+  useEffect(() => {
+    onReviewsChangedRef.current = onReviewsChanged;
+  }, [onReviewsChanged]);
 
   useEffect(() => {
     if (reviews !== null) {
-      onReviewsChanged?.(scorecardId, reviews);
+      onReviewsChangedRef.current?.(scorecardId, reviews);
     }
-  }, [reviews, scorecardId, onReviewsChanged]);
+  }, [reviews, scorecardId]);
 
   const load = useCallback(async () => {
     setError(null);

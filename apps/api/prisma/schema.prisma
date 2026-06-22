@@ -103,6 +103,12 @@ enum IndividualCardSignatureStatus {
   ReturnedForAmendments
 }
 
+enum CorporateModeratedCardStatus {
+  PendingManager
+  ManagerApproved
+  CeoApproved
+}
+
 model Role {
   id    String @id @default(cuid())
   name  String @unique
@@ -116,6 +122,7 @@ model User {
   passwordHash       String?
   roleId             String
   role               Role                   @relation(fields: [roleId], references: [id])
+  updatedAt          DateTime               @updatedAt
   /// When false, the user may sign in and view records but cannot change data (e.g. after leaving the organisation).
   isActive           Boolean                @default(true)
   staffScorecardTier StaffScorecardTier     @default(Normal)
@@ -138,6 +145,10 @@ model User {
   managerActPerformanceDecisions   ActPerformanceDecision[] @relation("ActPerformanceManager")
   ceoActPerformanceDecisions       ActPerformanceDecision[] @relation("ActPerformanceCeo")
   amendmentActPerformanceDecisions ActPerformanceDecision[] @relation("ActPerformanceAmendmentRequester")
+  managerApprovedCorporateCards    CorporateModeratedCardApproval[] @relation("CorporateCardManagerApprover")
+  ceoApprovedCorporateCards        CorporateModeratedCardApproval[] @relation("CorporateCardCeoApprover")
+  corporateKpiModeratedStandards   CorporateKpiModeratedPerformance[] @relation("CorporateKpiModeratedBy")
+  corporateKpiModeratedApplied   CorporateKpiModeratedPerformance[] @relation("CorporateKpiModeratedAppliedBy")
 }
 
 model Department {
@@ -172,6 +183,8 @@ model FiscalYear {
   strategicKpis        StrategicKPI[]
   individualCardSignatures IndividualCardSignature[]
   actPerformanceDecisions  ActPerformanceDecision[]
+  corporateModeratedCardApproval CorporateModeratedCardApproval?
+  corporateKpiModeratedPerformances CorporateKpiModeratedPerformance[]
 }
 
 model StrategicPeriod {
@@ -287,6 +300,7 @@ model CorporateKPI {
   responsibleUsers               CorporateKpiResponsibleUser[]
   initiatives                    CorporateKpiInitiative[]
   risks                          CorporateKpiRisk[]
+  moderatedPerformances          CorporateKpiModeratedPerformance[]
 }
 
 model CorporateKpiInitiative {
@@ -381,12 +395,14 @@ model IndividualKPICascaded {
   isProcessOwner   Boolean                 @default(false)
   isActive          Boolean                 @default(true)
   createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
   departmentKpi     DepartmentKPICascaded   @relation(fields: [departmentKpiId], references: [id])
   user              User                    @relation(fields: [userId], references: [id])
   fiscalYear        FiscalYear              @relation(fields: [fiscalYearId], references: [id])
   scorecards        IndividualScorecardSelfAssessment[]
 
   @@unique([departmentKpiId, userId, fiscalYearId])
+  @@index([userId, fiscalYearId, isActive])
 }
 
 model IndividualScorecardSelfAssessment {
@@ -459,6 +475,8 @@ model IndividualScorecardSelfAssessment {
   evidenceArtifacts     EvidenceArtifact[]
   evidenceNarrative     EvidenceNarrative?
   preliminaryReviews    PreliminaryReview[]
+
+  @@index([status])
 }
 
 /// Optional manager feedback / calibration note on an individual scorecard (Check phase).
@@ -518,6 +536,60 @@ model IndividualCardSignature {
 
   @@unique([userId, fiscalYearId])
   @@index([fiscalYearId, status])
+}
+
+/// Manager and CEO approval of the moderated corporate scorecard roll-up (one per fiscal year).
+model CorporateModeratedCardApproval {
+  id                  String                       @id @default(cuid())
+  fiscalYearId        String                       @unique
+  status              CorporateModeratedCardStatus @default(PendingManager)
+  managerApprovedAt   DateTime?
+  managerApprovedById String?
+  ceoApprovedAt       DateTime?
+  ceoApprovedById     String?
+  /// Frozen grid JSON at CEO adoption (manager approval stores interim snapshot).
+  snapshotJson        String?
+  createdAt           DateTime                     @default(now())
+  updatedAt           DateTime                     @updatedAt
+  fiscalYear          FiscalYear                   @relation(fields: [fiscalYearId], references: [id], onDelete: Cascade)
+  managerApprovedBy   User?                        @relation("CorporateCardManagerApprover", fields: [managerApprovedById], references: [id], onDelete: SetNull)
+  ceoApprovedBy       User?                        @relation("CorporateCardCeoApprover", fields: [ceoApprovedById], references: [id], onDelete: SetNull)
+
+  @@index([fiscalYearId, status])
+}
+
+/// Organisation-wide moderated M1–M12 standard per corporate KPI line; applied to all assigned employees.
+model CorporateKpiModeratedPerformance {
+  id              String   @id @default(cuid())
+  fiscalYearId    String
+  corporateKpiId  String
+  /// Empty string for parent/standalone lines; initiative id for initiative child lines.
+  initiativeKey   String   @default("")
+  month1          Float    @default(0)
+  month2          Float    @default(0)
+  month3          Float    @default(0)
+  month4          Float    @default(0)
+  month5          Float    @default(0)
+  month6          Float    @default(0)
+  month7          Float    @default(0)
+  month8          Float    @default(0)
+  month9          Float    @default(0)
+  month10         Float    @default(0)
+  month11         Float    @default(0)
+  month12         Float    @default(0)
+  lastAppliedAt   DateTime?
+  lastAppliedById String?
+  moderatedById   String?
+  moderatedAt     DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  fiscalYear      FiscalYear   @relation(fields: [fiscalYearId], references: [id], onDelete: Cascade)
+  corporateKpi    CorporateKPI @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  moderatedBy     User?        @relation("CorporateKpiModeratedBy", fields: [moderatedById], references: [id], onDelete: SetNull)
+  lastAppliedBy   User?        @relation("CorporateKpiModeratedAppliedBy", fields: [lastAppliedById], references: [id], onDelete: SetNull)
+
+  @@unique([fiscalYearId, corporateKpiId, initiativeKey])
+  @@index([fiscalYearId])
 }
 
 /// Act-phase performance decision (PIP / IDP) after moderated results — manager proposes, CEO adopts.
@@ -620,12 +692,12 @@ model ReminderPreference {
   userId        String   @unique
   channel       String   @default("email")
   enabled       Boolean  @default(true)
-  timezone      String   @default("UTC")
+  timezone      String   @default("Africa/Nairobi")
   language      String   @default("en")
-  digestMode    ReminderDigestMode @default(daily_digest)
-  frequency     ReminderFrequency @default(daily)
+  digestMode    ReminderDigestMode @default(weekly_digest)
+  frequency     ReminderFrequency @default(weekly)
   triggerTypes  String[]
-  sendTimeLocal String   @default("09:00")
+  sendTimeLocal String   @default("08:00")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)

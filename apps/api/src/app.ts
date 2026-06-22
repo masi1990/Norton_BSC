@@ -36,7 +36,8 @@ import {
   deriveCumulativeKri,
   deriveKriBand,
   deriveQuarterKri,
-  deriveTargetProximityWarning
+  deriveTargetProximityWarning,
+  rollupInitiativeTargetOutputs
 } from "./calculation.js";
 import {
   loadScorecardWithOwner,
@@ -64,6 +65,7 @@ import {
   userMayAccessKpiLine
 } from "./kpiLineEvidence.js";
 import {
+  loadCorporateModeratedScorecardGrid,
   loadCorporateScorecardGrid,
   loadDepartmentScorecardGrid,
   loadIndividualScorecardGrid
@@ -139,6 +141,39 @@ import {
   serializeActPerformanceDecision,
   submitManagerActDecision
 } from "./actPerformanceDecisions.js";
+import {
+  approveCorporateModeratedCard,
+  ensureCorporateModeratedCardApproval,
+  loadAdoptedCorporateModeratedCard,
+  loadCorporateModeratedCardApproval,
+  listCorporateModeratedCardApprovalsForReview,
+  serializeCorporateModeratedCardApproval
+} from "./corporateModeratedCardApproval.js";
+import {
+  applyAllCorporatePerformanceStandards,
+  applyCorporatePerformanceStandard,
+  loadCorporatePerformanceModeration,
+  saveCorporatePerformanceStandard
+} from "./corporateKpiModeratedPerformance.js";
+import {
+  defaultReminderPreferenceData,
+  isReminderTriggerType,
+  REMINDER_TRIGGER_CATALOG,
+  sendReminderTestEmail
+} from "./reminders.js";
+import { collectReminderDigestItems } from "./reminderDigestCollector.js";
+import {
+  dispatchReminderDigestForPreference,
+  renderDigestEmail,
+  sendDigestEmail
+} from "./reminderScheduler.js";
+import {
+  expectedUpdatedAtSchema,
+  OptimisticLockError,
+  parseExpectedUpdatedAt,
+  upsertEvidenceNarrativeIfCurrent,
+  upsertFinancialValueIfCurrent
+} from "./optimisticLock.js";
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
@@ -462,12 +497,17 @@ async function syncLineInitiativeResponsibleFromCorporate(
   if (!corporate) return;
 
   const realInitiatives = realInitiativesForCorporate(corporate, corporate.initiatives);
-  if (realInitiatives.length > 0) return;
-
-  const lineInitiative = corporate.initiatives[0];
-  if (lineInitiative) {
-    await syncCorporateKpiInitiativeResponsibleUsers(lineInitiative.id, userIds, fiscalYearId);
+  // Child initiatives own their own responsible-user lists; do not overwrite them from corporate edits.
+  if (realInitiatives.length > 0) {
+    return;
   }
+
+  const lineInitiative =
+    corporate.initiatives.find((row) => isLineInitiativeTitle(corporate, row.title)) ??
+    corporate.initiatives[0];
+  if (!lineInitiative) return;
+
+  await syncCorporateKpiInitiativeResponsibleUsers(lineInitiative.id, userIds, fiscalYearId);
 }
 
 function realInitiativesForCorporate<
@@ -507,6 +547,9 @@ function userShouldHaveInitiativeAssignment(
   const realInitiatives = realInitiativesForCorporate(corp, corp.initiatives);
   if (realInitiatives.length === 0) {
     return corp.responsibleUsers.some((r) => r.userId === userId);
+  }
+  if (corp.responsibleUsers.some((r) => r.userId === userId)) {
+    return true;
   }
   return initiative.responsibleUsers.some((r) => r.userId === userId);
 }
@@ -699,6 +742,13 @@ const lineTitle = (corporateTitle: string, initiativeTitle?: string | null) =>
   initiativeTitle ? `${corporateTitle} — ${initiativeTitle}` : corporateTitle;
 
 const rollupCorporateKpiTargetOutputFromInitiatives = async (corporateKpiId: string) => {
+  const corporate = await prisma.corporateKPI.findUnique({
+    where: { id: corporateKpiId },
+    select: { measure: true }
+  });
+  if (!corporate) {
+    return null;
+  }
   const initiatives = await prisma.corporateKpiInitiative.findMany({
     where: { corporateKpiId },
     select: { targetOutput: true }
@@ -706,8 +756,10 @@ const rollupCorporateKpiTargetOutputFromInitiatives = async (corporateKpiId: str
   if (initiatives.length === 0) {
     return null;
   }
-  const rolledUpTargetOutput = initiatives.reduce((total, row) => total + Math.max(0, Number(row.targetOutput || 0)), 0);
-  const roundedTargetOutput = Number(rolledUpTargetOutput.toFixed(4));
+  const roundedTargetOutput = rollupInitiativeTargetOutputs(
+    corporate.measure,
+    initiatives.map((row) => Number(row.targetOutput || 0))
+  );
   await prisma.corporateKPI.update({
     where: { id: corporateKpiId },
     data: { targetOutput: roundedTargetOutput }
@@ -733,7 +785,12 @@ function resolveDepartmentIdForUserCascade(
   if (fallback && deptIdsInScope.includes(fallback)) {
     return fallback;
   }
-  return null;
+  // Responsible owner with no department in scope: use first in-scope department so the
+  // individual line still materializes (common for org-wide or cross-department KPIs).
+  if (deptIdsInScope.length > 0) {
+    return deptIdsInScope[0] ?? null;
+  }
+  return userDepartmentId ?? fallback;
 }
 
 /**
@@ -812,8 +869,12 @@ async function ensureUserIndividualCascades(userId: string, fiscalYearId: string
         ];
       }
     } else {
+      const isCorpResponsible = corp.responsibleUsers.some((row) => row.userId === userId);
       targetInitiatives = realInitiatives
-        .filter((initiative) => initiative.responsibleUsers.some((row) => row.userId === userId))
+        .filter(
+          (initiative) =>
+            isCorpResponsible || initiative.responsibleUsers.some((row) => row.userId === userId)
+        )
         .map((initiative) => ({
           id: initiative.id,
           departmentId: initiative.departmentId,
@@ -1432,6 +1493,7 @@ app.get(
           departmentKpiId: r.departmentKpiId,
           weight: r.weight,
           targetOutput: r.targetOutput,
+          updatedAt: r.updatedAt.toISOString(),
           isProcessOwner: r.isProcessOwner,
           perspective: corp.perspective,
           measure: corp.measure,
@@ -1496,7 +1558,8 @@ app.put(
             z.object({
               id: z.string().min(1),
               weight: z.number().min(0).max(100),
-              targetOutput: z.number().nonnegative().optional()
+              targetOutput: z.number().nonnegative().optional(),
+              expectedUpdatedAt: expectedUpdatedAtSchema
             })
           )
           .min(1)
@@ -1529,13 +1592,27 @@ app.put(
         const current = existing.find((row) => row.id === item.id);
         if (!current) continue;
         const nextTarget = item.targetOutput ?? current.targetOutput;
-        await tx.individualKPICascaded.update({
-          where: { id: item.id },
-          data: {
-            weight: item.weight,
-            targetOutput: nextTarget
+        const expectedUpdatedAt = parseExpectedUpdatedAt(item.expectedUpdatedAt);
+        if (expectedUpdatedAt) {
+          const assignmentResult = await tx.individualKPICascaded.updateMany({
+            where: { id: item.id, updatedAt: expectedUpdatedAt },
+            data: {
+              weight: item.weight,
+              targetOutput: nextTarget
+            }
+          });
+          if (assignmentResult.count === 0) {
+            throw new OptimisticLockError();
           }
-        });
+        } else {
+          await tx.individualKPICascaded.update({
+            where: { id: item.id },
+            data: {
+              weight: item.weight,
+              targetOutput: nextTarget
+            }
+          });
+        }
         await tx.individualScorecardSelfAssessment.upsert({
           where: { individualKpiId: item.id },
           create: {
@@ -1595,6 +1672,7 @@ app.put(
         perspective: row.departmentKpi.corporateKpi.perspective,
         weight: row.weight,
         targetOutput: row.targetOutput,
+        updatedAt: row.updatedAt.toISOString(),
         measure: row.departmentKpi.corporateKpi.measure,
         department: row.departmentKpi.department.name
       }))
@@ -3225,17 +3303,26 @@ app.put(
     }
     const body = z
       .object({
-        values: z.array(z.object({ month: z.number().int().min(1).max(12), value: z.number() }))
+        values: z.array(
+          z.object({
+            month: z.number().int().min(1).max(12),
+            value: z.number(),
+            expectedUpdatedAt: expectedUpdatedAtSchema
+          })
+        )
       })
       .parse(req.body);
     const normalizedValues = normalizeFinancialMonths(body.values);
-    for (const { month, value } of normalizedValues) {
-      await prisma.financialKPIValue.upsert({
-        where: { corporateKpiId_month: { corporateKpiId: before.id, month } },
-        create: { corporateKpiId: before.id, month, value },
-        update: { value }
-      });
-    }
+    await prisma.$transaction(async () => {
+      for (const { month, value, expectedUpdatedAt } of body.values) {
+        await upsertFinancialValueIfCurrent(
+          before.id,
+          month,
+          value,
+          parseExpectedUpdatedAt(expectedUpdatedAt)
+        );
+      }
+    });
     const rows = await prisma.financialKPIValue.findMany({
       where: { corporateKpiId: before.id },
       orderBy: { month: "asc" }
@@ -4006,6 +4093,7 @@ app.patch(
   async (req, res) => {
   const parsed = z
     .object({
+      expectedUpdatedAt: expectedUpdatedAtSchema,
       month1: z.number().optional(),
       month2: z.number().optional(),
       month3: z.number().optional(),
@@ -4059,12 +4147,14 @@ app.patch(
   }
 
   const measure = before.individualKpi.departmentKpi.corporateKpi.measure;
+  const expectedUpdatedAt = parseExpectedUpdatedAt(parsed.expectedUpdatedAt);
 
   const calculated = await recalculateScorecardRow(
     req.params.id,
     mergedMonths,
     measure,
-    before.status
+    before.status,
+    { expectedUpdatedAt }
   );
   await writeAudit({
     prisma,
@@ -4250,7 +4340,8 @@ app.post("/api/scorecards/:id/narrative", requireUser, requireRole([...STANDARD_
     .object({
       summary: z.string().min(3),
       correctiveAction: z.string().min(1),
-      timeline: z.string().min(1)
+      timeline: z.string().min(1),
+      expectedUpdatedAt: expectedUpdatedAtSchema
     })
     .parse(req.body);
   const withOwner = await loadScorecardWithOwner(req.params.id);
@@ -4267,11 +4358,15 @@ app.post("/api/scorecards/:id/narrative", requireUser, requireRole([...STANDARD_
     res.status(409).json({ error: "Locked scorecards cannot be edited" });
     return;
   }
-  const upserted = await prisma.evidenceNarrative.upsert({
-    where: { scorecardId: scorecard.id },
-    create: { scorecardId: scorecard.id, blockers: "", ...payload },
-    update: { blockers: "", ...payload }
-  });
+  const upserted = await upsertEvidenceNarrativeIfCurrent(
+    scorecard.id,
+    {
+      summary: payload.summary,
+      correctiveAction: payload.correctiveAction,
+      timeline: payload.timeline
+    },
+    parseExpectedUpdatedAt(payload.expectedUpdatedAt)
+  );
   await writeAudit({
     prisma,
     actorId: req.user?.id,
@@ -4406,7 +4501,8 @@ app.post(
       .object({
         summary: z.string().min(3),
         correctiveAction: z.string().min(1),
-        timeline: z.string().min(1)
+        timeline: z.string().min(1),
+        expectedUpdatedAt: expectedUpdatedAtSchema
       })
       .parse(req.body);
     if (!(await userMayAccessKpiLine(req, req.params.departmentKpiId, query.fiscalYearId))) {
@@ -4433,11 +4529,15 @@ app.post(
       res.status(409).json({ error: "Locked scorecards cannot be edited" });
       return;
     }
-    const upserted = await prisma.evidenceNarrative.upsert({
-      where: { scorecardId: scorecard.id },
-      create: { scorecardId: scorecard.id, blockers: "", ...payload },
-      update: { blockers: "", ...payload }
-    });
+    const upserted = await upsertEvidenceNarrativeIfCurrent(
+      scorecard.id,
+      {
+        summary: payload.summary,
+        correctiveAction: payload.correctiveAction,
+        timeline: payload.timeline
+      },
+      parseExpectedUpdatedAt(payload.expectedUpdatedAt)
+    );
     res.status(201).json(upserted);
   }
 );
@@ -4957,6 +5057,7 @@ app.patch(
   async (req, res) => {
     const parsed = z
       .object({
+        expectedUpdatedAt: expectedUpdatedAtSchema,
         month1: z.number().optional(),
         month2: z.number().optional(),
         month3: z.number().optional(),
@@ -5012,7 +5113,8 @@ app.patch(
       req.params.scorecardId,
       mergedMonths,
       measure,
-      before.status
+      before.status,
+      { expectedUpdatedAt: parseExpectedUpdatedAt(parsed.expectedUpdatedAt) }
     );
     const updateData: {
       moderatedWeight?: number;
@@ -5125,6 +5227,103 @@ app.post(
     }
     const succeeded = results.filter((r) => r.ok).length;
     res.json({ total: payload.scorecardIds.length, succeeded, failed: results.length - succeeded, results });
+  }
+);
+
+app.post(
+  "/api/moderation/bulk/months/fiscal-year",
+  requireManagerPlus,
+  async (req, res) => {
+    const payload = z
+      .object({
+        fiscalYearId: z.string().min(1),
+        copyFromSelf: z.boolean().default(true)
+      })
+      .parse(req.body);
+
+    const fiscalYear = await prisma.fiscalYear.findUnique({ where: { id: payload.fiscalYearId } });
+    if (!fiscalYear) {
+      res.status(404).json({ error: "Fiscal year not found" });
+      return;
+    }
+
+    const scorecards = await prisma.individualScorecardSelfAssessment.findMany({
+      where: {
+        individualKpi: {
+          fiscalYearId: payload.fiscalYearId,
+          isActive: true
+        },
+        status: { in: ["Submitted", "Moderated", "Approved"] }
+      },
+      include: {
+        individualKpi: {
+          include: {
+            departmentKpi: { include: { corporateKpi: true } }
+          }
+        }
+      }
+    });
+
+    const results: Array<{ scorecardId: string; ok: boolean; error?: string }> = [];
+    for (const before of scorecards) {
+      const scorecardId = before.id;
+      try {
+        const ownerCheck = await assertScorecardOwnerActiveForProcessing(scorecardId);
+        if (!ownerCheck.ok) {
+          results.push({ scorecardId, ok: false, error: ownerCheck.error });
+          continue;
+        }
+        const measure = before.individualKpi.departmentKpi.corporateKpi.measure;
+        const mergedMonths = payload.copyFromSelf
+          ? scorecardToMonths(before)
+          : scorecardToModeratedMonths(before, { fallbackToSelf: true });
+        const calculated = await recalculateModeratedScorecardRow(
+          scorecardId,
+          mergedMonths,
+          measure,
+          before.status
+        );
+        const updated = await prisma.individualScorecardSelfAssessment.update({
+          where: { id: calculated.id },
+          data: { moderatedById: req.user!.id, moderatedAt: new Date() },
+          include: { moderatedBy: true }
+        });
+        await writeAudit({
+          prisma,
+          actorId: req.user?.id,
+          actorRole: req.user?.role,
+          action: "bulk_update_moderated_months_fiscal_year",
+          entityType: "IndividualScorecardSelfAssessment",
+          entityId: updated.id,
+          before,
+          after: updated,
+          source: req.path
+        });
+        await notifyScorecardStatusTransition(
+          updated.id,
+          before.status,
+          calculated.status,
+          req.user!.id
+        );
+        results.push({ scorecardId, ok: true });
+      } catch (e) {
+        results.push({
+          scorecardId,
+          ok: false,
+          error: e instanceof Error ? e.message : "Failed"
+        });
+      }
+    }
+
+    const succeeded = results.filter((r) => r.ok).length;
+    res.json({
+      fiscalYearId: payload.fiscalYearId,
+      fiscalYear: fiscalYear.year,
+      total: scorecards.length,
+      succeeded,
+      failed: results.length - succeeded,
+      results
+    });
   }
 );
 
@@ -5317,6 +5516,7 @@ app.get("/api/moderation/performance-overview", requireManagerPlus, async (req, 
 
       return {
         scorecardId: row.id,
+        updatedAt: row.updatedAt.toISOString(),
         status: row.status,
         userId: row.individualKpi.userId,
         userName: row.individualKpi.user.name,
@@ -5415,6 +5615,201 @@ app.get("/api/moderation/performance-overview", requireManagerPlus, async (req, 
     fiscalYear: fiscalYear.year,
     count: items.length,
     items
+  });
+});
+
+app.get("/api/moderation/corporate-scorecard", requireManagerPlus, async (req, res) => {
+  const query = z
+    .object({
+      fiscalYearId: z.string().min(1).optional(),
+      varianceView: z.enum(["Q1", "Q2", "Q3", "Q4", "cumulative"]).optional()
+    })
+    .parse(req.query);
+
+  let fiscalYearId = query.fiscalYearId;
+  if (!fiscalYearId) {
+    const active = await prisma.fiscalYear.findFirst({ where: { isActive: true }, orderBy: { year: "desc" } });
+    fiscalYearId = active?.id;
+  }
+  if (!fiscalYearId) {
+    res.status(400).json({ error: "No fiscal year configured" });
+    return;
+  }
+
+  const fiscalYear = await prisma.fiscalYear.findUnique({ where: { id: fiscalYearId } });
+  if (!fiscalYear) {
+    res.status(404).json({ error: "Fiscal year not found" });
+    return;
+  }
+
+  const grid = await loadCorporateModeratedScorecardGrid(fiscalYearId, {
+    varianceView: query.varianceView ?? "cumulative"
+  });
+
+  res.json({
+    ...grid,
+    fiscalYear: fiscalYear.year
+  });
+});
+
+app.get("/api/moderation/corporate-performance", requireManagerPlus, async (req, res) => {
+  const query = z.object({ fiscalYearId: z.string().min(1).optional() }).parse(req.query);
+  let fiscalYearId = query.fiscalYearId;
+  if (!fiscalYearId) {
+    const active = await prisma.fiscalYear.findFirst({ where: { isActive: true }, orderBy: { year: "desc" } });
+    fiscalYearId = active?.id;
+  }
+  if (!fiscalYearId) {
+    res.status(400).json({ error: "No fiscal year configured" });
+    return;
+  }
+  try {
+    const data = await loadCorporatePerformanceModeration(fiscalYearId);
+    res.json(data);
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : "Failed to load corporate performance" });
+  }
+});
+
+app.put("/api/moderation/corporate-performance/lines", requireManagerPlus, async (req, res) => {
+  const body = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      corporateKpiId: z.string().min(1),
+      initiativeId: z.string().min(1).nullable().optional(),
+      months: z.array(z.number()).length(12)
+    })
+    .parse(req.body);
+  const row = await saveCorporatePerformanceStandard({
+    fiscalYearId: body.fiscalYearId,
+    corporateKpiId: body.corporateKpiId,
+    initiativeId: body.initiativeId ?? null,
+    months: body.months,
+    actorId: req.user!.id
+  });
+  res.json({
+    id: row.id,
+    moderatedAt: row.moderatedAt?.toISOString() ?? null,
+    moderatedBy: row.moderatedBy,
+    standardMonths: body.months
+  });
+});
+
+app.post("/api/moderation/corporate-performance/apply", requireManagerPlus, async (req, res) => {
+  const body = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      corporateKpiId: z.string().min(1),
+      initiativeId: z.string().min(1).nullable().optional()
+    })
+    .parse(req.body);
+  try {
+    const result = await applyCorporatePerformanceStandard({
+      fiscalYearId: body.fiscalYearId,
+      corporateKpiId: body.corporateKpiId,
+      initiativeId: body.initiativeId ?? null,
+      actorId: req.user!.id,
+      source: req.path
+    });
+    res.json(result);
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : "Apply failed" });
+  }
+});
+
+app.post("/api/moderation/corporate-performance/apply-all", requireManagerPlus, async (req, res) => {
+  const body = z.object({ fiscalYearId: z.string().min(1) }).parse(req.body);
+  const result = await applyAllCorporatePerformanceStandards({
+    fiscalYearId: body.fiscalYearId,
+    actorId: req.user!.id,
+    source: req.path
+  });
+  res.json(result);
+});
+
+app.get("/api/corporate-moderated-card/approval", requireManagerPlus, async (req, res) => {
+  const query = z.object({ fiscalYearId: z.string().min(1) }).parse(req.query);
+  const row = await ensureCorporateModeratedCardApproval(query.fiscalYearId);
+  res.json(serializeCorporateModeratedCardApproval(row, req.user!));
+});
+
+app.get(
+  "/api/corporate-moderated-card/approval/review",
+  requireUser,
+  requireRole([...CEO_OR_MANAGER_ROLES, "SystemAdmin"]),
+  async (req, res) => {
+    const query = z.object({ fiscalYearId: z.string().min(1).optional() }).parse(req.query);
+    let fiscalYearId = query.fiscalYearId;
+    if (!fiscalYearId) {
+      const active = await prisma.fiscalYear.findFirst({ where: { isActive: true }, orderBy: { year: "desc" } });
+      fiscalYearId = active?.id;
+    }
+    if (!fiscalYearId) {
+      res.status(400).json({ error: "No fiscal year configured" });
+      return;
+    }
+    const row = await ensureCorporateModeratedCardApproval(fiscalYearId);
+    const items = await listCorporateModeratedCardApprovalsForReview(fiscalYearId);
+    res.json({
+      fiscalYearId,
+      count: items.length,
+      items: items.map((item) => serializeCorporateModeratedCardApproval(item, req.user!))
+    });
+  }
+);
+
+app.post("/api/corporate-moderated-card/approval/:id/approve", requireUser, async (req, res) => {
+  const role = normalizeRoleName(req.user?.role ?? "");
+  if (!["Manager", "CEO", "SystemAdmin"].includes(role)) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+  const result = await approveCorporateModeratedCard(req.params.id, req.user!);
+  if ("error" in result) {
+    if (result.error === "not_found") {
+      res.status(404).json({ error: "Approval record not found" });
+      return;
+    }
+    res.status(400).json({
+      error:
+        role === "CEO"
+          ? "CEO approval is only available after manager approval."
+          : "Manager approval is only available while the card is pending manager review."
+    });
+    return;
+  }
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "approve",
+    entityType: "CorporateModeratedCardApproval",
+    entityId: result.row.id,
+    after: { status: result.row.status },
+    source: req.path
+  });
+  res.json(serializeCorporateModeratedCardApproval(result.row, req.user!));
+});
+
+app.get("/api/corporate-moderated-card/adopted", requireUser, async (req, res) => {
+  const query = z.object({ fiscalYearId: z.string().min(1).optional() }).parse(req.query);
+  let fiscalYearId = query.fiscalYearId;
+  if (!fiscalYearId) {
+    const active = await prisma.fiscalYear.findFirst({ where: { isActive: true }, orderBy: { year: "desc" } });
+    fiscalYearId = active?.id;
+  }
+  if (!fiscalYearId) {
+    res.status(400).json({ error: "No fiscal year configured" });
+    return;
+  }
+  const adopted = await loadAdoptedCorporateModeratedCard(fiscalYearId);
+  res.json({
+    adopted: adopted.adopted,
+    fiscalYearId,
+    approval: adopted.approval
+      ? serializeCorporateModeratedCardApproval(adopted.approval, req.user!)
+      : null,
+    snapshot: adopted.snapshot
   });
 });
 
@@ -6680,6 +7075,17 @@ app.get("/api/reports/bias-audit", requireUser, requireExecutiveView, async (_re
   });
 });
 
+app.get("/api/reminders/options", requireRole([...STANDARD_APP_ROLES]), (_req, res) => {
+  const defaults = defaultReminderPreferenceData();
+  res.json({
+    defaultTimezone: defaults.timezone,
+    defaultLanguage: defaults.language,
+    defaultSendTime: defaults.sendTimeLocal,
+    defaultTriggerTypes: defaults.triggerTypes,
+    triggers: REMINDER_TRIGGER_CATALOG
+  });
+});
+
 app.get("/api/reminders/preferences/me", requireRole([...STANDARD_APP_ROLES]), async (req, res) => {
   const key = req.user?.id;
   if (!key) {
@@ -6693,14 +7099,7 @@ app.get("/api/reminders/preferences/me", requireRole([...STANDARD_APP_ROLES]), a
     preference = await prisma.reminderPreference.create({
       data: {
         userId: key,
-        enabled: true,
-        channel: "email",
-        timezone: "UTC",
-        language: "en",
-        digestMode: "daily_digest",
-        frequency: "daily",
-        triggerTypes: ["missing_entry", "pending_review"],
-        sendTimeLocal: "09:00"
+        ...defaultReminderPreferenceData()
       }
     });
   }
@@ -6720,7 +7119,12 @@ app.put("/api/reminders/preferences/me", requireRole([...STANDARD_APP_ROLES]), a
       language: z.string().min(2),
       digestMode: z.enum(["single", "daily_digest", "weekly_digest"]),
       frequency: z.enum(["daily", "weekly", "monthly", "custom"]),
-      triggerTypes: z.array(z.string()).min(1),
+      triggerTypes: z
+        .array(z.string())
+        .min(1)
+        .refine((types) => types.every(isReminderTriggerType), {
+          message: "One or more trigger types are not supported"
+        }),
       sendTimeLocal: z.string().regex(/^\d{2}:\d{2}$/)
     })
     .parse(req.body);
@@ -6763,45 +7167,176 @@ app.post(
       res.status(401).json({ error: "Missing user context" });
       return;
     }
+    const user = await prisma.user.findUnique({
+      where: { id: key },
+      select: { id: true, email: true, name: true, role: { select: { name: true } } }
+    });
+    if (!user?.email) {
+      res.status(400).json({ error: "Your account does not have an email address." });
+      return;
+    }
+
     const preference = await prisma.reminderPreference.upsert({
       where: { userId: key },
       create: {
         userId: key,
-        triggerTypes: ["missing_entry"],
-        channel: "email",
-        timezone: "UTC",
-        language: "en",
-        digestMode: "daily_digest",
-        frequency: "daily",
-        sendTimeLocal: "09:00"
+        ...defaultReminderPreferenceData()
       },
       update: {}
     });
-    const payload = await prisma.reminderDispatchLog.create({
+
+    const dispatch = await prisma.reminderDispatchLog.create({
       data: {
         reminderPreferenceId: preference.id,
-        recipient: key,
+        recipient: user.email,
         trigger: "test_email",
         renderedTemplateVersion: "v1",
-        deliveryStatus: "queued",
-        sentAt: new Date()
+        deliveryStatus: "queued"
       }
     });
-    await writeAudit({
-      prisma,
-      actorId: req.user?.id,
-      actorRole: req.user?.role,
-      action: "test_send",
-      entityType: "ReminderDispatchLog",
-      entityId: payload.id,
-      after: payload,
-      source: req.path
+
+    try {
+      const digestItems = await collectReminderDigestItems({
+        userId: user.id,
+        role: user.role.name,
+        enabledTriggers: preference.triggerTypes
+      });
+
+      const result =
+        digestItems.length > 0
+          ? await sendDigestEmail({
+              to: user.email,
+              userName: user.name,
+              language: preference.language,
+              items: digestItems
+            })
+          : await sendReminderTestEmail({
+              to: user.email,
+              userName: user.name,
+              timezone: preference.timezone,
+              language: preference.language,
+              digestMode: preference.digestMode,
+              frequency: preference.frequency,
+              sendTimeLocal: preference.sendTimeLocal,
+              triggerTypes: preference.triggerTypes
+            });
+      const sent = await prisma.reminderDispatchLog.update({
+        where: { id: dispatch.id },
+        data: {
+          deliveryStatus: result.delivered ? "sent" : "failed",
+          sentAt: new Date()
+        }
+      });
+      await writeAudit({
+        prisma,
+        actorId: req.user?.id,
+        actorRole: req.user?.role,
+        action: "test_send",
+        entityType: "ReminderDispatchLog",
+        entityId: sent.id,
+        after: sent,
+        source: req.path
+      });
+      res.status(result.delivered ? 200 : 202).json({
+        ...sent,
+        delivered: result.delivered,
+        mode: result.mode,
+        message: result.delivered
+          ? digestItems.length > 0
+            ? `Consolidated reminder preview (${digestItems.length} item${digestItems.length === 1 ? "" : "s"}) sent to ${user.email}.`
+            : `No open items right now; settings summary sent to ${user.email}.`
+          : "SMTP is not configured on the server; the test was logged only."
+      });
+    } catch (error) {
+      const failed = await prisma.reminderDispatchLog.update({
+        where: { id: dispatch.id },
+        data: {
+          deliveryStatus: "failed",
+          sentAt: new Date()
+        }
+      });
+      await writeAudit({
+        prisma,
+        actorId: req.user?.id,
+        actorRole: req.user?.role,
+        action: "test_send_failed",
+        entityType: "ReminderDispatchLog",
+        entityId: failed.id,
+        after: failed,
+        source: req.path
+      });
+      res.status(500).json({
+        error: error instanceof Error ? error.message : "Failed to send test email"
+      });
+    }
+  }
+);
+
+app.get("/api/reminders/preferences/me/preview", requireRole([...STANDARD_APP_ROLES]), async (req, res) => {
+  const key = req.user?.id;
+  if (!key) {
+    res.status(401).json({ error: "Missing user context" });
+    return;
+  }
+  const user = await prisma.user.findUnique({
+    where: { id: key },
+    select: { id: true, role: { select: { name: true } } }
+  });
+  if (!user) {
+    res.status(404).json({ error: "User not found" });
+    return;
+  }
+  const preference = await prisma.reminderPreference.findUnique({ where: { userId: key } });
+  const triggerTypes = preference?.triggerTypes ?? defaultReminderPreferenceData().triggerTypes;
+  const items = await collectReminderDigestItems({
+    userId: user.id,
+    role: user.role.name,
+    enabledTriggers: triggerTypes
+  });
+  const rendered = items.length > 0 ? renderDigestEmail({ userName: "Preview", items, language: "en" }) : null;
+  res.json({
+    count: items.length,
+    items,
+    subject: rendered?.subject ?? null
+  });
+});
+
+app.post(
+  "/api/reminders/dispatch/run",
+  requireRole([...ADMIN_ONLY_ROLES]),
+  async (req, res) => {
+    const force = req.body?.force === true;
+    const userId = typeof req.body?.userId === "string" ? req.body.userId : null;
+    if (userId) {
+      const preference = await prisma.reminderPreference.findUnique({ where: { userId } });
+      if (!preference) {
+        res.status(404).json({ error: "No reminder preference for user" });
+        return;
+      }
+      const result = await dispatchReminderDigestForPreference(preference.id, { force });
+      res.json(result);
+      return;
+    }
+    const preferences = await prisma.reminderPreference.findMany({
+      where: { enabled: true },
+      select: { id: true }
     });
-    res.status(202).json(payload);
+    const results = [];
+    for (const preference of preferences) {
+      results.push({
+        preferenceId: preference.id,
+        ...(await dispatchReminderDigestForPreference(preference.id, { force }))
+      });
+    }
+    res.json({ count: results.length, results });
   }
 );
 
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (error instanceof OptimisticLockError) {
+    res.status(409).json({ error: error.message, code: error.code });
+    return;
+  }
   if (error instanceof ZodError) {
     res.status(400).json({
       error: "Validation failed",

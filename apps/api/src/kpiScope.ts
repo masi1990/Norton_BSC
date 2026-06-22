@@ -166,7 +166,7 @@ export async function materializeDepartmentKpiCascades(corporateKpiId: string): 
   for (const departmentId of deptIds) {
     for (const initiative of lineInitiatives) {
       // Per-initiative target lives on the initiative itself. The corporate KPI's
-      // targetOutput is the rolled-up sum across initiatives, so don't use it here.
+      // targetOutput is the rolled-up total/average across initiatives, so don't use it here.
       const initiativeTarget = Number(initiative.targetOutput ?? 0);
       await prisma.departmentKPICascaded.upsert({
         where: {

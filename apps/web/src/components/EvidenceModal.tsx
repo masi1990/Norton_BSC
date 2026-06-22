@@ -1,7 +1,9 @@
 "use client";
 
-import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ModalOverlay } from "@/components/ModalOverlay";
 import { apiBlob, apiJson, apiUrl } from "@/lib/api";
+import { isOptimisticLockError } from "@/lib/optimistic-lock";
 
 export type EvidenceArtifact = {
   id: string;
@@ -35,6 +37,7 @@ type KpiLineEvidence = {
     summary: string;
     correctiveAction: string;
     timeline: string;
+    updatedAt?: string;
   } | null;
   narratives?: NarrativeEntry[];
   artifacts: EvidenceArtifact[];
@@ -141,72 +144,6 @@ type RawUploadedArtifact = {
   createdAt: string;
 };
 
-function resolveEvidenceOwner(bundle: KpiLineEvidence, scorecardId: string) {
-  return (
-    bundle.narratives?.find((entry) => entry.scorecardId === scorecardId)?.owner ??
-    bundle.artifacts.find((artifact) => artifact.scorecardId === scorecardId)?.owner ?? {
-      id: "",
-      name: "You"
-    }
-  );
-}
-
-function normalizeUploadedArtifact(bundle: KpiLineEvidence, raw: RawUploadedArtifact): EvidenceArtifact {
-  return {
-    id: raw.id,
-    scorecardId: raw.scorecardId,
-    fileName: raw.fileName,
-    fileUrl: raw.fileUrl,
-    mimeType: raw.mimeType,
-    confidence: raw.confidence ?? 0.85,
-    createdAt: raw.createdAt,
-    owner: resolveEvidenceOwner(bundle, raw.scorecardId),
-    canEdit: true
-  };
-}
-
-function resolveActingOwner(bundle: KpiLineEvidence): { id: string; name: string } {
-  const scorecardId = bundle.scorecardId;
-  if (scorecardId) {
-    const fromNarrative = bundle.narratives?.find((entry) => entry.scorecardId === scorecardId)?.owner;
-    const fromArtifact = bundle.artifacts.find((artifact) => artifact.scorecardId === scorecardId)?.owner;
-    if (fromNarrative) return fromNarrative;
-    if (fromArtifact) return fromArtifact;
-  }
-  return bundle.narratives?.[0]?.owner ?? bundle.artifacts[0]?.owner ?? { id: scorecardId ?? "acting", name: "You" };
-}
-
-function applyNarrativeToBundle(
-  bundle: KpiLineEvidence,
-  narrative: { summary: string; correctiveAction: string; timeline: string }
-): KpiLineEvidence {
-  if (!bundle.scorecardId) return bundle;
-  const owner = resolveActingOwner(bundle);
-  const updatedAt = new Date().toISOString();
-  const entry: NarrativeEntry = {
-    scorecardId: bundle.scorecardId,
-    summary: narrative.summary,
-    correctiveAction: narrative.correctiveAction,
-    timeline: narrative.timeline,
-    updatedAt,
-    owner,
-    canEdit: true
-  };
-  const narratives = [...(bundle.narratives ?? [])];
-  const index = narratives.findIndex((row) => row.scorecardId === bundle.scorecardId);
-  if (index >= 0) narratives[index] = entry;
-  else narratives.push(entry);
-  return {
-    ...bundle,
-    narrative: {
-      summary: narrative.summary,
-      correctiveAction: narrative.correctiveAction,
-      timeline: narrative.timeline
-    },
-    narratives
-  };
-}
-
 const ACCEPTED_FILE_TYPES =
   ".pdf,.jpg,.jpeg,.png,.gif,.webp,.doc,.docx,.xls,.xlsx,.ppt,.pptx,application/pdf,image/*,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
@@ -223,6 +160,38 @@ const isOfficeDoc = (mimeType: string | null) =>
     mimeType === "application/msword" ||
     mimeType === "application/vnd.ms-excel" ||
     mimeType === "application/vnd.ms-powerpoint");
+
+function hasAnyNarrativeDraft(narr: { summary: string; correctiveAction: string; timeline: string }) {
+  return !!(narr.summary.trim() || narr.correctiveAction.trim() || narr.timeline.trim());
+}
+
+/** API requires min lengths; pad optional fields when saving together with an upload. */
+function normalizeNarrativeForApi(
+  narr: { summary: string; correctiveAction: string; timeline: string }
+): NarrativeDraft | null {
+  const summary = narr.summary.trim();
+  if (summary.length < 3) return null;
+  return {
+    summary,
+    correctiveAction: narr.correctiveAction.trim() || "—",
+    timeline: narr.timeline.trim() || "—"
+  };
+}
+
+type NarrativeDraft = { summary: string; correctiveAction: string; timeline: string };
+
+async function readFileAsBase64(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function EvidencePreview({ artifact }: { artifact: EvidenceArtifact }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -408,13 +377,41 @@ export function EvidenceModal(props: EvidenceModalProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [page, setPage] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const narrRef = useRef<NarrativeDraft>({ summary: "", correctiveAction: "", timeline: "" });
+  const narrativeUpdatedAtRef = useRef<string | null>(null);
+  const narrativeDirtyRef = useRef(false);
+  const openInitializedRef = useRef(false);
   const jumpedToNewestRef = useRef(false);
-  const tableScrollRef = useRef<HTMLDivElement | null>(null);
-  const [narr, setNarr] = useState({ summary: "", correctiveAction: "", timeline: "" });
+  const tableBodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const [narr, setNarr] = useState<NarrativeDraft>({ summary: "", correctiveAction: "", timeline: "" });
+
+  const updateNarr = useCallback((patch: Partial<NarrativeDraft>) => {
+    narrativeDirtyRef.current = true;
+    setNarr((prev) => {
+      const next = { ...prev, ...patch };
+      narrRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const syncNarrativeFields = useCallback((draft: NarrativeDraft) => {
+    narrRef.current = draft;
+    setNarr(draft);
+  }, []);
+
+  const resolveSelectedFile = useCallback((): File | null => {
+    return fileInputRef.current?.files?.[0] ?? null;
+  }, []);
 
   const clearSelectedFile = useCallback(() => {
-    setSelectedFile(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
+  }, []);
+
+  const clearNarrativeDraft = useCallback(() => {
+    const empty = { summary: "", correctiveAction: "", timeline: "" };
+    narrativeDirtyRef.current = false;
+    narrRef.current = empty;
+    setNarr(empty);
   }, []);
 
   const evidencePath = useMemo(() => {
@@ -427,8 +424,9 @@ export function EvidenceModal(props: EvidenceModalProps) {
     return `/api/corporate-kpis/${corporateKpiId}/evidence?${params.toString()}`;
   }, [corporateKpiId, departmentKpiId, fiscalYearId, initiativeId]);
 
-  const loadEvidence = useCallback(async (options?: { silent?: boolean }) => {
-    if (!evidencePath) return;
+  const loadEvidence = useCallback(async (options?: { silent?: boolean; syncNarrativeForm?: boolean }) => {
+    if (!evidencePath) return null;
+    const syncNarrativeForm = options?.syncNarrativeForm ?? !options?.silent;
     if (!options?.silent) {
       setLoading(true);
       setError(null);
@@ -437,31 +435,43 @@ export function EvidenceModal(props: EvidenceModalProps) {
       const data = await apiJson<KpiLineEvidence>(evidencePath);
       const artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
       const narratives = Array.isArray(data.narratives) ? data.narratives : [];
-      setBundle({ ...data, artifacts, narratives });
-      setNarr({
-        summary: data.narrative?.summary ?? "",
-        correctiveAction: data.narrative?.correctiveAction ?? "",
-        timeline: data.narrative?.timeline ?? ""
-      });
+      const next = { ...data, artifacts, narratives };
+      setBundle(next);
+      narrativeUpdatedAtRef.current = data.narrative?.updatedAt ?? null;
+      if (syncNarrativeForm && !narrativeDirtyRef.current) {
+        const synced = {
+          summary: data.narrative?.summary ?? "",
+          correctiveAction: data.narrative?.correctiveAction ?? "",
+          timeline: data.narrative?.timeline ?? ""
+        };
+        syncNarrativeFields(synced);
+      }
+      return next;
     } catch (e) {
       setError((e as Error).message);
       if (!options?.silent) setBundle(null);
+      return null;
     } finally {
       if (!options?.silent) setLoading(false);
     }
-  }, [evidencePath]);
+  }, [evidencePath, syncNarrativeFields]);
 
   useEffect(() => {
-    if (!open) return;
-    void Promise.resolve().then(() => {
-      setPreviewArtifactId(null);
-      setSelectedFile(null);
-      setMessage(null);
-      setPage(0);
-      jumpedToNewestRef.current = false;
-      void loadEvidence();
-    });
-  }, [open, loadEvidence]);
+    if (!open) {
+      openInitializedRef.current = false;
+      return;
+    }
+    if (openInitializedRef.current) return;
+    openInitializedRef.current = true;
+    setPreviewArtifactId(null);
+    clearSelectedFile();
+    setSelectedFile(null);
+    clearNarrativeDraft();
+    setMessage(null);
+    setPage(0);
+    jumpedToNewestRef.current = false;
+    void loadEvidence();
+  }, [open, loadEvidence, clearSelectedFile, clearNarrativeDraft]);
 
   const evidenceSheetRows = useMemo(
     () => (bundle ? buildEvidenceDetailRows(bundle.artifacts ?? [], bundle.narratives ?? []) : []),
@@ -499,7 +509,10 @@ export function EvidenceModal(props: EvidenceModalProps) {
     (rowCount?: number) => {
       goToLastPage(rowCount);
       requestAnimationFrame(() => {
-        tableScrollRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        const scrollEl = tableBodyScrollRef.current;
+        if (scrollEl) {
+          scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: "smooth" });
+        }
       });
     },
     [goToLastPage]
@@ -509,106 +522,135 @@ export function EvidenceModal(props: EvidenceModalProps) {
     onChanged?.();
   }, [onChanged]);
 
-  const saveNarrative = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!canModify || !hasUploadTarget) return;
-    setMessage(null);
-    try {
-      if (uploadDepartmentKpiId) {
-        const params = new URLSearchParams({ fiscalYearId });
-        await apiJson(`/api/kpi-lines/${uploadDepartmentKpiId}/narrative?${params.toString()}`, {
-          method: "POST",
-          body: JSON.stringify(narr)
-        });
-      } else if (bundle?.scorecardId) {
-        await apiJson(`/api/scorecards/${bundle.scorecardId}/narrative`, {
-          method: "POST",
-          body: JSON.stringify(narr)
-        });
-      }
-      setMessage("Narrative saved.");
-      if (bundle) {
-        const next = applyNarrativeToBundle(bundle, narr);
-        setBundle(next);
-        focusNewestRows(
-          buildEvidenceDetailRows(next.artifacts ?? [], next.narratives ?? []).length
-        );
-      }
-      await loadEvidence({ silent: true });
-      notifyChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save narrative");
+  const persistNarrative = async (
+    payload: NarrativeDraft,
+    target: { uploadDepartmentKpiId: string | null; scorecardId: string | null }
+  ) => {
+    const body: NarrativeDraft & { expectedUpdatedAt?: string } = { ...payload };
+    if (narrativeUpdatedAtRef.current) {
+      body.expectedUpdatedAt = narrativeUpdatedAtRef.current;
     }
+    if (target.uploadDepartmentKpiId) {
+      const params = new URLSearchParams({ fiscalYearId });
+      await apiJson(
+        `/api/kpi-lines/${target.uploadDepartmentKpiId}/narrative?${params.toString()}`,
+        {
+          method: "POST",
+          body: JSON.stringify(body)
+        }
+      );
+      return;
+    }
+    if (target.scorecardId) {
+      await apiJson(`/api/scorecards/${target.scorecardId}/narrative`, {
+        method: "POST",
+        body: JSON.stringify(body)
+      });
+      return;
+    }
+    throw new Error("No upload target available");
   };
 
-  const uploadEvidence = async (e: FormEvent) => {
-    e.preventDefault();
+  const persistUpload = async (
+    file: File,
+    target: { uploadDepartmentKpiId: string | null; scorecardId: string | null }
+  ): Promise<RawUploadedArtifact> => {
+    const dataBase64 = await readFileAsBase64(file);
+    const body = JSON.stringify({
+      fileName: file.name,
+      mimeType: file.type || "application/octet-stream",
+      dataBase64
+    });
+    if (target.uploadDepartmentKpiId) {
+      const params = new URLSearchParams({ fiscalYearId });
+      return apiJson<RawUploadedArtifact>(
+        `/api/kpi-lines/${target.uploadDepartmentKpiId}/evidence/upload?${params.toString()}`,
+        { method: "POST", body }
+      );
+    }
+    if (target.scorecardId) {
+      return apiJson<RawUploadedArtifact>(`/api/scorecards/${target.scorecardId}/evidence/upload`, {
+        method: "POST",
+        body
+      });
+    }
+    throw new Error("No upload target available");
+  };
+
+  const submitEvidence = async (mode: "upload" | "narrative") => {
     if (!canModify || !hasUploadTarget) return;
-    if (!selectedFile) {
+
+    const rawDraft = narrRef.current;
+    const normalizedDraft = normalizeNarrativeForApi(rawDraft);
+    const file = resolveSelectedFile() ?? selectedFile;
+    const target = {
+      uploadDepartmentKpiId,
+      scorecardId: bundle?.scorecardId ?? null
+    };
+    const hasDraft = hasAnyNarrativeDraft(rawDraft);
+    const willUpload = !!file;
+    const willSaveNarrative =
+      normalizedDraft !== null && (mode === "narrative" || (willUpload && hasDraft));
+
+    if (mode === "upload" && !willUpload) {
       setError("Choose a file first, then click Upload.");
       return;
     }
-    if (selectedFile.size > MAX_FILE_BYTES) {
+    if (mode === "narrative" && !normalizedDraft) {
+      setError("Summary must be at least 3 characters. Corrective action and timeline are optional.");
+      return;
+    }
+    if (hasDraft && willUpload && !normalizedDraft) {
+      setError("Summary must be at least 3 characters when adding narrative with an upload.");
+      return;
+    }
+    if (willUpload && file.size > MAX_FILE_BYTES) {
       setError("File exceeds the 4 MB limit.");
       return;
     }
+
     setUploading(true);
     setMessage(null);
     setError(null);
     try {
-      const dataBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result ?? "");
-          const comma = result.indexOf(",");
-          resolve(comma >= 0 ? result.slice(comma + 1) : result);
-        };
-        reader.onerror = () => reject(new Error("Could not read file"));
-        reader.readAsDataURL(selectedFile);
-      });
-      const body = JSON.stringify({
-        fileName: selectedFile.name,
-        mimeType: selectedFile.type || "application/octet-stream",
-        dataBase64
-      });
-      let created: RawUploadedArtifact;
-      if (uploadDepartmentKpiId) {
-        const params = new URLSearchParams({ fiscalYearId });
-        created = await apiJson<RawUploadedArtifact>(
-          `/api/kpi-lines/${uploadDepartmentKpiId}/evidence/upload?${params.toString()}`,
-          {
-            method: "POST",
-            body
-          }
-        );
-      } else if (bundle?.scorecardId) {
-        created = await apiJson<RawUploadedArtifact>(
-          `/api/scorecards/${bundle.scorecardId}/evidence/upload`,
-          {
-            method: "POST",
-            body
-          }
-        );
-      } else {
-        return;
+      if (willSaveNarrative && normalizedDraft) {
+        await persistNarrative(normalizedDraft, target);
       }
-      clearSelectedFile();
-      setMessage("Attachment uploaded.");
-      if (bundle) {
-        const artifact = normalizeUploadedArtifact(bundle, created);
-        const nextArtifacts = bundle.artifacts.some((row) => row.id === artifact.id)
-          ? bundle.artifacts
-          : [...bundle.artifacts, artifact];
-        const next = { ...bundle, artifacts: nextArtifacts };
-        setBundle(next);
+      if (willUpload) {
+        await persistUpload(file, target);
+        clearSelectedFile();
+        setSelectedFile(null);
+      }
+
+      const parts: string[] = [];
+      if (willSaveNarrative) parts.push("Narrative saved");
+      if (willUpload) parts.push("Attachment uploaded");
+      setMessage(parts.join(" · "));
+
+      const refreshed = await loadEvidence({ silent: true, syncNarrativeForm: false });
+      if (willSaveNarrative && refreshed?.narrative) {
+        narrativeDirtyRef.current = false;
+        narrativeUpdatedAtRef.current = refreshed.narrative.updatedAt ?? null;
+        syncNarrativeFields({
+          summary: refreshed.narrative.summary,
+          correctiveAction: refreshed.narrative.correctiveAction,
+          timeline: refreshed.narrative.timeline
+        });
+      } else if (willSaveNarrative && normalizedDraft) {
+        narrativeDirtyRef.current = false;
+        syncNarrativeFields(normalizedDraft);
+      }
+      if (refreshed) {
         focusNewestRows(
-          buildEvidenceDetailRows(next.artifacts, next.narratives ?? []).length
+          buildEvidenceDetailRows(refreshed.artifacts ?? [], refreshed.narratives ?? []).length
         );
       }
-      await loadEvidence({ silent: true });
       notifyChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to upload evidence");
+      if (isOptimisticLockError(err)) {
+        await loadEvidence({ silent: true, syncNarrativeForm: true });
+      }
+      setError(err instanceof Error ? err.message : "Failed to save evidence");
     } finally {
       setUploading(false);
     }
@@ -654,13 +696,7 @@ export function EvidenceModal(props: EvidenceModalProps) {
   const artifactCount = bundle?.artifacts?.length ?? 0;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Evidence for ${kpiTitle}`}
-      onClick={onClose}
-    >
+    <ModalOverlay open={open} onClose={onClose} ariaLabel={`Evidence for ${kpiTitle}`}>
       <div
         className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -725,8 +761,12 @@ export function EvidenceModal(props: EvidenceModalProps) {
             {loading ? (
               <p className="text-sm text-slate-500">Loading evidence…</p>
             ) : (
-              <div ref={tableScrollRef} className="overflow-hidden rounded-xl ring-1 ring-slate-200/80">
-                <div className="overflow-x-auto overflow-y-auto" style={{ maxHeight: `${ROWS_PER_PAGE * 3.25 + 2.75}rem` }}>
+              <div className="overflow-hidden rounded-xl ring-1 ring-slate-200/80">
+                <div
+                  ref={tableBodyScrollRef}
+                  className="overflow-x-auto overflow-y-auto"
+                  style={{ maxHeight: `${ROWS_PER_PAGE * 3.25 + 2.75}rem` }}
+                >
                   <table className="w-full min-w-[44rem] text-left">
                     <thead className="sticky top-0 z-[1]">
                       <tr className="border-b border-slate-200 bg-slate-50/95 text-xs font-medium uppercase tracking-wide text-slate-500 backdrop-blur-sm">
@@ -803,9 +843,54 @@ export function EvidenceModal(props: EvidenceModalProps) {
                 </p>
               ) : null}
 
+              <form
+                className="space-y-5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                }}
+              >
+              <section>
+                <h3 className="text-sm font-medium text-slate-900">Add narrative</h3>
+                <div className="mt-2 space-y-3">
+                  <label className="block text-sm">
+                    <span className="text-slate-600">Summary</span>
+                    <textarea
+                      name="evidence-summary"
+                      minLength={3}
+                      className="mt-1 w-full rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-indigo-500"
+                      rows={2}
+                      value={narr.summary}
+                      onChange={(e) => updateNarr({ summary: e.target.value })}
+                    />
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-sm">
+                      <span className="text-slate-600">Corrective action</span>
+                      <textarea
+                        name="evidence-corrective"
+                        className="mt-1 w-full rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-indigo-500"
+                        rows={2}
+                        value={narr.correctiveAction}
+                        onChange={(e) => updateNarr({ correctiveAction: e.target.value })}
+                      />
+                    </label>
+                    <label className="block text-sm">
+                      <span className="text-slate-600">Timeline</span>
+                      <textarea
+                        name="evidence-timeline"
+                        className="mt-1 w-full rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-indigo-500"
+                        rows={2}
+                        value={narr.timeline}
+                        onChange={(e) => updateNarr({ timeline: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </section>
+
               <section>
                 <h3 className="text-sm font-medium text-slate-900">Add attachment</h3>
-                <form onSubmit={uploadEvidence} className="mt-2 flex flex-wrap items-center gap-3">
+                <div className="mt-2 flex flex-wrap items-center gap-3">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -829,7 +914,10 @@ export function EvidenceModal(props: EvidenceModalProps) {
                       <span className="ml-1 text-slate-400">({(selectedFile.size / 1024).toFixed(1)} KB)</span>
                       <button
                         type="button"
-                        onClick={clearSelectedFile}
+                        onClick={() => {
+                          clearSelectedFile();
+                          setSelectedFile(null);
+                        }}
                         className="ml-2 text-slate-400 hover:text-rose-600"
                         aria-label="Remove selected file"
                       >
@@ -837,59 +925,32 @@ export function EvidenceModal(props: EvidenceModalProps) {
                       </button>
                     </span>
                   ) : null}
-                  <button
-                    type="submit"
-                    disabled={!hasUploadTarget || uploading || !selectedFile}
-                    className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {uploading ? "Uploading…" : "Upload"}
-                  </button>
-                </form>
-                <p className="mt-1.5 text-xs text-slate-400">PDF, images, Word, Excel, or PowerPoint — max 4 MB.</p>
+                </div>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  PDF, images, Word, Excel, or PowerPoint — max 4 MB. Fill in narrative above first — both
+                  are saved when you click Upload or Save narrative.
+                </p>
               </section>
 
-              <section>
-                <h3 className="text-sm font-medium text-slate-900">Add narrative</h3>
-                <form onSubmit={saveNarrative} className="mt-2 space-y-3">
-                  <label className="block text-sm">
-                    <span className="text-slate-600">Summary</span>
-                    <textarea
-                      required
-                      className="mt-1 w-full rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-indigo-500"
-                      rows={2}
-                      value={narr.summary}
-                      onChange={(e) => setNarr((n) => ({ ...n, summary: e.target.value }))}
-                    />
-                  </label>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="block text-sm">
-                      <span className="text-slate-600">Corrective action</span>
-                      <textarea
-                        className="mt-1 w-full rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-indigo-500"
-                        rows={2}
-                        value={narr.correctiveAction}
-                        onChange={(e) => setNarr((n) => ({ ...n, correctiveAction: e.target.value }))}
-                      />
-                    </label>
-                    <label className="block text-sm">
-                      <span className="text-slate-600">Timeline</span>
-                      <textarea
-                        className="mt-1 w-full rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:ring-2 focus:ring-indigo-500"
-                        rows={2}
-                        value={narr.timeline}
-                        onChange={(e) => setNarr((n) => ({ ...n, timeline: e.target.value }))}
-                      />
-                    </label>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={!hasUploadTarget}
-                    className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Save narrative
-                  </button>
-                </form>
-              </section>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={!hasUploadTarget || uploading || !selectedFile}
+                  onClick={() => void submitEvidence("upload")}
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {uploading ? "Saving…" : "Upload attachment"}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasUploadTarget || uploading}
+                  onClick={() => void submitEvidence("narrative")}
+                  className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {uploading ? "Saving…" : "Save narrative"}
+                </button>
+              </div>
+              </form>
             </div>
           ) : (
             <p className="border-t border-slate-100 pt-4 text-sm text-slate-500">
@@ -900,6 +961,6 @@ export function EvidenceModal(props: EvidenceModalProps) {
           )}
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

@@ -6,7 +6,8 @@ import {
   deriveKriBand,
   deriveQuarterKri,
   deriveTargetProximityWarning,
-  quarterKriThreshold
+  quarterKriThreshold,
+  rollupInitiativeTargetOutputs
 } from "../src/calculation.js";
 
 describe("calculateScorecard", () => {
@@ -89,5 +90,17 @@ describe("calculateScorecard", () => {
     expect(deriveQuarterKri(20, 100)).toBe("ADDRESS");
     expect(deriveCumulativeKri(89, 100)).toBe("ADDRESS");
     expect(deriveCumulativeKri(90, 100)).toBe("OK");
+  });
+});
+
+describe("rollupInitiativeTargetOutputs", () => {
+  it("sums initiative targets for Number and Currency measures", () => {
+    expect(rollupInitiativeTargetOutputs(Measure.Number, [10, 20, 5])).toBe(35);
+    expect(rollupInitiativeTargetOutputs(Measure.Currency, [100, 50])).toBe(150);
+  });
+
+  it("averages initiative targets for Percentage measure", () => {
+    expect(rollupInitiativeTargetOutputs(Measure.Percentage, [80, 60])).toBe(70);
+    expect(rollupInitiativeTargetOutputs(Measure.Percentage, [90, 70, 80])).toBe(80);
   });
 });

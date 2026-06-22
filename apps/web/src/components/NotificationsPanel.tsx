@@ -165,16 +165,27 @@ export function NotificationTypePill({ type }: { type: AppNotificationType }) {
 
 export function KpiNotificationBadge({
   count,
-  onClick
+  onClick,
+  variant = "active"
 }: {
   count: number;
   onClick?: () => void;
+  /** active = red (unread/open), closed = green (resolved totals) */
+  variant?: "active" | "closed";
 }) {
   if (count <= 0) return null;
+  const colorClass =
+    variant === "closed"
+      ? "bg-emerald-600"
+      : "bg-rose-600";
   const inner = (
     <span
-      className="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-white"
-      title={`${count} unread notification${count === 1 ? "" : "s"}`}
+      className={`inline-flex min-w-[1.35rem] items-center justify-center rounded-full ${colorClass} px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-white shadow-sm`}
+      title={
+        variant === "closed"
+          ? `${count} closed review${count === 1 ? "" : "s"}`
+          : `${count} unread notification${count === 1 ? "" : "s"}`
+      }
     >
       {count > 99 ? "99+" : count}
     </span>
@@ -187,6 +198,112 @@ export function KpiNotificationBadge({
     );
   }
   return inner;
+}
+
+export type ReviewSummary = { open: number; total: number };
+
+/** Line-level banner: red when active/unread, green counter when all reviews are closed. */
+export function KpiLineReviewStatus({
+  unreadCount,
+  reviewSummary,
+  onClick
+}: {
+  unreadCount: number;
+  reviewSummary?: ReviewSummary;
+  onClick?: () => void;
+}) {
+  const openReviews = reviewSummary?.open ?? 0;
+  const totalReviews = reviewSummary?.total ?? 0;
+  const hasActive = unreadCount > 0 || openReviews > 0;
+
+  if (hasActive) {
+    const labelParts: string[] = [];
+    if (unreadCount > 0) {
+      labelParts.push(`${unreadCount} new`);
+    }
+    if (openReviews > 0) {
+      labelParts.push(`${openReviews} open review${openReviews === 1 ? "" : "s"}`);
+    }
+    const banner = (
+      <span className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border-2 border-rose-400 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-900 shadow-sm">
+        <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-rose-600" aria-hidden="true" />
+        {unreadCount > 0 ? <KpiNotificationBadge count={unreadCount} variant="active" /> : null}
+        <span className="min-w-0 break-words">{labelParts.join(" · ")}</span>
+      </span>
+    );
+    if (onClick) {
+      return (
+        <button type="button" onClick={onClick} className="max-w-full text-left">
+          {banner}
+        </button>
+      );
+    }
+    return banner;
+  }
+
+  if (totalReviews > 0) {
+    const banner = (
+      <span className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md border-2 border-emerald-400 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-900 shadow-sm">
+        <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-600" aria-hidden="true" />
+        <KpiNotificationBadge count={totalReviews} variant="closed" />
+        <span>{totalReviews} closed review{totalReviews === 1 ? "" : "s"}</span>
+      </span>
+    );
+    if (onClick) {
+      return (
+        <button type="button" onClick={onClick} className="max-w-full text-left">
+          {banner}
+        </button>
+      );
+    }
+    return banner;
+  }
+
+  return null;
+}
+
+export function useReviewSummaries(fiscalYearId?: string) {
+  const [summaries, setSummaries] = useState<Record<string, ReviewSummary>>({});
+
+  const reload = useCallback(async () => {
+    if (!fiscalYearId) {
+      setSummaries({});
+      return;
+    }
+    try {
+      const data = await apiJson<{ items: Array<{ scorecardId: string; status: "Open" | "Closed" }> }>(
+        `/api/preliminary-reviews?fiscalYearId=${encodeURIComponent(fiscalYearId)}`
+      );
+      const next: Record<string, ReviewSummary> = {};
+      for (const review of data.items) {
+        const entry = next[review.scorecardId] ?? { open: 0, total: 0 };
+        entry.total += 1;
+        if (review.status === "Open") entry.open += 1;
+        next[review.scorecardId] = entry;
+      }
+      setSummaries(next);
+    } catch {
+      setSummaries({});
+    }
+  }, [fiscalYearId]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void reload();
+    });
+  }, [reload]);
+
+  const updateForScorecard = useCallback((scorecardId: string, reviews: Array<{ status: "Open" | "Closed" }>) => {
+    setSummaries((prev) => ({
+      ...prev,
+      [scorecardId]: {
+        open: reviews.filter((r) => r.status === "Open").length,
+        total: reviews.length
+      }
+    }));
+  }, []);
+
+  return { summaries, reload, updateForScorecard };
 }
 
 export function useNotificationSummary(fiscalYearId?: string) {

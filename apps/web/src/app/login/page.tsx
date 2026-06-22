@@ -15,6 +15,7 @@ function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [hydrating, setHydrating] = useState(true);
 
   useEffect(() => {
@@ -41,6 +42,8 @@ function LoginForm() {
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setMessage("Signing in…");
     try {
       const res = await fetch(apiUrl("/api/auth/login"), {
@@ -78,6 +81,8 @@ function LoginForm() {
       router.refresh();
     } catch {
       setMessage("Unable to reach the server. Try again later.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -134,8 +139,12 @@ function LoginForm() {
             onChange={(e) => setPassword(e.target.value)}
           />
         </label>
-        <button type="submit" className="w-full rounded bg-slate-900 py-2 text-white">
-          Sign in
+        <button
+          type="submit"
+          disabled={submitting}
+          className="w-full rounded bg-slate-900 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {submitting ? "Signing in…" : "Sign in"}
         </button>
       </form>
       <p className="text-center text-sm text-slate-600">{message}</p>

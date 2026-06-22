@@ -85,6 +85,10 @@ export function DashboardUserManagement({
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
   const [resetLinkMessage, setResetLinkMessage] = useState<string | null>(null);
+  const [deleteImpact, setDeleteImpact] = useState<{
+    recommendation: string;
+    permanentDeleteWillRemove: string[];
+  } | null>(null);
 
   const load = useCallback(async () => {
     if (!authReady || !canManage) {
@@ -114,6 +118,26 @@ export function DashboardUserManagement({
   useEffect(() => {
     queueMicrotask(() => void load());
   }, [load]);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setDeleteImpact(null);
+    });
+    apiJson<{ recommendation: string; permanentDeleteWillRemove: string[] }>(
+      `/api/ref/users/${deleteTarget.id}/deletion-impact`
+    )
+      .then((data) => {
+        if (!cancelled) setDeleteImpact(data);
+      })
+      .catch(() => {
+        if (!cancelled) setDeleteImpact(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deleteTarget]);
 
   const filtered = useMemo(() => {
     if (!users) return [];
@@ -201,31 +225,6 @@ export function DashboardUserManagement({
       setSaving(false);
     }
   };
-
-  const [deleteImpact, setDeleteImpact] = useState<{
-    recommendation: string;
-    permanentDeleteWillRemove: string[];
-  } | null>(null);
-
-  useEffect(() => {
-    if (!deleteTarget) {
-      setDeleteImpact(null);
-      return;
-    }
-    let cancelled = false;
-    apiJson<{ recommendation: string; permanentDeleteWillRemove: string[] }>(
-      `/api/ref/users/${deleteTarget.id}/deletion-impact`
-    )
-      .then((data) => {
-        if (!cancelled) setDeleteImpact(data);
-      })
-      .catch(() => {
-        if (!cancelled) setDeleteImpact(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [deleteTarget]);
 
   const deactivateUser = async (user: UserRow) => {
     setSaving(true);

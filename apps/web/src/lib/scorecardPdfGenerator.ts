@@ -141,9 +141,31 @@ const drawMetadataBlock = (doc: jsPDF, metadata: ScorecardPrintMetadata, startY:
   const marginX = 10;
   const blockWidth = pageWidth - marginX * 2;
 
+  const metaLines = [
+    `View: ${metadata.quarter ?? "—"}`,
+    `User: ${metadata.userName ?? "—"}`,
+    `Department: ${metadata.department ?? "—"}`,
+    `Strategic period: ${metadata.strategicPeriod ?? "—"}`,
+    `Fiscal year: ${metadata.fiscalYear ?? "—"}`,
+    `Printed: ${formatPrintedAt(new Date())}`
+  ];
+  if (metadata.managerApprovedBy || metadata.managerApprovedAt) {
+    metaLines.push(
+      `Manager approval: ${metadata.managerApprovedBy ?? "—"} · ${formatSignatureDate(metadata.managerApprovedAt)}`
+    );
+  }
+  if (metadata.ceoApprovedBy || metadata.ceoApprovedAt) {
+    metaLines.push(
+      `CEO approval: ${metadata.ceoApprovedBy ?? "—"} · ${formatSignatureDate(metadata.ceoApprovedAt)}`
+    );
+  }
+
+  const rowCount = Math.ceil(metaLines.length / 3);
+  const blockHeight = 10 + rowCount * 4.5;
+
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(marginX, startY, blockWidth, 22, 2, 2, "FD");
+  doc.roundedRect(marginX, startY, blockWidth, blockHeight, 2, 2, "FD");
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(12);
@@ -154,23 +176,14 @@ const drawMetadataBlock = (doc: jsPDF, metadata: ScorecardPrintMetadata, startY:
   doc.setFontSize(8);
   doc.setTextColor(51, 65, 85);
 
-  const metaLines = [
-    `View: ${metadata.quarter ?? "—"}`,
-    `User: ${metadata.userName ?? "—"}`,
-    `Department: ${metadata.department ?? "—"}`,
-    `Strategic period: ${metadata.strategicPeriod ?? "—"}`,
-    `Fiscal year: ${metadata.fiscalYear ?? "—"}`,
-    `Printed: ${formatPrintedAt(new Date())}`
-  ];
-
   const colWidth = blockWidth / 3;
   metaLines.forEach((line, index) => {
     const col = index % 3;
     const row = Math.floor(index / 3);
-    doc.text(line, marginX + 4 + col * colWidth, startY + 12 + row * 4.5);
+    doc.text(line, marginX + 4 + col * colWidth, startY + 12 + row * 4.5, { maxWidth: colWidth - 4 });
   });
 
-  return startY + 26;
+  return startY + blockHeight + 4;
 };
 
 const signatureImageFormat = (dataUrl: string): "PNG" | "JPEG" =>

@@ -1,12 +1,17 @@
 "use client";
 
-import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { apiJson } from "@/lib/api";
+import { usePathname } from "next/navigation";
+import { FormEvent, Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { apiBlob, apiJson, apiUrl } from "@/lib/api";
 import {
+  EvidencePreview,
   type EvidenceArtifact,
   type NarrativeEntry
 } from "@/components/EvidenceModal";
+import { attachmentsForScorecard, NarrativeEntryView } from "@/components/EvidenceNarrativeEntry";
+import { CorporateModeratedCard } from "@/components/CorporateModeratedCard";
+import { detectKpiGroupVariance, varianceViewMonthLabel, varianceViewPeriodLabel } from "@/lib/moderation-variance";
 import {
   achievementPercentClass,
   deriveAchievementStatus,
@@ -40,6 +45,7 @@ type PerformanceMetrics = {
 
 type ModerationItem = {
   scorecardId: string;
+  updatedAt: string;
   status: string;
   userId: string;
   userName: string;
@@ -181,6 +187,8 @@ const QUARTER_MONTH_INDEXES: Record<QuarterKey, number[]> = {
 const STATUS_FILTER_OPTIONS = ["Draft", "Submitted", "Moderated", "Approved", "Locked"] as const;
 const PAGE_SIZE = 8;
 
+type PortalMode = "employees" | "corporate";
+
 const fmt = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "—");
 
 const fmtDiff = (value: number) => {
@@ -298,6 +306,7 @@ function EvidenceSection({ scorecardId }: { scorecardId: string }) {
   const [bundle, setBundle] = useState<EvidenceBundle | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
 
   const toggle = async () => {
     const next = !open;
@@ -315,6 +324,23 @@ function EvidenceSection({ scorecardId }: { scorecardId: string }) {
     }
   };
 
+  const downloadArtifact = async (artifact: EvidenceArtifact) => {
+    try {
+      const path = artifact.fileUrl.startsWith("http")
+        ? artifact.fileUrl.replace(apiUrl(""), "")
+        : artifact.fileUrl;
+      const blob = await apiBlob(path);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = artifact.fileName;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Download failed");
+    }
+  };
+
   return (
     <div>
       <button
@@ -325,13 +351,97 @@ function EvidenceSection({ scorecardId }: { scorecardId: string }) {
       >
         <Chevron open={open} />
         Evidence
+        {bundle ? (
+          <span className="text-xs font-normal text-slate-500">
+            ({bundle.artifacts.length} attachment{bundle.artifacts.length === 1 ? "" : "s"} ·{" "}
+            {bundle.narratives?.length ?? 0} narrative{(bundle.narratives?.length ?? 0) === 1 ? "" : "s"})
+          </span>
+        ) : null}
       </button>
+
       {open ? (
-        <div className="mt-2 space-y-2">
+        <div className="mt-2 space-y-4">
           {loading ? <p className="text-xs text-slate-500">Loading evidence…</p> : null}
           {error ? <p className="text-xs text-rose-600">{error}</p> : null}
-          {bundle && bundle.artifacts.length === 0 && !bundle.narratives?.length ? (
-            <p className="text-xs text-slate-500">No evidence uploaded yet.</p>
+
+          {bundle ? (
+            <>
+              <section>
+                <h5 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Attachments ({bundle.artifacts.length})
+                </h5>
+                {bundle.artifacts.length === 0 ? (
+                  <p className="mt-1 text-xs text-slate-500">No evidence uploaded yet on this KPI line.</p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+                    {bundle.artifacts.map((artifact) => (
+                      <li key={artifact.id} className="px-3 py-2.5 text-sm">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewArtifactId((current) =>
+                                  current === artifact.id ? null : artifact.id
+                                )
+                              }
+                              className="font-medium text-indigo-700 underline"
+                            >
+                              {artifact.fileName}
+                            </button>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              {artifact.owner.name}
+                              {" · "}
+                              {new Date(artifact.createdAt).toLocaleDateString()}
+                              {artifact.mimeType ? ` · ${artifact.mimeType}` : ""}
+                              {Number.isFinite(artifact.confidence) && artifact.confidence > 0
+                                ? ` · confidence ${(artifact.confidence * 100).toFixed(0)}%`
+                                : ""}
+                            </p>
+                            {previewArtifactId === artifact.id ? (
+                              <EvidencePreview artifact={artifact} />
+                            ) : null}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void downloadArtifact(artifact)}
+                            className="shrink-0 rounded border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-50"
+                          >
+                            Download
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section>
+                <h5 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Narratives ({bundle.narratives?.length ?? 0})
+                </h5>
+                {!bundle.narratives?.length ? (
+                  <p className="mt-1 text-xs text-slate-500">No narratives saved yet on this KPI line.</p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+                    {bundle.narratives.map((entry) => (
+                      <li key={entry.scorecardId} className="px-3 py-2.5">
+                        <NarrativeEntryView
+                          entry={{
+                            ...entry,
+                            attachments: attachmentsForScorecard(bundle.artifacts, entry.scorecardId)
+                          }}
+                          onDownloadAttachment={(attachment) => {
+                            const artifact = bundle.artifacts.find((row) => row.id === attachment.id);
+                            if (artifact) void downloadArtifact(artifact);
+                          }}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
           ) : null}
         </div>
       ) : null}
@@ -507,7 +617,9 @@ function ModerationDetail({
     setError(null);
     setMessage(null);
     try {
-      const body: Record<string, number | boolean> = {};
+      const body: Record<string, number | boolean | string> = {
+        expectedUpdatedAt: item.updatedAt
+      };
       if (options?.copyFromSelf) {
         body.copyFromSelf = true;
       } else {
@@ -793,9 +905,14 @@ function KpiGroupCard({
   const addressCount = employees.filter((e) => kriFor(e, view) === "ADDRESS").length;
   const selfEvaluatedCount = employees.filter((e) => e.status === "Submitted").length;
   const moderatedCount = employees.filter((e) => e.moderated.moderatedBy).length;
+  const variance = detectKpiGroupVariance(employees, view);
 
   return (
-    <article className="overflow-hidden rounded-lg border border-slate-200/80 bg-white shadow-sm">
+    <article
+      className={`overflow-hidden rounded-lg border bg-white shadow-sm ${
+        variance ? "border-rose-300" : "border-slate-200/80"
+      }`}
+    >
       <header className="flex items-start gap-3 px-4 py-3">
         <button
           type="button"
@@ -827,6 +944,12 @@ function KpiGroupCard({
             ) : null}
             {moderatedCount > 0 ? (
               <span className="text-amber-800">{moderatedCount} moderated</span>
+            ) : null}
+            {variance ? (
+              <span className="font-medium text-rose-700">
+                Monthly variance ({varianceViewMonthLabel(view)}) · {fmt(variance.minPeriodTotal)}–
+                {fmt(variance.maxPeriodTotal)} {varianceViewPeriodLabel(view)}
+              </span>
             ) : null}
           </div>
         </div>
@@ -871,6 +994,9 @@ function KpiGroupCard({
 }
 
 export default function ModerationPortalPage() {
+  const pathname = usePathname();
+  const portalMode: PortalMode = pathname?.startsWith("/moderation/employees") ? "employees" : "corporate";
+
   const [fiscalYears, setFiscalYears] = useState<Fy[]>([]);
   const [fyId, setFyId] = useState("");
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -892,6 +1018,7 @@ export default function ModerationPortalPage() {
   const [bulkFinalizeOpen, setBulkFinalizeOpen] = useState(false);
   const [bulkRationale, setBulkRationale] = useState("");
   const [bulkWorking, setBulkWorking] = useState(false);
+  const [bulkAllWorking, setBulkAllWorking] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
 
   const loadOverview = useCallback(async (fiscalYearId: string, options?: { silent?: boolean }) => {
@@ -1058,6 +1185,14 @@ export default function ModerationPortalPage() {
     [filteredItems]
   );
 
+  const quadrantLineCounts = useMemo(() => {
+    const counts = Object.fromEntries(PERSPECTIVE_ORDER.map((p) => [p, 0])) as Record<Perspective, number>;
+    for (const item of filteredItems) {
+      counts[item.perspective] += 1;
+    }
+    return counts;
+  }, [filteredItems]);
+
   const selectableItems = useMemo(
     () => filteredItems.filter(isBulkSelectable),
     [filteredItems]
@@ -1113,6 +1248,36 @@ export default function ModerationPortalPage() {
     }
   };
 
+  const runBulkSaveAllUsers = async () => {
+    if (!fyId) return;
+    setBulkAllWorking(true);
+    setBulkMessage(null);
+    setErr(null);
+    try {
+      const data = await apiJson<{
+        succeeded: number;
+        failed: number;
+        total: number;
+        fiscalYear: number;
+      }>("/api/moderation/bulk/months/fiscal-year", {
+        method: "POST",
+        body: JSON.stringify({
+          fiscalYearId: fyId,
+          copyFromSelf: true
+        })
+      });
+      setBulkMessage(
+        `Saved moderated M1–M12 and recalculated performance for ${data.succeeded}/${data.total} scorecard line${data.total === 1 ? "" : "s"} (FY ${data.fiscalYear}).`
+      );
+      clearSelection();
+      await refreshOverview();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Bulk save all failed");
+    } finally {
+      setBulkAllWorking(false);
+    }
+  };
+
   const runBulkApprove = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedIds.size === 0) return;
@@ -1154,13 +1319,209 @@ export default function ModerationPortalPage() {
     <div className="space-y-6">
       <header className="space-y-1">
         <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">PDCA · Check</p>
-        <h1 className="text-2xl font-semibold text-slate-900">Moderation portal</h1>
+        <h1 className="text-2xl font-semibold text-slate-900">
+          {portalMode === "corporate" ? "Corporate moderated card" : "Employee moderation"}
+        </h1>
         <p className="text-slate-600">
-          Calibrate individual scorecards by KPI line — same layout as the manager portal. Open Details to review
-          self-evaluated performance (read-only), enter moderated monthly values, and save. Target and weight stay
-          unchanged.
+          {portalMode === "corporate"
+            ? "View-only roll-up of published moderated employee performance across all corporate KPI lines, using corporate card targets and auto-assigned quadrant weights."
+            : "Calibrate individual scorecards by KPI line. Open Details to review self-evaluated performance (read-only), enter moderated monthly values, and save."}
         </p>
       </header>
+
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Moderation portal view">
+          <Link
+            href="/moderation"
+            role="tab"
+            aria-selected={portalMode === "corporate"}
+            className={
+              portalMode === "corporate"
+                ? "rounded-md bg-violet-800 px-3 py-1.5 text-sm font-medium text-white"
+                : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+            }
+          >
+            Corporate moderated card
+          </Link>
+          <Link
+            href="/moderation/corporate-performance"
+            role="tab"
+            aria-selected={pathname?.startsWith("/moderation/corporate-performance") ?? false}
+            className={
+              pathname?.startsWith("/moderation/corporate-performance")
+                ? "rounded-md bg-violet-800 px-3 py-1.5 text-sm font-medium text-white"
+                : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+            }
+          >
+            Corporate performance standards
+          </Link>
+          <Link
+            href="/moderation/employees"
+            role="tab"
+            aria-selected={portalMode === "employees"}
+            className={
+              portalMode === "employees"
+                ? "rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white"
+                : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+            }
+          >
+            Employee moderation
+          </Link>
+        </div>
+      </section>
+
+      {portalMode === "corporate" ? (
+        <>
+          <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-end gap-4">
+              <label className="block text-sm">
+                <span className="font-medium text-slate-700">Fiscal year</span>
+                <select
+                  className="mt-1 block min-w-[8rem] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  value={fyId}
+                  onChange={(e) => setFyId(e.target.value)}
+                >
+                  {fiscalYears.map((fy) => (
+                    <option key={fy.id} value={fy.id}>
+                      FY {fy.year}
+                      {fy.isActive ? " (active)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="flex-1">
+                <span className="text-sm font-medium text-slate-700">Performance period</span>
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {QUARTER_TABS.map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setView(tab.key)}
+                      className={
+                        view === tab.key
+                          ? "rounded-md bg-violet-800 px-3 py-1.5 text-sm font-medium text-white"
+                          : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+                      }
+                    >
+                      {tab.label}
+                      {tab.hint ? <span className="ml-1 text-xs opacity-80">({tab.hint})</span> : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {!loading && overview ? (
+              <div className="border-t border-slate-100 pt-4">
+                <h2 className="text-sm font-semibold text-slate-900">Quadrant</h2>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setQuadrant("all")}
+                    className={
+                      quadrant === "all"
+                        ? "rounded-md bg-violet-800 px-3 py-1.5 text-sm font-medium text-white"
+                        : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+                    }
+                  >
+                    All quadrants
+                  </button>
+                  {PERSPECTIVE_ORDER.map((perspective) => {
+                    const style = PERSPECTIVE_STYLES[perspective];
+                    const isActive = quadrant === perspective;
+                    return (
+                      <button
+                        key={perspective}
+                        type="button"
+                        onClick={() => setQuadrant(perspective)}
+                        className={
+                          isActive
+                            ? `rounded-md border-2 px-3 py-1.5 text-sm font-medium ${style.border} ${style.header}`
+                            : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+                        }
+                      >
+                        <span className={`inline-flex items-center gap-1.5 ${isActive ? style.pillText : ""}`}>
+                          <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
+                          {PERSP_LABEL[perspective]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </section>
+
+          {!loading && fyId ? (
+            <CorporateModeratedCard
+              fiscalYearId={fyId}
+              performanceView={view}
+              quadrant={quadrant}
+              enablePdfExport
+              pdfTitle="Moderated corporate scorecard"
+            />
+          ) : null}
+        </>
+      ) : null}
+
+      {portalMode === "employees" ? (
+        <>
+      {!loading && overview ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <h2 className="text-sm font-semibold text-slate-900">Quadrant</h2>
+          <p className="mt-0.5 text-sm text-slate-600">
+            Focus on one balanced-scorecard quadrant at a time.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Balanced scorecard quadrant">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={quadrant === "all"}
+              onClick={() => {
+                setQuadrant("all");
+                resetPaging();
+              }}
+              className={
+                quadrant === "all"
+                  ? "rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white"
+                  : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+              }
+            >
+              All quadrants
+              <span className="ml-1 text-xs opacity-80">({filteredItems.length})</span>
+            </button>
+            {PERSPECTIVE_ORDER.map((perspective) => {
+              const style = PERSPECTIVE_STYLES[perspective];
+              const lineCount = quadrantLineCounts[perspective];
+              const isActive = quadrant === perspective;
+              return (
+                <button
+                  key={perspective}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => {
+                    setQuadrant(perspective);
+                    resetPaging();
+                  }}
+                  className={
+                    isActive
+                      ? `rounded-md border-2 px-3 py-1.5 text-sm font-medium ${style.border} ${style.header}`
+                      : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+                  }
+                >
+                  <span className={`inline-flex items-center gap-1.5 ${isActive ? style.pillText : ""}`}>
+                    <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
+                    {PERSP_LABEL[perspective]}
+                    <span className="text-xs opacity-80">({lineCount})</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-end gap-4">
@@ -1258,25 +1619,6 @@ export default function ModerationPortalPage() {
           </label>
 
           <label className="block text-sm">
-            <span className="font-medium text-slate-700">Quadrant</span>
-            <select
-              className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={quadrant}
-              onChange={(e) => {
-                setQuadrant(e.target.value as "all" | Perspective);
-                resetPaging();
-              }}
-            >
-              <option value="all">All quadrants</option>
-              {PERSPECTIVE_ORDER.map((perspective) => (
-                <option key={perspective} value={perspective}>
-                  {PERSP_LABEL[perspective]} only
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block text-sm">
             <span className="font-medium text-slate-700">Department</span>
             <select
               className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -1333,6 +1675,30 @@ export default function ModerationPortalPage() {
       </section>
 
       {bulkMessage ? <p className="text-sm text-emerald-700">{bulkMessage}</p> : null}
+
+      {portalMode === "employees" && overview ? (
+        <section className="rounded-xl border border-violet-200 bg-violet-50/60 p-4 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-sm font-semibold text-violet-950">Publish moderated performance</h2>
+              <p className="mt-1 text-sm text-violet-900/90">
+                Each employee&apos;s KPI lines can differ by job description and weight. To keep M1–M12 roll-ups
+                uniform for the corporate moderated card, save moderated months for every eligible line — this
+                copies self-evaluated months, recalculates quarter totals, achievement %, weighted scores, and KRI,
+                and sets status to <strong>Moderated</strong>.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={bulkAllWorking || bulkWorking || !fyId}
+              onClick={() => void runBulkSaveAllUsers()}
+              className="shrink-0 rounded-md bg-violet-800 px-4 py-2 text-sm font-medium text-white hover:bg-violet-900 disabled:opacity-50"
+            >
+              {bulkAllWorking ? "Saving all users…" : "Save all users' moderated performance"}
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {selectedIds.size > 0 ? (
         <section className="sticky top-2 z-20 rounded-xl border border-amber-300 bg-amber-50 p-4 shadow-md">
@@ -1482,8 +1848,10 @@ export default function ModerationPortalPage() {
           </div>
         </nav>
       ) : null}
+        </>
+      ) : null}
 
-      {bulkFinalizeOpen ? (
+      {portalMode === "employees" && bulkFinalizeOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <form onSubmit={runBulkApprove} className="w-full max-w-md rounded-xl border bg-white p-5 shadow-lg">
             <h3 className="text-lg font-semibold">Approve selected scorecards</h3>

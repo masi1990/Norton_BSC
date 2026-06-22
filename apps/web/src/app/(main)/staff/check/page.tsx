@@ -19,7 +19,28 @@ import {
   paginateScorecardGroups,
   type ScorecardRowGroup
 } from "@/lib/scorecardTableLayout";
+import {
+  buildCheckModeratedPerspectiveAggregates,
+  buildSelfPerspectiveAggregates,
+  isPublishedModeratedPerformance,
+  QUADRANT_TOTAL_CARDS,
+  sumGrandAggregate,
+  weightedForPerformanceTab,
+  type Perspective
+} from "@/lib/perspective-aggregates";
+import {
+  fmtDiff,
+  diffClass,
+  fmtScore as fmt,
+  PERSP_LABEL,
+  PERSPECTIVE_ORDER,
+  PERSPECTIVE_STYLES,
+  QUADRANT_SCORE_CELL,
+  QUADRANT_TOTALS_GRID
+} from "@/lib/quadrant-totals";
 import { StatusBadge } from "@/components/StatusBadge";
+
+type QuadrantViewTab = "all" | Perspective;
 
 type Me = { id: string; name: string; role: string };
 type Fy = { id: string; year: number; isActive?: boolean };
@@ -29,7 +50,6 @@ type UserOption = {
   department?: { id: string; name: string } | null;
 };
 
-type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
 type PerformanceTab = "Q1" | "Q2" | "Q3" | "Q4" | "all" | "cumulative";
 type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
 
@@ -97,54 +117,6 @@ type AdoptedScorecardResponse = {
   decision: AdoptedActDecision | null;
 };
 
-const PERSPECTIVE_ORDER: readonly Perspective[] = [
-  "Financial",
-  "Customer",
-  "InternalProcess",
-  "LearningAndGrowth"
-];
-
-const PERSP_LABEL: Record<Perspective, string> = {
-  Financial: "Financial",
-  Customer: "Customer",
-  InternalProcess: "Internal process",
-  LearningAndGrowth: "Learning & growth"
-};
-
-const PERSPECTIVE_STYLES: Record<
-  Perspective,
-  { surface: string; header: string; border: string; pillText: string; swatch: string }
-> = {
-  Financial: {
-    surface: "bg-sky-50",
-    header: "bg-sky-100",
-    border: "border-sky-200",
-    pillText: "text-sky-900",
-    swatch: "bg-sky-400"
-  },
-  Customer: {
-    surface: "bg-emerald-50",
-    header: "bg-emerald-100",
-    border: "border-emerald-200",
-    pillText: "text-emerald-900",
-    swatch: "bg-emerald-400"
-  },
-  InternalProcess: {
-    surface: "bg-amber-50",
-    header: "bg-amber-100",
-    border: "border-amber-200",
-    pillText: "text-amber-900",
-    swatch: "bg-amber-400"
-  },
-  LearningAndGrowth: {
-    surface: "bg-violet-50",
-    header: "bg-violet-100",
-    border: "border-violet-200",
-    pillText: "text-violet-900",
-    swatch: "bg-violet-400"
-  }
-};
-
 const MONTH_KEYS = [
   "month1", "month2", "month3", "month4", "month5", "month6",
   "month7", "month8", "month9", "month10", "month11", "month12"
@@ -170,127 +142,6 @@ const QUARTER_MONTHS: Record<QuarterKey, MonthKey[]> = {
 
 const isQuarterTab = (tab: PerformanceTab): tab is QuarterKey =>
   tab === "Q1" || tab === "Q2" || tab === "Q3" || tab === "Q4";
-
-const fmt = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "—");
-
-const fmtDiff = (value: number) => {
-  if (!Number.isFinite(value) || Math.abs(value) < 0.005) return "—";
-  const sign = value > 0 ? "+" : "";
-  return `${sign}${value.toFixed(2)}`;
-};
-
-const diffClass = (value: number) => {
-  if (!Number.isFinite(value) || Math.abs(value) < 0.005) return "text-slate-400";
-  if (value > 0) return "text-emerald-700";
-  return "text-rose-700";
-};
-
-type PerspectiveAggregate = {
-  weight: number;
-  q1Weighted: number;
-  q2Weighted: number;
-  q3Weighted: number;
-  q4Weighted: number;
-  cumulativeWeighted: number;
-};
-
-const emptyPerspectiveAggregate = (): PerspectiveAggregate => ({
-  weight: 0,
-  q1Weighted: 0,
-  q2Weighted: 0,
-  q3Weighted: 0,
-  q4Weighted: 0,
-  cumulativeWeighted: 0
-});
-
-const addPerformanceToAggregate = (
-  bucket: PerspectiveAggregate,
-  perf: ScorecardPerformance | null | undefined
-) => {
-  if (!perf) return;
-  bucket.q1Weighted += Number(perf.q1Weighted) || 0;
-  bucket.q2Weighted += Number(perf.q2Weighted) || 0;
-  bucket.q3Weighted += Number(perf.q3Weighted) || 0;
-  bucket.q4Weighted += Number(perf.q4Weighted) || 0;
-  bucket.cumulativeWeighted += Number(perf.cumulativeWeighted) || 0;
-};
-
-const buildModeratedPerspectiveAggregates = (
-  rows: ScorecardGridRow[]
-): Record<Perspective, PerspectiveAggregate> => {
-  const agg: Record<Perspective, PerspectiveAggregate> = {
-    Financial: emptyPerspectiveAggregate(),
-    Customer: emptyPerspectiveAggregate(),
-    InternalProcess: emptyPerspectiveAggregate(),
-    LearningAndGrowth: emptyPerspectiveAggregate()
-  };
-  for (const row of rows) {
-    if (row.rowType !== "parent") continue;
-    const bucket = agg[row.perspective];
-    bucket.weight += Number(row.weight) || 0;
-    addPerformanceToAggregate(bucket, row.performance);
-  }
-  return agg;
-};
-
-const buildSelfPerspectiveAggregates = (
-  rows: ScorecardGridRow[]
-): Record<Perspective, PerspectiveAggregate> => {
-  const agg: Record<Perspective, PerspectiveAggregate> = {
-    Financial: emptyPerspectiveAggregate(),
-    Customer: emptyPerspectiveAggregate(),
-    InternalProcess: emptyPerspectiveAggregate(),
-    LearningAndGrowth: emptyPerspectiveAggregate()
-  };
-  for (const row of rows) {
-    if (row.rowType === "parent") {
-      agg[row.perspective].weight += Number(row.weight) || 0;
-      continue;
-    }
-    addPerformanceToAggregate(agg[row.perspective], row.selfPerformance);
-  }
-  return agg;
-};
-
-const sumGrandAggregate = (
-  perspectiveAggregates: Record<Perspective, PerspectiveAggregate>
-): PerspectiveAggregate =>
-  PERSPECTIVE_ORDER.reduce<PerspectiveAggregate>(
-    (total, perspective) => {
-      const row = perspectiveAggregates[perspective];
-      total.weight += row.weight;
-      total.q1Weighted += row.q1Weighted;
-      total.q2Weighted += row.q2Weighted;
-      total.q3Weighted += row.q3Weighted;
-      total.q4Weighted += row.q4Weighted;
-      total.cumulativeWeighted += row.cumulativeWeighted;
-      return total;
-    },
-    emptyPerspectiveAggregate()
-  );
-
-const QUADRANT_TOTAL_CARDS: Array<{
-  key: string;
-  label: string;
-  hint?: string;
-  value: (aggregate: PerspectiveAggregate) => number;
-}> = [
-  { key: "Q1", label: "Q1", hint: "M1–3", value: (a) => a.q1Weighted },
-  { key: "Q2", label: "Q2", hint: "M4–6", value: (a) => a.q2Weighted },
-  { key: "Q3", label: "Q3", hint: "M7–9", value: (a) => a.q3Weighted },
-  { key: "Q4", label: "Q4", hint: "M10–12", value: (a) => a.q4Weighted },
-  {
-    key: "all",
-    label: "All months",
-    hint: "M1–12",
-    value: (a) => a.cumulativeWeighted
-  },
-  { key: "cumulative", label: "Cumulative", value: (a) => a.cumulativeWeighted }
-];
-
-/** Fixed width for Self / Moderated / Delta so columns align across all cards. */
-const QUADRANT_TOTALS_GRID = "grid grid-cols-[1fr_4rem_4rem_4rem] gap-x-2";
-const QUADRANT_SCORE_CELL = "w-16 shrink-0 text-right tabular-nums";
 
 const moderationStatusLabel = (status: string | null | undefined) => {
   switch (status) {
@@ -409,10 +260,7 @@ function KpiLineCard({
 }) {
   const selfPerf = row.selfPerformance;
   const modPerf = row.performance;
-  const hasModerated =
-    modPerf &&
-    (["Moderated", "Approved", "Locked"].includes(modPerf.status ?? "") ||
-      MONTH_KEYS.some((key) => Number(modPerf[key]) !== 0));
+  const hasModerated = isPublishedModeratedPerformance(modPerf);
 
   return (
     <article
@@ -525,13 +373,6 @@ function KpiParentGroupCard({
   const { parent, children } = group;
   const isStandalone = children.length === 0 && !!parent.departmentKpiId;
   const parentTitle = parent.specificObjective || parent.kpiTitle;
-  const modPerf = parent.performance;
-  const parentAchieve =
-    performanceTab === "cumulative"
-      ? modPerf?.cumulativeAchieve
-      : isQuarterTab(performanceTab)
-        ? modPerf?.[`${performanceTab.toLowerCase()}Achieve` as "q1Achieve"]
-        : modPerf?.cumulativeAchieve;
 
   return (
     <article className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -553,14 +394,6 @@ function KpiParentGroupCard({
               {parent.weight.toFixed(1)}%
             </p>
           </div>
-          {!isStandalone && modPerf && Number.isFinite(parentAchieve) ? (
-            <div className="text-right text-xs">
-              <p className="text-slate-500">Parent rollup (moderated)</p>
-              <p className={`mt-0.5 text-sm font-semibold tabular-nums ${achievementPercentClass(parentAchieve!)}`}>
-                {fmt(parentAchieve!)}%
-              </p>
-            </div>
-          ) : null}
         </div>
       </header>
       <div className="space-y-3 p-4">
@@ -594,6 +427,7 @@ export default function StaffCheckPage() {
   const [users, setUsers] = useState<UserOption[]>([]);
   const [selectedUserId, setSelectedUserId] = useState(searchParams.get("userId") ?? "");
   const [performanceTab, setPerformanceTab] = useState<PerformanceTab>("Q1");
+  const [quadrantViewTab, setQuadrantViewTab] = useState<QuadrantViewTab>("all");
   const [perspectivePages, setPerspectivePages] = useState<Record<Perspective, number>>({
     Financial: 0,
     Customer: 0,
@@ -604,6 +438,8 @@ export default function StaffCheckPage() {
   const [loadingGrid, setLoadingGrid] = useState(false);
   const [adoption, setAdoption] = useState<AdoptedScorecardResponse | null>(null);
   const [loadingAdoption, setLoadingAdoption] = useState(false);
+  const [bulkAllWorking, setBulkAllWorking] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null);
 
   const isElevated = roleHasAtLeast(me?.role, "Manager");
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
@@ -709,7 +545,44 @@ export default function StaffCheckPage() {
       InternalProcess: 0,
       LearningAndGrowth: 0
     });
-  }, [fyId, performanceTab, selectedUserId]);
+  }, [fyId, performanceTab, selectedUserId, quadrantViewTab]);
+
+  const visiblePerspectives = useMemo(() => {
+    if (quadrantViewTab === "all") return [...PERSPECTIVE_ORDER];
+    return [quadrantViewTab];
+  }, [quadrantViewTab]);
+
+  const activePerformanceTabLabel =
+    PERFORMANCE_TABS.find((tab) => tab.key === performanceTab)?.label ?? performanceTab;
+
+  const runBulkSaveAllUsers = async () => {
+    if (!fyId) return;
+    setBulkAllWorking(true);
+    setBulkMessage(null);
+    setError(null);
+    try {
+      const data = await apiJson<{
+        succeeded: number;
+        failed: number;
+        total: number;
+        fiscalYear: number;
+      }>("/api/moderation/bulk/months/fiscal-year", {
+        method: "POST",
+        body: JSON.stringify({
+          fiscalYearId: fyId,
+          copyFromSelf: true
+        })
+      });
+      setBulkMessage(
+        `Saved moderated performance for ${data.succeeded}/${data.total} scorecard lines (FY ${data.fiscalYear}).`
+      );
+      await loadGrid();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Bulk save failed");
+    } finally {
+      setBulkAllWorking(false);
+    }
+  };
 
   const visibleMonths: MonthKey[] = useMemo(() => {
     if (performanceTab === "all") return [...MONTH_KEYS];
@@ -734,7 +607,7 @@ export default function StaffCheckPage() {
   );
 
   const moderatedPerspectiveAggregates = useMemo(
-    () => buildModeratedPerspectiveAggregates(grid?.rows ?? []),
+    () => buildCheckModeratedPerspectiveAggregates(grid?.rows ?? []),
     [grid?.rows]
   );
 
@@ -944,6 +817,33 @@ export default function StaffCheckPage() {
         </div>
       </section>
 
+      {isElevated && !isActView ? (
+        <section className="rounded-xl border border-violet-200 bg-violet-50/60 p-4 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-sm font-semibold text-violet-950">Publish moderated performance (all users)</h2>
+              <p className="mt-1 text-sm text-violet-900/90">
+                Copies self-evaluated M1–M12 into moderated months for every eligible employee KPI line, then
+                recalculates quarter totals, achievement %, and weighted scores. Use before reviewing the{" "}
+                <Link href="/moderation" className="font-medium underline">
+                  corporate moderated card
+                </Link>
+                .
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={bulkAllWorking || !fyId}
+              onClick={() => void runBulkSaveAllUsers()}
+              className="shrink-0 rounded-md bg-violet-800 px-4 py-2 text-sm font-medium text-white hover:bg-violet-900 disabled:opacity-50"
+            >
+              {bulkAllWorking ? "Saving…" : "Save all users' moderated performance"}
+            </button>
+          </div>
+          {bulkMessage ? <p className="mt-2 text-sm text-emerald-800">{bulkMessage}</p> : null}
+        </section>
+      ) : null}
+
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">Performance view</h2>
         <div className="mt-3 flex flex-wrap gap-2">
@@ -964,6 +864,53 @@ export default function StaffCheckPage() {
           ))}
         </div>
       </section>
+
+      {showScorecardGrid && !loadingGrid && grid && grid.rows.length > 0 ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">Quadrant view</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Focus on one balanced-scorecard quadrant at a time.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setQuadrantViewTab("all")}
+              className={
+                quadrantViewTab === "all"
+                  ? "rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white"
+                  : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+              }
+            >
+              All quadrants
+            </button>
+            {PERSPECTIVE_ORDER.map((perspective) => {
+              const style = PERSPECTIVE_STYLES[perspective];
+              const parentCount = (groupedByPerspective.get(perspective) ?? []).filter(
+                (r) => r.rowType === "parent"
+              ).length;
+              const isActive = quadrantViewTab === perspective;
+              return (
+                <button
+                  key={perspective}
+                  type="button"
+                  onClick={() => setQuadrantViewTab(perspective)}
+                  className={
+                    isActive
+                      ? `rounded-md border-2 px-3 py-1.5 text-sm font-medium ${style.border} ${style.header}`
+                      : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+                  }
+                >
+                  <span className={`inline-flex items-center gap-1.5 ${isActive ? style.pillText : ""}`}>
+                    <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
+                    {PERSP_LABEL[perspective]}
+                    <span className="text-xs opacity-80">({parentCount})</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
       {loadingGrid && showScorecardGrid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
@@ -1065,14 +1012,65 @@ export default function StaffCheckPage() {
         </section>
       ) : null}
 
+      {showScorecardGrid && !loadingGrid && grid && grid.rows.length > 0 ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">Self-evaluated quadrant totals</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Total weighted score per quadrant from your self-evaluated entries — matches the{" "}
+            <Link href="/staff" className="font-medium text-cyan-800 underline">
+              Do workspace
+            </Link>
+            .
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {QUADRANT_TOTAL_CARDS.map((card) => (
+              <div key={`self-${card.key}`} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                <p className="text-sm font-semibold text-slate-900">
+                  {card.label}
+                  {card.hint ? <span className="ml-1 text-xs font-normal text-slate-500">({card.hint})</span> : null}
+                  <span className="ml-1 text-xs font-normal text-slate-500">weighted</span>
+                </p>
+                <ul className="mt-2 space-y-1 text-xs">
+                  {PERSPECTIVE_ORDER.map((perspective) => {
+                    const style = PERSPECTIVE_STYLES[perspective];
+                    const hasLines = (groupedByPerspective.get(perspective) ?? []).some(
+                      (r) => r.rowType === "parent"
+                    );
+                    return (
+                      <li key={perspective} className="flex items-center justify-between gap-2">
+                        <span className={`inline-flex items-center gap-1.5 ${style.pillText}`}>
+                          <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
+                          {PERSP_LABEL[perspective]}
+                        </span>
+                        <span className={`tabular-nums ${hasLines ? "font-medium text-slate-800" : "text-slate-300"}`}>
+                          {hasLines ? fmt(card.value(selfPerspectiveAggregates[perspective])) : "—"}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="mt-2 flex items-center justify-between border-t border-slate-200 pt-1.5 text-xs font-semibold text-slate-900">
+                  <span>All quadrants</span>
+                  <span className="tabular-nums">{fmt(card.value(selfGrandAggregate))}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {showScorecardGrid && !loadingGrid && grid
-        ? PERSPECTIVE_ORDER.map((perspective) => {
+        ? visiblePerspectives.map((perspective) => {
             const allRows = groupedByPerspective.get(perspective) ?? [];
             const kpiGroups = groupScorecardRowsByParent(allRows);
             const parentCount = kpiGroups.length;
             const page = perspectivePages[perspective] ?? 0;
             const pagedGroups = paginateScorecardGroups(kpiGroups, page);
             const style = PERSPECTIVE_STYLES[perspective];
+            const selfAggregate = selfPerspectiveAggregates[perspective];
+            const modAggregate = moderatedPerspectiveAggregates[perspective];
+            const selfWeighted = weightedForPerformanceTab(selfAggregate, performanceTab);
+            const modWeighted = weightedForPerformanceTab(modAggregate, performanceTab);
             return (
               <section
                 key={perspective}
@@ -1101,7 +1099,14 @@ export default function StaffCheckPage() {
                 <div className={`space-y-3 p-4 ${style.surface}`}>
                   {parentCount === 0 ? (
                     <p className={`text-sm ${style.pillText}`}>
-                      No KPI lines in this quadrant for the current selection.
+                      {perspective === "LearningAndGrowth" ? (
+                        <>
+                          No Learning &amp; growth lines yet. Assign a corporate KPI in this quadrant with this
+                          employee as responsible owner, then complete the individual card in Plan.
+                        </>
+                      ) : (
+                        <>No KPI lines in this quadrant for the current selection.</>
+                      )}
                     </p>
                   ) : (
                     pagedGroups.map((group) => (
@@ -1113,6 +1118,26 @@ export default function StaffCheckPage() {
                       />
                     ))
                   )}
+                  {parentCount > 0 ? (
+                    <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Total weighted score · {activePerformanceTabLabel}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1">
+                        <span className="text-slate-700">
+                          Self:{" "}
+                          <span className="font-semibold tabular-nums text-slate-900">{fmt(selfWeighted)}</span>
+                        </span>
+                        <span className="text-violet-800">
+                          Moderated:{" "}
+                          <span className="font-semibold tabular-nums">{fmt(modWeighted)}</span>
+                        </span>
+                        <span className={diffClass(modWeighted - selfWeighted)}>
+                          Delta: {fmtDiff(modWeighted - selfWeighted)}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </section>
             );

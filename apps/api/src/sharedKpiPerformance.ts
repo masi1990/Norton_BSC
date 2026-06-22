@@ -1,5 +1,6 @@
 import { Measure, ScorecardStatus, type IndividualScorecardSelfAssessment, type Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
+import { updateScorecardIfCurrent } from "./optimisticLock.js";
 import {
   calculateScorecard,
   deriveCumulativeKri,
@@ -12,7 +13,7 @@ const MONTH_FIELDS = [
   "month7", "month8", "month9", "month10", "month11", "month12"
 ] as const;
 
-const MODERATED_MONTH_FIELDS = [
+export const MODERATED_MONTH_FIELDS = [
   "moderatedMonth1", "moderatedMonth2", "moderatedMonth3", "moderatedMonth4", "moderatedMonth5", "moderatedMonth6",
   "moderatedMonth7", "moderatedMonth8", "moderatedMonth9", "moderatedMonth10", "moderatedMonth11", "moderatedMonth12"
 ] as const;
@@ -57,6 +58,11 @@ const avgNonZero = (values: number[]): number => {
   return nonZero.reduce((a, b) => a + b, 0) / nonZero.length;
 };
 
+const average = (values: number[]): number => {
+  if (values.length === 0) return 0;
+  return values.reduce((a, b) => a + b, 0) / values.length;
+};
+
 /** Combine month series from multiple KPI lines (initiatives) into a parent total. */
 export const combineMonthSeries = (series: number[][], measure: Measure): number[] => {
   if (series.length === 0) return Array(12).fill(0);
@@ -65,6 +71,22 @@ export const combineMonthSeries = (series: number[][], measure: Measure): number
     const values = series.map((s) => s[idx] ?? 0);
     if (measure === Measure.Percentage) {
       return avgNonZero(values);
+    }
+    return values.reduce((a, b) => a + b, 0);
+  });
+};
+
+/**
+ * Combine moderated month series across employees on the same KPI line.
+ * Every employee counts each month (including zeros) so M1–M12 roll-ups stay uniform.
+ */
+export const combineEmployeeMonthSeries = (series: number[][], measure: Measure): number[] => {
+  if (series.length === 0) return Array(12).fill(0);
+  if (series.length === 1) return [...series[0]];
+  return Array.from({ length: 12 }, (_, idx) => {
+    const values = series.map((s) => s[idx] ?? 0);
+    if (measure === Measure.Percentage) {
+      return average(values);
     }
     return values.reduce((a, b) => a + b, 0);
   });
@@ -159,7 +181,8 @@ export async function recalculateScorecardRow(
   scorecardId: string,
   months: number[],
   measure: Measure,
-  currentStatus: ScorecardStatus
+  currentStatus: ScorecardStatus,
+  options?: { expectedUpdatedAt?: Date }
 ): Promise<IndividualScorecardSelfAssessment> {
   const existing = await prisma.individualScorecardSelfAssessment.findUnique({
     where: { id: scorecardId }
@@ -176,14 +199,15 @@ export async function recalculateScorecardRow(
   const { kri: _kri, ...persistedMetrics } = metrics;
   const transition = assertTransitionAllowed(currentStatus, "Submitted");
   const nextStatus = transition.allowed ? "Submitted" : currentStatus;
-  return prisma.individualScorecardSelfAssessment.update({
-    where: { id: scorecardId },
-    data: {
+  return updateScorecardIfCurrent(
+    scorecardId,
+    {
       ...monthsToUpdateData(months),
       ...persistedMetrics,
       status: nextStatus
-    }
-  });
+    },
+    options?.expectedUpdatedAt
+  );
 }
 
 /** Recalculate and persist moderated quarter/cumulative fields for one scorecard row. */
@@ -191,7 +215,8 @@ export async function recalculateModeratedScorecardRow(
   scorecardId: string,
   months: number[],
   measure: Measure,
-  currentStatus: ScorecardStatus
+  currentStatus: ScorecardStatus,
+  options?: { expectedUpdatedAt?: Date }
 ): Promise<IndividualScorecardSelfAssessment> {
   const existing = await prisma.individualScorecardSelfAssessment.findUnique({
     where: { id: scorecardId }
@@ -222,15 +247,24 @@ export async function recalculateModeratedScorecardRow(
   );
   const transition = assertTransitionAllowed(currentStatus, "Moderated");
   const nextStatus = transition.allowed ? "Moderated" : currentStatus;
-  return prisma.individualScorecardSelfAssessment.update({
-    where: { id: scorecardId },
-    data: {
+  return updateScorecardIfCurrent(
+    scorecardId,
+    {
       ...moderatedMonthsToUpdateData(months),
       ...moderatedMetrics,
       status: nextStatus
-    }
-  });
+    },
+    options?.expectedUpdatedAt
+  );
 }
+
+const PUBLISHED_MODERATED_STATUSES = new Set<ScorecardStatus>(["Moderated", "Approved", "Locked"]);
+
+/** True when moderated months are published for roll-up (no self fallback). */
+export const isPublishedModeratedScorecard = (sc: IndividualScorecardSelfAssessment): boolean => {
+  if (PUBLISHED_MODERATED_STATUSES.has(sc.status)) return true;
+  return MODERATED_MONTH_FIELDS.some((key) => Number(sc[key] ?? 0) !== 0);
+};
 
 /** Roll up individual staff months for one department KPI line. */
 export async function rollupIndividualMonthsForDepartmentKpi(
@@ -249,7 +283,28 @@ export async function rollupIndividualMonthsForDepartmentKpi(
       series.push(scorecardToMonths(scorecard));
     }
   }
-  return combineMonthSeries(series, measure);
+  return combineEmployeeMonthSeries(series, measure);
+}
+
+/** Roll up published moderated months for one department KPI line. */
+export async function rollupModeratedIndividualMonthsForDepartmentKpi(
+  departmentKpiId: string,
+  fiscalYearId: string,
+  measure: Measure
+): Promise<number[]> {
+  const assignments = await prisma.individualKPICascaded.findMany({
+    where: { departmentKpiId, fiscalYearId, isActive: true },
+    include: { scorecards: true }
+  });
+  const series: number[][] = [];
+  for (const assignment of assignments) {
+    const scorecard = assignment.scorecards[0];
+    if (!scorecard || !isPublishedModeratedScorecard(scorecard)) continue;
+    series.push(
+      scorecardToModeratedMonths(scorecard, { fallbackToSelf: false })
+    );
+  }
+  return combineEmployeeMonthSeries(series, measure);
 }
 
 /**
@@ -270,6 +325,30 @@ export async function rollupIndividualMonths(
   const series: number[][] = [];
   for (const deptKpi of departmentKpis) {
     const months = await rollupIndividualMonthsForDepartmentKpi(deptKpi.id, fiscalYearId, measure);
+    series.push(months);
+  }
+  return combineMonthSeries(series, measure);
+}
+
+/** Roll up published moderated employee performance for department/corporate views. */
+export async function rollupModeratedIndividualMonths(
+  fiscalYearId: string,
+  departmentKpiWhere: Prisma.DepartmentKPICascadedWhereInput,
+  measure: Measure
+): Promise<number[]> {
+  const departmentKpis = await prisma.departmentKPICascaded.findMany({
+    where: departmentKpiWhere,
+    select: { id: true }
+  });
+  if (departmentKpis.length === 0) return Array(12).fill(0);
+
+  const series: number[][] = [];
+  for (const deptKpi of departmentKpis) {
+    const months = await rollupModeratedIndividualMonthsForDepartmentKpi(
+      deptKpi.id,
+      fiscalYearId,
+      measure
+    );
     series.push(months);
   }
   return combineMonthSeries(series, measure);

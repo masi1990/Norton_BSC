@@ -5,18 +5,27 @@ import {
   type Prisma
 } from "@prisma/client";
 import { prisma } from "./prisma.js";
-import type { KriStatus } from "./calculation.js";
+import { rollupInitiativeTargetOutputs, type KriStatus } from "./calculation.js";
 import { corporateKpiAppliesToDepartment, listDepartmentIdsForAll, realInitiativesForCorporate } from "./kpiScope.js";
 import { ensureViewerScorecardForKpiLine } from "./scorecardEnsure.js";
 import {
   combineMonthSeries,
   computeScorecardMetrics,
   effectiveModeratedWeight,
+  isPublishedModeratedScorecard,
   rollupIndividualMonths,
   rollupIndividualMonthsForDepartmentKpi,
+  rollupModeratedIndividualMonths,
+  rollupModeratedIndividualMonthsForDepartmentKpi,
   scorecardToModeratedMonths,
   scorecardToMonths
 } from "./sharedKpiPerformance.js";
+import {
+  hasModeratedMonthVariance,
+  monthsForVarianceView,
+  periodTotalForVarianceView,
+  type ModerationVarianceView
+} from "./moderationVariance.js";
 
 const PERSPECTIVE_ORDER: BalancedScorecardPerspective[] = [
   "Financial",
@@ -32,10 +41,19 @@ const DEPARTMENT_PERSPECTIVE_TARGETS: Record<BalancedScorecardPerspective, numbe
   LearningAndGrowth: 10
 };
 
+/** Auto-assigned perspective weights for the moderated corporate scorecard. */
+export const CORPORATE_MODERATED_PERSPECTIVE_TARGETS: Record<BalancedScorecardPerspective, number> = {
+  Financial: 15,
+  Customer: 15,
+  InternalProcess: 60,
+  LearningAndGrowth: 10
+};
+
 export type ScorecardPerformanceDto = {
   scorecardId: string | null;
   departmentKpiId: string | null;
   status: string | null;
+  updatedAt: string | null;
   month1: number;
   month2: number;
   month3: number;
@@ -135,27 +153,30 @@ const buildPerformanceDto = (
   scorecardId: string | null = null,
   departmentKpiId: string | null = null,
   status: string | null = null,
-  readOnlyMonths = false
+  readOnlyMonths = false,
+  updatedAt: Date | null = null
 ): ScorecardPerformanceDto => {
   const metrics = computeScorecardMetrics(months, measure, targetOutput, weight);
   return {
     scorecardId,
     departmentKpiId,
     status,
+    updatedAt: updatedAt?.toISOString() ?? null,
     ...monthsToRecord(months),
     ...metrics,
     readOnlyMonths
   };
 };
 
-const redistributePerspectiveWeights = (
-  rows: { id: string; perspective: BalancedScorecardPerspective; weight: number }[]
+export const redistributePerspectiveWeights = (
+  rows: { id: string; perspective: BalancedScorecardPerspective; weight: number }[],
+  perspectiveTargets: Record<BalancedScorecardPerspective, number> = DEPARTMENT_PERSPECTIVE_TARGETS
 ): Record<string, number> => {
   const byId: Record<string, number> = {};
   for (const perspective of PERSPECTIVE_ORDER) {
     const perspectiveRows = rows.filter((r) => r.perspective === perspective);
     if (perspectiveRows.length === 0) continue;
-    const target = DEPARTMENT_PERSPECTIVE_TARGETS[perspective];
+    const target = perspectiveTargets[perspective];
     const originalTotal = perspectiveRows.reduce((sum, row) => sum + Number(row.weight || 0), 0);
     if (originalTotal > 0) {
       let assigned = 0;
@@ -243,7 +264,8 @@ async function performanceFromIndividualScorecard(input: {
     input.scorecard.id,
     input.departmentKpiId,
     input.scorecard.status,
-    input.readOnlyMonths ?? false
+    input.readOnlyMonths ?? false,
+    input.scorecard.updatedAt
   );
 }
 
@@ -285,6 +307,28 @@ async function rollupPerformance(input: {
   }
   const months = await rollupIndividualMonths(input.fiscalYearId, input.departmentKpiWhere, input.measure);
   return buildPerformanceDto(months, input.measure, input.targetOutput, input.weight);
+}
+
+async function rollupModeratedPerformance(input: {
+  fiscalYearId: string;
+  departmentKpiWhere: Prisma.DepartmentKPICascadedWhereInput;
+  measure: Measure;
+  targetOutput: number;
+  weight: number;
+  useCanonicalFinancialValues?: boolean;
+  corporateKpiId?: string;
+}): Promise<ScorecardPerformanceDto> {
+  if (input.useCanonicalFinancialValues && input.corporateKpiId) {
+    const fvs = await prisma.financialKPIValue.findMany({ where: { corporateKpiId: input.corporateKpiId } });
+    const months = normalizeFinancialMonths(fvs);
+    return buildPerformanceDto(months, input.measure, input.targetOutput, input.weight, null, null, null, true);
+  }
+  const months = await rollupModeratedIndividualMonths(
+    input.fiscalYearId,
+    input.departmentKpiWhere,
+    input.measure
+  );
+  return buildPerformanceDto(months, input.measure, input.targetOutput, input.weight, null, null, null, true);
 }
 
 async function parentPerformanceFromChildren(
@@ -355,15 +399,20 @@ export async function loadIndividualScorecardGrid(
   for (const [, group] of grouped) {
     const representative = group[0];
     const corp = representative.departmentKpi.corporateKpi;
-    // Percentage child months are averaged when combined, so the parent target
-    // must be the average of child targets, not the sum.
-    const summedTarget = group.reduce((sum, r) => sum + r.targetOutput, 0);
-    const parentTarget =
-      corp.measure === Measure.Percentage ? summedTarget / group.length : summedTarget;
-
     const realInitiativeList = realInitiativesForCorporate(corp, corp.initiatives);
     const realInitiativeIds = new Set(realInitiativeList.map((row) => row.id));
     const isStandaloneKpi = realInitiativeList.length === 0;
+    const parentTarget = isStandaloneKpi
+      ? group[0]?.targetOutput ?? 0
+      : rollupInitiativeTargetOutputs(
+          corp.measure,
+          group
+            .filter((assignment) => {
+              const initiative = assignment.departmentKpi.initiative;
+              return initiative && realInitiativeIds.has(initiative.id);
+            })
+            .map((assignment) => assignment.targetOutput)
+        );
 
     const childPerformances: ScorecardPerformanceDto[] = [];
     let parentWeight = 0;
@@ -631,11 +680,18 @@ export async function loadDepartmentScorecardGrid(
     }
 
     let parentPerformance: ScorecardPerformanceDto | null;
+    const parentTarget =
+      displayInitiatives.length > 0
+        ? rollupInitiativeTargetOutputs(
+            corp.measure,
+            displayInitiatives.map((initiative) => Number(initiative.targetOutput ?? 0))
+          )
+        : corp.targetOutput;
     if (displayInitiatives.length > 0) {
       parentPerformance = await parentPerformanceFromChildren(
         childPerformances,
         corp.measure,
-        corp.targetOutput,
+        parentTarget,
         weight
       );
     } else {
@@ -662,7 +718,7 @@ export async function loadDepartmentScorecardGrid(
       specificObjective: corp.specificObjective,
       department: deptName,
       measure: corp.measure,
-      targetOutput: corp.targetOutput,
+      targetOutput: parentTarget,
       weight,
       perspective: corp.perspective,
       kpiTitle: corp.title,
@@ -741,9 +797,17 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
       childPerformances.push(perf);
     }
 
+    const parentTarget =
+      displayInitiatives.length > 0
+        ? rollupInitiativeTargetOutputs(
+            corp.measure,
+            displayInitiatives.map((initiative) => Number(initiative.targetOutput ?? 0))
+          )
+        : corp.targetOutput;
+
     const parentPerformance =
       displayInitiatives.length > 0
-        ? await parentPerformanceFromChildren(childPerformances, corp.measure, corp.targetOutput, corp.weight)
+        ? await parentPerformanceFromChildren(childPerformances, corp.measure, parentTarget, corp.weight)
         : await rollupPerformance({
             fiscalYearId,
             departmentKpiWhere: { corporateKpiId: corp.id },
@@ -766,7 +830,7 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
       specificObjective: corp.specificObjective,
       department: deptName,
       measure: corp.measure,
-      targetOutput: corp.targetOutput,
+      targetOutput: parentTarget,
       weight: corp.weight,
       perspective: corp.perspective,
       kpiTitle: corp.title,
@@ -808,4 +872,260 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
   }
 
   return { level: "corporate", fiscalYearId, rows };
+}
+
+export type EmployeeKpiVariance = {
+  groupKey: string;
+  corporateKpiId: string;
+  initiativeId: string | null;
+  kpiNo: number;
+  kpiTitle: string;
+  perspective: BalancedScorecardPerspective;
+  measure: Measure;
+  employeeCount: number;
+  minPeriodTotal: number;
+  maxPeriodTotal: number;
+  employees: Array<{
+    userId: string;
+    userName: string;
+    periodTotal: number;
+    monthsInView: number[];
+  }>;
+};
+
+/** Detect KPI lines where assigned employees report different moderated monthly values. */
+export async function collectEmployeeKpiVariances(
+  fiscalYearId: string,
+  view: ModerationVarianceView = "cumulative"
+): Promise<EmployeeKpiVariance[]> {
+  const scorecards = await prisma.individualScorecardSelfAssessment.findMany({
+    where: {
+      individualKpi: { fiscalYearId, isActive: true }
+    },
+    include: {
+      individualKpi: {
+        include: {
+          user: true,
+          departmentKpi: {
+            include: {
+              initiative: true,
+              corporateKpi: true
+            }
+          }
+        }
+      }
+    }
+  });
+
+  const byGroup = new Map<
+    string,
+    Array<{
+      userId: string;
+      userName: string;
+      periodTotal: number;
+      monthsInView: number[];
+      measure: Measure;
+      kpiNo: number;
+      kpiTitle: string;
+      perspective: BalancedScorecardPerspective;
+      corporateKpiId: string;
+      initiativeId: string | null;
+    }>
+  >();
+
+  for (const row of scorecards) {
+    if (!isPublishedModeratedScorecard(row)) continue;
+    const corp = row.individualKpi.departmentKpi.corporateKpi;
+    const initiative = row.individualKpi.departmentKpi.initiative;
+    const initiativeId = row.individualKpi.departmentKpi.corporateKpiInitiativeId;
+    const groupKey = `${corp.id}:${initiativeId ?? ""}`;
+    const moderatedMonths = scorecardToModeratedMonths(row, { fallbackToSelf: false });
+    const metrics = computeScorecardMetrics(
+      moderatedMonths,
+      corp.measure,
+      row.targetOutput,
+      effectiveModeratedWeight(row)
+    );
+    const monthsInView = monthsForVarianceView(moderatedMonths, view);
+    const periodTotal = periodTotalForVarianceView(metrics, view);
+    const list = byGroup.get(groupKey) ?? [];
+    list.push({
+      userId: row.individualKpi.userId,
+      userName: row.individualKpi.user.name,
+      periodTotal,
+      monthsInView,
+      measure: corp.measure,
+      kpiNo: corp.no,
+      kpiTitle: lineTitle(corp.title, initiative?.title),
+      perspective: corp.perspective,
+      corporateKpiId: corp.id,
+      initiativeId
+    });
+    byGroup.set(groupKey, list);
+  }
+
+  const variances: EmployeeKpiVariance[] = [];
+  for (const [groupKey, employees] of byGroup.entries()) {
+    if (employees.length < 2) continue;
+    const monthSeries = employees.map((employee) => employee.monthsInView);
+    if (!hasModeratedMonthVariance(monthSeries)) continue;
+    const periodTotals = employees.map((employee) => employee.periodTotal);
+    const minPeriodTotal = Math.min(...periodTotals);
+    const maxPeriodTotal = Math.max(...periodTotals);
+    const first = employees[0]!;
+    variances.push({
+      groupKey,
+      corporateKpiId: first.corporateKpiId,
+      initiativeId: first.initiativeId,
+      kpiNo: first.kpiNo,
+      kpiTitle: first.kpiTitle,
+      perspective: first.perspective,
+      measure: first.measure,
+      employeeCount: employees.length,
+      minPeriodTotal: Number(minPeriodTotal.toFixed(4)),
+      maxPeriodTotal: Number(maxPeriodTotal.toFixed(4)),
+      employees: employees
+        .map((employee) => ({
+          userId: employee.userId,
+          userName: employee.userName,
+          periodTotal: Number(employee.periodTotal.toFixed(4)),
+          monthsInView: employee.monthsInView.map((value) => Number(value.toFixed(4)))
+        }))
+        .sort((a, b) => a.userName.localeCompare(b.userName))
+    });
+  }
+
+  return variances.sort((a, b) => a.kpiNo - b.kpiNo || a.kpiTitle.localeCompare(b.kpiTitle));
+}
+
+export type CorporateModeratedScorecardResponse = ScorecardGridResponse & {
+  perspectiveTargets: Record<BalancedScorecardPerspective, number>;
+  variances: EmployeeKpiVariance[];
+  varianceView: "Q1" | "Q2" | "Q3" | "Q4" | "cumulative";
+};
+
+/** View-only corporate scorecard rolled up from published moderated employee performance. */
+export async function loadCorporateModeratedScorecardGrid(
+  fiscalYearId: string,
+  options?: { varianceView?: "Q1" | "Q2" | "Q3" | "Q4" | "cumulative" }
+): Promise<CorporateModeratedScorecardResponse> {
+  const varianceView = options?.varianceView ?? "cumulative";
+  const allKpis = await prisma.corporateKPI.findMany({
+    where: { fiscalYearId },
+    include: {
+      owningDepartment: true,
+      initiatives: { orderBy: { sortOrder: "asc" }, include: { department: true } }
+    },
+    orderBy: { no: "asc" }
+  });
+
+  const weightByKpiId = redistributePerspectiveWeights(
+    allKpis.map((k) => ({ id: k.id, perspective: k.perspective, weight: k.weight })),
+    CORPORATE_MODERATED_PERSPECTIVE_TARGETS
+  );
+
+  const rows: ScorecardGridRowDto[] = [];
+  for (const corp of allKpis) {
+    const weight = weightByKpiId[corp.id] ?? corp.weight;
+    const deptName = corp.owningDepartment?.name ?? "—";
+    const initiatives = corp.initiatives;
+    const displayInitiatives = realInitiativesForCorporate(corp, initiatives);
+
+    const childPerformances: ScorecardPerformanceDto[] = [];
+    for (const initiative of displayInitiatives) {
+      const initiativeWeight = displayInitiatives.length > 0 ? weight / displayInitiatives.length : weight;
+      const perf = await rollupModeratedPerformance({
+        fiscalYearId,
+        departmentKpiWhere: { corporateKpiId: corp.id, corporateKpiInitiativeId: initiative.id },
+        measure: corp.measure,
+        targetOutput: initiative.targetOutput,
+        weight: initiativeWeight
+      });
+      childPerformances.push(perf);
+    }
+
+    const parentTarget =
+      displayInitiatives.length > 0
+        ? rollupInitiativeTargetOutputs(
+            corp.measure,
+            displayInitiatives.map((initiative) => Number(initiative.targetOutput ?? 0))
+          )
+        : corp.targetOutput;
+
+    const parentPerformance =
+      displayInitiatives.length > 0
+        ? await parentPerformanceFromChildren(childPerformances, corp.measure, parentTarget, weight)
+        : await rollupModeratedPerformance({
+            fiscalYearId,
+            departmentKpiWhere: { corporateKpiId: corp.id },
+            measure: corp.measure,
+            targetOutput: corp.targetOutput,
+            weight,
+            useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
+            corporateKpiId: corp.id
+          });
+
+    rows.push({
+      rowKey: `parent::${corp.id}`,
+      rowType: "parent",
+      corporateKpiId: corp.id,
+      initiativeId: null,
+      departmentKpiId: null,
+      no: corp.no,
+      srNo: corp.srNo,
+      strategicObjective: corp.strategicObjective,
+      specificObjective: corp.specificObjective,
+      department: deptName,
+      measure: corp.measure,
+      targetOutput: parentTarget,
+      weight,
+      perspective: corp.perspective,
+      kpiTitle: corp.title,
+      initiativeTitle: null,
+      assignmentId: null,
+      performance: parentPerformance
+    });
+
+    for (const initiative of displayInitiatives) {
+      const initiativeWeight = displayInitiatives.length > 0 ? weight / displayInitiatives.length : weight;
+      const performance = await rollupModeratedPerformance({
+        fiscalYearId,
+        departmentKpiWhere: { corporateKpiId: corp.id, corporateKpiInitiativeId: initiative.id },
+        measure: corp.measure,
+        targetOutput: initiative.targetOutput,
+        weight: initiativeWeight
+      });
+      rows.push({
+        rowKey: `child::${corp.id}::${initiative.id}`,
+        rowType: "child",
+        corporateKpiId: corp.id,
+        initiativeId: initiative.id,
+        departmentKpiId: null,
+        no: corp.no,
+        srNo: corp.srNo,
+        strategicObjective: corp.strategicObjective,
+        specificObjective: corp.specificObjective,
+        department: initiative.department?.name ?? deptName,
+        measure: corp.measure,
+        targetOutput: initiative.targetOutput,
+        weight: initiativeWeight,
+        perspective: corp.perspective,
+        kpiTitle: lineTitle(corp.title, initiative.title),
+        initiativeTitle: initiative.title,
+        assignmentId: null,
+        performance
+      });
+    }
+  }
+
+  const variances = await collectEmployeeKpiVariances(fiscalYearId, varianceView);
+
+  return {
+    level: "corporate",
+    fiscalYearId,
+    rows,
+    perspectiveTargets: { ...CORPORATE_MODERATED_PERSPECTIVE_TARGETS },
+    variances,
+    varianceView
+  };
 }

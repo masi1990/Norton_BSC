@@ -10,7 +10,7 @@ import {
   type NarrativeEntry
 } from "@/components/EvidenceModal";
 import { attachmentsForScorecard, NarrativeEntryView } from "@/components/EvidenceNarrativeEntry";
-import { KpiNotificationBadge, useNotificationSummary } from "@/components/NotificationsPanel";
+import { KpiLineReviewStatus, KpiNotificationBadge, useNotificationSummary } from "@/components/NotificationsPanel";
 import {
   PreliminaryReviewPanel,
   type PreliminaryReview
@@ -477,21 +477,11 @@ function EmployeeRow({
           <StatusBadge status={item.status} />
         </td>
         <td className="px-4 py-2.5 text-center">
-          <div className="inline-flex items-center gap-1.5">
-            {reviewSummary && reviewSummary.total > 0 ? (
-              <span
-                className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${
-                  reviewSummary.open > 0 ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {reviewSummary.open > 0
-                  ? `${reviewSummary.open} open`
-                  : `${reviewSummary.total} closed`}
-              </span>
-            ) : (
+          <div className="inline-flex flex-col items-center gap-1">
+            <KpiLineReviewStatus unreadCount={notificationCount} reviewSummary={reviewSummary} />
+            {!reviewSummary?.total && notificationCount <= 0 ? (
               <span className="text-xs text-slate-400">—</span>
-            )}
-            <KpiNotificationBadge count={notificationCount} />
+            ) : null}
           </div>
         </td>
         <td className="px-4 py-2.5 text-right">
@@ -814,6 +804,14 @@ export default function ManagerPortalPage() {
     [reviewSummaries]
   );
 
+  const quadrantLineCounts = useMemo(() => {
+    const counts = Object.fromEntries(PERSPECTIVE_ORDER.map((p) => [p, 0])) as Record<Perspective, number>;
+    for (const item of filteredItems) {
+      counts[item.perspective] += 1;
+    }
+    return counts;
+  }, [filteredItems]);
+
   const applySearch = (e: FormEvent) => {
     e.preventDefault();
     setSearch(searchDraft);
@@ -844,6 +842,62 @@ export default function ManagerPortalPage() {
           ) : null}
         </div>
       </header>
+
+      {!loading && overview ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <h2 className="text-sm font-semibold text-slate-900">Quadrant</h2>
+          <p className="mt-0.5 text-sm text-slate-600">
+            Focus on one balanced-scorecard quadrant at a time.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Balanced scorecard quadrant">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={quadrant === "all"}
+              onClick={() => {
+                setQuadrant("all");
+                resetPaging();
+              }}
+              className={
+                quadrant === "all"
+                  ? "rounded-md bg-cyan-800 px-3 py-1.5 text-sm font-medium text-white"
+                  : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+              }
+            >
+              All quadrants
+              <span className="ml-1 text-xs opacity-80">({filteredItems.length})</span>
+            </button>
+            {PERSPECTIVE_ORDER.map((perspective) => {
+              const style = PERSPECTIVE_STYLES[perspective];
+              const lineCount = quadrantLineCounts[perspective];
+              const isActive = quadrant === perspective;
+              return (
+                <button
+                  key={perspective}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => {
+                    setQuadrant(perspective);
+                    resetPaging();
+                  }}
+                  className={
+                    isActive
+                      ? `rounded-md border-2 px-3 py-1.5 text-sm font-medium ${style.border} ${style.header}`
+                      : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+                  }
+                >
+                  <span className={`inline-flex items-center gap-1.5 ${isActive ? style.pillText : ""}`}>
+                    <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
+                    {PERSP_LABEL[perspective]}
+                    <span className="text-xs opacity-80">({lineCount})</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-end gap-4">
@@ -939,25 +993,6 @@ export default function ManagerPortalPage() {
               </button>
             ) : null}
           </form>
-
-          <label className="block text-sm">
-            <span className="font-medium text-slate-700">Quadrant view</span>
-            <select
-              className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={quadrant}
-              onChange={(e) => {
-                setQuadrant(e.target.value as "all" | Perspective);
-                resetPaging();
-              }}
-            >
-              <option value="all">All quadrants</option>
-              {PERSPECTIVE_ORDER.map((perspective) => (
-                <option key={perspective} value={perspective}>
-                  {PERSP_LABEL[perspective]} only
-                </option>
-              ))}
-            </select>
-          </label>
 
           <label className="block text-sm">
             <span className="font-medium text-slate-700">Department</span>
@@ -1064,7 +1099,7 @@ export default function ManagerPortalPage() {
                       key={group.groupKey}
                       group={group}
                       view={view}
-                      defaultOpen={group.employees.length <= 3}
+                      defaultOpen={false}
                       reviewSummaries={reviewSummaries}
                       notificationByScorecard={notificationSummary?.byScorecard ?? {}}
                       expandedScorecardId={expandedScorecardId}

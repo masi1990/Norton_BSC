@@ -5,8 +5,10 @@ import { hashPassword } from "./password.js";
 /**
  * Clears all PMS-BSC app data.
  *
- *   CONFIRM_RESET=1 npx tsx src/reset-app-data.ts          — wipe + recreate default SystemAdmin
- *   CONFIRM_RESET=1 npx tsx src/reset-app-data.ts --empty  — wipe only; no users, roles, or seed data
+ *   npm run db:reset-app-data:confirm   — wipe + recreate default SystemAdmin
+ *   npm run db:reset-empty:confirm      — wipe only; no users, roles, or seed data
+ *
+ * Or pass --confirm (or CONFIRM_RESET=1 on Unix / $env:CONFIRM_RESET=1 in PowerShell).
  */
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? "admin@example.com";
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? "securepass1";
@@ -14,12 +16,16 @@ const ADMIN_NAME = process.env.ADMIN_NAME ?? "Admin";
 const ADMIN_ROLE = process.env.ADMIN_ROLE ?? "SystemAdmin";
 
 const emptyOnly = process.argv.includes("--empty");
+const confirmed =
+  process.argv.includes("--confirm") || process.env.CONFIRM_RESET === "1";
 
 async function truncateAll() {
   await prisma.$executeRawUnsafe(`
     TRUNCATE TABLE
       "AppNotification",
       "ActPerformanceDecision",
+      "CorporateModeratedCardApproval",
+      "CorporateKpiModeratedPerformance",
       "IndividualCardSignature",
       "PreliminaryReviewComment",
       "PreliminaryReview",
@@ -81,11 +87,14 @@ async function bootstrapAdmin() {
 }
 
 async function main() {
-  if (process.env.CONFIRM_RESET !== "1") {
+  if (!confirmed) {
     console.error(
-      "Refusing to wipe the database without CONFIRM_RESET=1.\n" +
+      "Refusing to wipe the database without explicit confirmation.\n" +
         "This protects manual dev/demo data. To proceed anyway:\n\n" +
-        "  CONFIRM_RESET=1 npm run db:reset-app-data\n"
+        "  npm run db:reset-app-data:confirm\n" +
+        "  npm run db:reset-empty:confirm\n\n" +
+        "Or: CONFIRM_RESET=1 npm run db:reset-app-data (Unix)\n" +
+        "Or: $env:CONFIRM_RESET=1; npm run db:reset-app-data (PowerShell)\n"
     );
     process.exitCode = 1;
     return;

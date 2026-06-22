@@ -1,5 +1,5 @@
 import { deriveAchievementStatus } from "@/lib/kri";
-import { displayAssignmentRows } from "@/lib/kpiInitiatives";
+import { displayAssignmentRows, isStandaloneKpiGroup, rollupInitiativeTargetOutputs, type KpiMeasure } from "@/lib/kpiInitiatives";
 import type { ScorecardPrintMetadata } from "./scorecardPrintHeader";
 import { downloadScorecardPdf, type PdfTableSection, type PdfWeightSummary } from "./scorecardPdfGenerator";
 
@@ -295,12 +295,69 @@ export function downloadStaffScorecardPdf(input: {
   });
 }
 
+type CorporateModeratedPdfRow = {
+  rowType: "parent" | "child";
+  no: number;
+  srNo?: string | null;
+  strategicObjective?: string | null;
+  specificObjective?: string | null;
+  department: string;
+  measure: string;
+  targetOutput: number;
+  weight: number;
+  perspective: Perspective;
+  kpiTitle: string;
+  initiativeTitle?: string | null;
+  performance: StaffPerformance | null;
+};
+
+export function corporateGridRowsToPdfMap(
+  rows: CorporateModeratedPdfRow[]
+): Map<Perspective, StaffGridRow[]> {
+  const map = new Map<Perspective, StaffGridRow[]>();
+  for (const p of PERSPECTIVE_ORDER) map.set(p, []);
+  for (const row of rows) {
+    const list = map.get(row.perspective) ?? [];
+    list.push({
+      rowType: row.rowType,
+      no: row.no,
+      srNo: row.srNo ?? null,
+      strategicObjective: row.strategicObjective ?? null,
+      specificObjective: row.specificObjective ?? null,
+      department: row.department,
+      measure: row.measure,
+      targetOutput: row.targetOutput,
+      weight: row.weight,
+      perspective: row.perspective,
+      kpiTitle: row.kpiTitle,
+      initiativeTitle: row.initiativeTitle ?? null,
+      performance: row.performance
+    });
+    map.set(row.perspective, list);
+  }
+  return map;
+}
+
+export function downloadCorporateModeratedCardPdf(input: {
+  fileName: string;
+  metadata: ScorecardPrintMetadata;
+  rows: CorporateModeratedPdfRow[];
+  performanceTab: PerformanceTab;
+}) {
+  downloadStaffScorecardPdf({
+    fileName: input.fileName,
+    metadata: input.metadata,
+    groupedByPerspective: corporateGridRowsToPdfMap(input.rows),
+    performanceTab: input.performanceTab
+  });
+}
+
 type IndividualAssignment = {
   id: string;
   weight: number;
   targetOutput: number;
   perspective: Perspective;
-  measure: string;
+  measure: KpiMeasure;
   department: string;
   no: number;
   srNo?: string | null;
@@ -342,7 +399,13 @@ export function buildIndividualCardPdfSections(
     for (const group of groups) {
       const representative = group.children[0];
       const parentWeight = group.children.reduce((sum, row) => sum + row.weight, 0);
-      const parentTarget = group.children.reduce((sum, row) => sum + row.targetOutput, 0);
+      const initiativeRows = displayAssignmentRows(group.children);
+      const parentTarget = isStandaloneKpiGroup(group.children)
+        ? group.children[0]?.targetOutput ?? 0
+        : rollupInitiativeTargetOutputs(
+            representative.measure,
+            initiativeRows.map((row) => row.targetOutput)
+          );
       const userIds = new Set<string>();
       for (const child of group.children) {
         for (const join of child.initiative?.responsibleUsers ?? []) {

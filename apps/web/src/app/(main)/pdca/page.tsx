@@ -34,7 +34,8 @@ const PDCA_STAGE_LINKS = [
     links: [
       { href: "/staff/check", label: "Individual moderated scorecard" },
       { href: "/dashboard", label: "Performance dashboard" },
-      { href: "/moderation", label: "Moderation and validation" }
+      { href: "/moderation", label: "Corporate moderated card" },
+      { href: "/moderation/employees", label: "Employee moderation" }
     ]
   },
   {

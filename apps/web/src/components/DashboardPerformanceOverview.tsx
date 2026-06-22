@@ -347,10 +347,16 @@ export function DashboardPerformanceOverview() {
             Manager workspace
           </Link>
           <Link
+            href="/moderation/employees"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+          >
+            Employee moderation
+          </Link>
+          <Link
             href="/moderation"
             className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
           >
-            Moderation
+            Corporate moderated card
           </Link>
           <Link
             href="/executive"
@@ -653,7 +659,7 @@ export function DashboardPerformanceOverview() {
         <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Moderation queue</p>
           <p className="mt-2 text-3xl font-semibold tabular-nums">{data.summary.moderationQueueCount}</p>
-          <Link href="/moderation" className="mt-1 inline-block text-xs font-medium text-sky-700 hover:underline">
+          <Link href="/moderation/employees" className="mt-1 inline-block text-xs font-medium text-sky-700 hover:underline">
             Calibrate and approve →
           </Link>
         </article>
@@ -818,8 +824,8 @@ export function DashboardPerformanceOverview() {
         <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-lg font-semibold text-slate-900">Moderation queue</h3>
-            <Link href="/moderation" className="text-sm font-medium text-sky-700 hover:underline">
-              Open moderation
+            <Link href="/moderation/employees" className="text-sm font-medium text-sky-700 hover:underline">
+              Open employee moderation
             </Link>
           </div>
           {data.queues.moderation.items.length === 0 ? (

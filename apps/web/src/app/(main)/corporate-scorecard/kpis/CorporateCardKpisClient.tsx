@@ -7,6 +7,7 @@ import { roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { useIsReadOnlySession } from "@/lib/session";
+import { rollupInitiativeTargetOutputs } from "@/lib/kpiInitiatives";
 
 async function apiDelete(path: string): Promise<void> {
   const res = await fetch(apiUrl(path), { method: "DELETE", headers: authJsonHeaders() });
@@ -120,6 +121,15 @@ function realInitiativesFor(row: CorporateKpiRow): Initiative[] {
   const list = row.initiatives ?? [];
   const real = list.filter((initiative) => !isLineInitiativeTitle(row, initiative.title));
   return real.length > 0 ? real : [];
+}
+
+/** Corporate-level owners, falling back to the hidden line initiative for standalone KPIs. */
+function effectiveCorporateResponsibleUserIds(row: CorporateKpiRow): string[] {
+  const corporateIds = (row.responsibleUsers ?? []).map((join) => join.user.id);
+  if (corporateIds.length > 0) return corporateIds;
+  const lineInitiative = lineInitiativeFor(row);
+  if (!lineInitiative) return [];
+  return (lineInitiative.responsibleUsers ?? []).map((join) => join.user.id);
 }
 
 type InitiativeEditDraft = {
@@ -238,7 +248,7 @@ export function CorporateCardKpisClient() {
   const readOnlySession = useIsReadOnlySession();
   const [canManageKpis, setCanManageKpis] = useState(false);
   const [viewFiscalYearId, setViewFiscalYearId] = useState("");
-  const [currentUserId, setCurrentUserId] = useState("");
+  const [, setCurrentUserId] = useState("");
   const [evidenceModal, setEvidenceModal] = useState<{
     corporateKpiId: string;
     initiativeId: string | null;
@@ -400,14 +410,18 @@ export function CorporateCardKpisClient() {
 
   const createInitiativesToSave = initiativeDrafts;
 
-  const initiativesTargetOutputSum = useMemo(
-    () => createInitiativesToSave.reduce((sum, item) => sum + Number(item.targetOutput || 0), 0),
-    [createInitiativesToSave]
+  const initiativesTargetOutputRollup = useMemo(
+    () =>
+      rollupInitiativeTargetOutputs(
+        form.measure,
+        createInitiativesToSave.map((item) => Number(item.targetOutput || 0))
+      ),
+    [createInitiativesToSave, form.measure]
   );
 
   const hasCreateInitiatives = createInitiativesToSave.length > 0;
   const displayedCreateTargetOutput = hasCreateInitiatives
-    ? String(initiativesTargetOutputSum)
+    ? String(initiativesTargetOutputRollup)
     : form.targetOutput;
 
   const addInitiativeDraft = () => {
@@ -415,8 +429,11 @@ export function CorporateCardKpisClient() {
     if (!draft) return;
     setInitiativeDrafts((prev) => {
       const next = [...prev, draft];
-      const sum = next.reduce((acc, item) => acc + Number(item.targetOutput || 0), 0);
-      setForm((formPrev) => ({ ...formPrev, targetOutput: String(sum) }));
+      const rolledUp = rollupInitiativeTargetOutputs(
+        form.measure,
+        next.map((item) => Number(item.targetOutput || 0))
+      );
+      setForm((formPrev) => ({ ...formPrev, targetOutput: String(rolledUp) }));
       return next;
     });
     setInitiativeForm({ title: "", targetOutput: "", responsibleUserIds: [] });
@@ -425,8 +442,11 @@ export function CorporateCardKpisClient() {
   const removeInitiativeDraft = (idx: number) => {
     setInitiativeDrafts((prev) => {
       const next = prev.filter((_row, i) => i !== idx);
-      const sum = next.reduce((acc, item) => acc + Number(item.targetOutput || 0), 0);
-      setForm((formPrev) => ({ ...formPrev, targetOutput: next.length > 0 ? String(sum) : "" }));
+      const rolledUp = rollupInitiativeTargetOutputs(
+        form.measure,
+        next.map((item) => Number(item.targetOutput || 0))
+      );
+      setForm((formPrev) => ({ ...formPrev, targetOutput: next.length > 0 ? String(rolledUp) : "" }));
       return next;
     });
   };
@@ -497,25 +517,28 @@ export function CorporateCardKpisClient() {
     setError(null);
     setStatus({ kind: "loading", message: "Creating KPI line…" });
     try {
+      const createPayload: Record<string, unknown> = {
+        title: form.specificObjective.trim(),
+        srNo: form.srNo.trim() || undefined,
+        strategicObjective: selectedObjective.title,
+        specificObjective: form.specificObjective.trim(),
+        perspective: form.perspective,
+        measure: form.measure,
+        targetOutput: hasCreateInitiatives ? initiativesTargetOutputRollup : Number(form.targetOutput || 0),
+        weight: Number(form.weight || 0),
+        fiscalYearId: form.fiscalYearId,
+        owningDepartmentId: form.departmentId,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [form.departmentId],
+        useCanonicalFinancialValues: false,
+        autoExpandDepartments: !hasCreateInitiatives
+      };
+      if (!hasCreateInitiatives) {
+        createPayload.responsibleUserIds = form.responsibleUserIds;
+      }
       const created = await apiJson<{ id: string }>("/api/kpis/corporate", {
         method: "POST",
-        body: JSON.stringify({
-          title: form.specificObjective.trim(),
-          srNo: form.srNo.trim() || undefined,
-          strategicObjective: selectedObjective.title,
-          specificObjective: form.specificObjective.trim(),
-          perspective: form.perspective,
-          measure: form.measure,
-          targetOutput: hasCreateInitiatives ? initiativesTargetOutputSum : Number(form.targetOutput || 0),
-          weight: Number(form.weight || 0),
-          fiscalYearId: form.fiscalYearId,
-          owningDepartmentId: form.departmentId,
-          applicabilityScope: "SelectedDepartments",
-          applicableDepartmentIds: [form.departmentId],
-          responsibleUserIds: form.responsibleUserIds,
-          useCanonicalFinancialValues: false,
-          autoExpandDepartments: !hasCreateInitiatives
-        })
+        body: JSON.stringify(createPayload)
       });
 
       if (hasCreateInitiatives) {
@@ -564,7 +587,7 @@ export function CorporateCardKpisClient() {
       (o) => o.title === row.strategicObjective && objectiveYearMap.get(o.id) === row.fiscalYearId
     );
     const realInitiatives = realInitiativesFor(row);
-    const parentUserIds = (row.responsibleUsers ?? []).map((r) => r.user.id);
+    const parentUserIds = effectiveCorporateResponsibleUserIds(row);
     setEditForm({
       srNo: row.srNo ?? "",
       fiscalYearId: row.fiscalYearId,
@@ -626,12 +649,15 @@ export function CorporateCardKpisClient() {
 
   const hasEditInitiatives = editInitiatives.length > 0;
 
-  const editInitiativesTargetSum = useMemo(() => {
-    return editInitiatives.reduce((sum, item) => {
-      const draft = initiativeEdits[item.id];
-      return sum + Number(draft?.targetOutput ?? item.targetOutput ?? 0);
-    }, 0);
-  }, [editInitiatives, initiativeEdits]);
+  const editInitiativesTargetRollup = useMemo(() => {
+    return rollupInitiativeTargetOutputs(
+      editForm.measure,
+      editInitiatives.map((item) => {
+        const draft = initiativeEdits[item.id];
+        return Number(draft?.targetOutput ?? item.targetOutput ?? 0);
+      })
+    );
+  }, [editInitiatives, initiativeEdits, editForm.measure]);
 
   const addInitiativeToExistingKpi = async () => {
     if (!editingRowId) return;
@@ -739,21 +765,25 @@ export function CorporateCardKpisClient() {
       if (hasEditInitiatives) {
         await saveAllInitiativeEdits(editingRowId, editForm.departmentId || null);
       }
+      const editPayload: Record<string, unknown> = {
+        title: editForm.specificObjective.trim(),
+        srNo: editForm.srNo.trim() || undefined,
+        strategicObjective: objective.title,
+        specificObjective: editForm.specificObjective.trim(),
+        perspective: editForm.perspective,
+        measure: editForm.measure,
+        targetOutput: hasEditInitiatives ? editInitiativesTargetRollup : Number(editForm.targetOutput || 0),
+        weight: Number(editForm.weight || 0),
+        fiscalYearId: editForm.fiscalYearId,
+        owningDepartmentId: editForm.departmentId || null
+      };
+      // Initiative KPIs store responsibility per initiative; omit corporate list so saves do not wipe them.
+      if (!hasEditInitiatives) {
+        editPayload.responsibleUserIds = editForm.responsibleUserIds;
+      }
       await apiJson(`/api/kpis/corporate/${editingRowId}`, {
         method: "PATCH",
-        body: JSON.stringify({
-          title: editForm.specificObjective.trim(),
-          srNo: editForm.srNo.trim() || undefined,
-          strategicObjective: objective.title,
-          specificObjective: editForm.specificObjective.trim(),
-          perspective: editForm.perspective,
-          measure: editForm.measure,
-          targetOutput: hasEditInitiatives ? editInitiativesTargetSum : Number(editForm.targetOutput || 0),
-          weight: Number(editForm.weight || 0),
-          fiscalYearId: editForm.fiscalYearId,
-          owningDepartmentId: editForm.departmentId || null,
-          responsibleUserIds: editForm.responsibleUserIds
-        })
+        body: JSON.stringify(editPayload)
       });
       closeEditModal();
       await loadAll();
@@ -1013,7 +1043,7 @@ export function CorporateCardKpisClient() {
               />
               {hasCreateInitiatives ? (
                 <span className="mt-1 block text-[11px] text-slate-500">
-                  Auto-summed from initiatives.
+                  Auto-calculated from initiatives.
                 </span>
               ) : null}
             </label>
@@ -1021,27 +1051,36 @@ export function CorporateCardKpisClient() {
 
           <fieldset className="rounded-md border border-slate-200 p-3">
             <legend className="px-1 text-sm font-medium text-slate-800">Responsibility (linked users)</legend>
-            <p className="text-xs text-slate-500">
-              Assign users on the KPI line for standalone KPIs (no child initiatives). When you add initiatives below,
-              assign responsibility per initiative — each employee receives only their assigned initiatives.
-            </p>
-            {users.length === 0 ? (
-              <p className="mt-2 text-xs text-slate-500">No users available.</p>
+            {hasCreateInitiatives ? (
+              <p className="text-xs text-slate-500">
+                This KPI has child initiatives — assign responsible users on each initiative below. Each employee
+                receives only their assigned initiatives on their individual scorecard.
+              </p>
             ) : (
-              <div className="mt-2 space-y-2">
-                <SelectedUsersSummary ids={form.responsibleUserIds} users={users} />
-                <button
-                  type="button"
-                  className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-800 hover:bg-slate-50"
-                  onClick={() =>
-                    openUserPicker("Responsibility (linked users)", form.responsibleUserIds, (ids) =>
-                      setForm((prev) => ({ ...prev, responsibleUserIds: ids }))
-                    )
-                  }
-                >
-                  {form.responsibleUserIds.length > 0 ? "Change users" : "Select users"}
-                </button>
-              </div>
+              <>
+                <p className="text-xs text-slate-500">
+                  Assign users on the KPI line for standalone KPIs (no child initiatives). When you add initiatives
+                  below, assign responsibility per initiative — each employee receives only their assigned initiatives.
+                </p>
+                {users.length === 0 ? (
+                  <p className="mt-2 text-xs text-slate-500">No users available.</p>
+                ) : (
+                  <div className="mt-2 space-y-2">
+                    <SelectedUsersSummary ids={form.responsibleUserIds} users={users} />
+                    <button
+                      type="button"
+                      className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-800 hover:bg-slate-50"
+                      onClick={() =>
+                        openUserPicker("Responsibility (linked users)", form.responsibleUserIds, (ids) =>
+                          setForm((prev) => ({ ...prev, responsibleUserIds: ids }))
+                        )
+                      }
+                    >
+                      {form.responsibleUserIds.length > 0 ? "Change users" : "Select users"}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </fieldset>
 
@@ -1133,13 +1172,14 @@ export function CorporateCardKpisClient() {
             <p>
               Parent target output:{" "}
               <strong>
-                {hasCreateInitiatives ? initiativesTargetOutputSum : Number(form.targetOutput || 0)}
+                {hasCreateInitiatives ? initiativesTargetOutputRollup : Number(form.targetOutput || 0)}
               </strong>{" "}
               {form.measure}
             </p>
             {hasCreateInitiatives ? (
               <p className="mt-1 text-xs text-slate-600">
-                Auto-calculated as the sum of all initiative target outputs.
+                Auto-calculated from initiative target outputs
+                {form.measure === "Percentage" ? " (average for percentage KPIs)." : " (sum for number/currency KPIs)."}
               </p>
             ) : (
               <p className="mt-1 text-xs text-slate-600">No child initiatives: parent KPI keeps its own target output.</p>
@@ -1185,7 +1225,17 @@ export function CorporateCardKpisClient() {
                   <span className="text-xs text-slate-600">{rowsForPerspective.length} line(s)</span>
                 </header>
                 {rowsForPerspective.length === 0 ? (
-                  <p className="px-3 py-4 text-sm text-slate-500">No KPI lines in this perspective for the selected fiscal year.</p>
+                  <p className="px-3 py-4 text-sm text-slate-500">
+                    {perspective === "LearningAndGrowth" ? (
+                      <>
+                        No Learning &amp; growth KPI lines yet. Create one here with quadrant{" "}
+                        <strong>Learning and Growth</strong>, assign responsible owners, then cascade to individual
+                        cards (every tier requires 10% Learning &amp; growth weight on the individual card).
+                      </>
+                    ) : (
+                      <>No KPI lines in this perspective for the selected fiscal year.</>
+                    )}
+                  </p>
                 ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[1020px] table-fixed break-words text-left text-sm">
@@ -1603,7 +1653,7 @@ export function CorporateCardKpisClient() {
                     min={0}
                     step="any"
                     value={
-                      hasEditInitiatives ? String(editInitiativesTargetSum) : editForm.targetOutput
+                      hasEditInitiatives ? String(editInitiativesTargetRollup) : editForm.targetOutput
                     }
                     onChange={(e) => setEditForm((prev) => ({ ...prev, targetOutput: e.target.value }))}
                     disabled={hasEditInitiatives}
@@ -1611,7 +1661,7 @@ export function CorporateCardKpisClient() {
                   />
                   {hasEditInitiatives ? (
                     <span className="mt-1 block text-[11px] text-slate-500">
-                      Auto-summed from initiatives.
+                      Auto-calculated from initiatives.
                     </span>
                   ) : null}
                 </label>
@@ -1619,27 +1669,35 @@ export function CorporateCardKpisClient() {
 
               <fieldset className="rounded-md border border-slate-200 p-3">
                 <legend className="px-1 text-sm font-medium text-slate-800">Responsibility (linked users)</legend>
-                <p className="text-xs text-slate-500">
-                  Assign users on the KPI line for standalone KPIs. When initiatives exist below, assign users per
-                  initiative.
-                </p>
-                {users.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-500">No users available.</p>
+                {hasEditInitiatives ? (
+                  <p className="text-xs text-slate-500">
+                    This KPI has child initiatives — assign responsible users on each initiative below.
+                  </p>
                 ) : (
-                  <div className="mt-2 space-y-2">
-                    <SelectedUsersSummary ids={editForm.responsibleUserIds} users={users} />
-                    <button
-                      type="button"
-                      className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-800 hover:bg-slate-50"
-                      onClick={() =>
-                        openUserPicker("Responsibility (linked users)", editForm.responsibleUserIds, (ids) =>
-                          setEditForm((prev) => ({ ...prev, responsibleUserIds: ids }))
-                        )
-                      }
-                    >
-                      {editForm.responsibleUserIds.length > 0 ? "Change users" : "Select users"}
-                    </button>
-                  </div>
+                  <>
+                    <p className="text-xs text-slate-500">
+                      Assign users on the KPI line for standalone KPIs. When initiatives exist below, assign users per
+                      initiative.
+                    </p>
+                    {users.length === 0 ? (
+                      <p className="mt-2 text-xs text-slate-500">No users available.</p>
+                    ) : (
+                      <div className="mt-2 space-y-2">
+                        <SelectedUsersSummary ids={editForm.responsibleUserIds} users={users} />
+                        <button
+                          type="button"
+                          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-800 hover:bg-slate-50"
+                          onClick={() =>
+                            openUserPicker("Responsibility (linked users)", editForm.responsibleUserIds, (ids) =>
+                              setEditForm((prev) => ({ ...prev, responsibleUserIds: ids }))
+                            )
+                          }
+                        >
+                          {editForm.responsibleUserIds.length > 0 ? "Change users" : "Select users"}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </fieldset>
 

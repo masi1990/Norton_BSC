@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Loader2, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { apiJson } from "@/lib/api";
+import { isOptimisticLockError } from "@/lib/optimistic-lock";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import {
   achievementPercentClass,
@@ -14,8 +15,8 @@ import {
 import { BalancedScorecardTabs } from "@/components/BalancedScorecardTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { NarrativeEntryView } from "@/components/EvidenceNarrativeEntry";
-import { KpiNotificationBadge, useNotificationSummary } from "@/components/NotificationsPanel";
-import { PreliminaryReviewPanel } from "@/components/PreliminaryReviewPanel";
+import { KpiLineReviewStatus, KpiNotificationBadge, useNotificationSummary, useReviewSummaries } from "@/components/NotificationsPanel";
+import { PreliminaryReviewPanel, type PreliminaryReview } from "@/components/PreliminaryReviewPanel";
 import { ScorecardKpiPager } from "@/components/ScorecardKpiPager";
 import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
@@ -24,10 +25,22 @@ import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
   flattenScorecardRowGroups,
-  frozenCellStyle,
+  frozenCellLayout,
+  frozenColumnEdgeStyle,
+  frozenTierHint,
   groupScorecardRowsByParent,
-  paginateScorecardGroups
+  paginateScorecardGroups,
+  resolveScorecardFreezeTier,
+  type ScorecardFreezeTier
 } from "@/lib/scorecardTableLayout";
+import {
+  buildModeratedPerspectiveAggregates,
+  QUADRANT_TOTAL_CARDS,
+  sumGrandAggregate,
+  weightedForPerformanceTab,
+  type PerspectiveAggregate
+} from "@/lib/perspective-aggregates";
+import { PERSP_LABEL, PERSPECTIVE_ORDER, PERSPECTIVE_STYLES } from "@/lib/quadrant-totals";
 
 type Me = {
   id: string;
@@ -53,6 +66,7 @@ type ScorecardPerformance = {
   scorecardId: string | null;
   departmentKpiId?: string | null;
   status: string | null;
+  updatedAt?: string | null;
   month1: number;
   month2: number;
   month3: number;
@@ -115,24 +129,7 @@ type ScorecardTab = "corporate" | "department" | "individual";
 type PerformanceTab = QuarterKey | "all" | "cumulative";
 type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
 
-const PERSPECTIVE_ORDER: readonly Perspective[] = ["Financial", "Customer", "InternalProcess", "LearningAndGrowth"];
-
-const PERSP_LABEL: Record<Perspective, string> = {
-  Financial: "Financial",
-  Customer: "Customer",
-  InternalProcess: "Internal process",
-  LearningAndGrowth: "Learning & growth"
-};
-
-const PERSPECTIVE_STYLES: Record<
-  Perspective,
-  { surface: string; header: string; border: string; pillText: string; swatch: string }
-> = {
-  Financial: { surface: "bg-sky-50", header: "bg-sky-100", border: "border-sky-200", pillText: "text-sky-900", swatch: "bg-sky-400" },
-  Customer: { surface: "bg-emerald-50", header: "bg-emerald-100", border: "border-emerald-200", pillText: "text-emerald-900", swatch: "bg-emerald-400" },
-  InternalProcess: { surface: "bg-amber-50", header: "bg-amber-100", border: "border-amber-200", pillText: "text-amber-900", swatch: "bg-amber-400" },
-  LearningAndGrowth: { surface: "bg-violet-50", header: "bg-violet-100", border: "border-violet-200", pillText: "text-violet-900", swatch: "bg-violet-400" }
-};
+type QuadrantViewTab = "all" | Perspective;
 
 const MONTH_KEYS = [
   "month1", "month2", "month3", "month4", "month5", "month6",
@@ -177,6 +174,7 @@ type ScorecardMonthsPatchResponse = {
   cumulativeTotal: number;
   cumulativeAchieve: number;
   cumulativeWeighted: number;
+  updatedAt: string;
 };
 
 const PERFORMANCE_TABS: Array<{ key: PerformanceTab; label: string; hint?: string }> = [
@@ -208,54 +206,35 @@ const isQuarterTab = (tab: PerformanceTab): tab is QuarterKey => tab !== "all" &
 
 const fmt = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "—");
 
-const frozenColumnProps = (
+const PIN_LABELS_KEY = "staff-pin-labels";
+
+const identityCellProps = (
   columnIndex: number,
-  options: { isHeader?: boolean; background: string }
-): { className: string; style: CSSProperties } => {
-  const layout = frozenCellStyle(columnIndex, { isHeader: options.isHeader, top: options.isHeader ? 0 : undefined });
+  tier: ScorecardFreezeTier,
+  options: { isHeader?: boolean; background: string; extraClassName?: string }
+): { className: string; style?: CSSProperties } => {
+  const layout = frozenCellLayout(columnIndex, tier, {
+    isHeader: options.isHeader,
+    top: options.isHeader ? 0 : undefined
+  });
+  const pad = tier === "compact" || tier === "minimal" ? "p-1" : "p-1.5 sm:p-2";
+  const base = `${pad} align-top text-xs sm:text-sm ${options.background} ${options.extraClassName ?? ""}`.trim();
+  if (!layout.frozen) {
+    return { className: base };
+  }
   return {
-    className: `sticky p-2 ${options.background}`,
+    className: `sticky ${base}`,
     style: {
       left: layout.left,
       width: layout.width,
       minWidth: layout.width,
       maxWidth: layout.width,
       zIndex: layout.zIndex,
-      top: options.isHeader ? 0 : undefined
+      top: options.isHeader ? 0 : undefined,
+      ...frozenColumnEdgeStyle(layout.isLastFrozen)
     }
   };
 };
-
-const mergeFrozenCell = (
-  columnIndex: number,
-  background: string,
-  extraClassName = "",
-  isHeader = false
-) => {
-  const props = frozenColumnProps(columnIndex, { isHeader, background });
-  return {
-    ...props,
-    className: extraClassName ? `${props.className} ${extraClassName}` : props.className
-  };
-};
-
-type PerspectiveAggregate = {
-  weight: number;
-  q1Weighted: number;
-  q2Weighted: number;
-  q3Weighted: number;
-  q4Weighted: number;
-  cumulativeWeighted: number;
-};
-
-const emptyPerspectiveAggregate = (): PerspectiveAggregate => ({
-  weight: 0,
-  q1Weighted: 0,
-  q2Weighted: 0,
-  q3Weighted: 0,
-  q4Weighted: 0,
-  cumulativeWeighted: 0
-});
 
 const levelTitle: Record<ScorecardTab, string> = {
   corporate: "Corporate Scorecard",
@@ -277,6 +256,11 @@ export default function StaffScorecardPage() {
 
   const [activeTab, setActiveTab] = useState<ScorecardTab>("individual");
   const [performanceTab, setPerformanceTab] = useState<PerformanceTab>("Q1");
+  const [quadrantViewTab, setQuadrantViewTab] = useState<QuadrantViewTab>("all");
+  const [quadrantTotalsOpen, setQuadrantTotalsOpen] = useState(true);
+  const [pinLabels, setPinLabels] = useState(true);
+  const [tableContainerWidth, setTableContainerWidth] = useState(0);
+  const tableScrollObserverRef = useRef<ResizeObserver | null>(null);
   const [perspectivePages, setPerspectivePages] = useState<Record<Perspective, number>>({
     Financial: 0,
     Customer: 0,
@@ -320,6 +304,7 @@ export default function StaffScorecardPage() {
     >
   >({});
   const persistedDraftsRef = useRef<Record<string, Record<MonthKey, string>>>({});
+  const updatedAtByKeyRef = useRef<Record<string, string>>({});
   const monthDraftsRef = useRef<Record<string, Record<MonthKey, string>>>({});
   const saveTimersRef = useRef<Record<string, number>>({});
   const crudDismissTimerRef = useRef<number | null>(null);
@@ -338,11 +323,60 @@ export default function StaffScorecardPage() {
     }
   }, []);
 
-  const isElevated = roleHasAtLeast(me?.role, "Manager");
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
   const canEditMonths = activeTab === "individual" && viewingSelf;
   const { summary: notificationSummary, reload: reloadNotifications } = useNotificationSummary(fyId || undefined);
+  const { summaries: reviewSummaries, updateForScorecard: updateReviewSummary } = useReviewSummaries(
+    activeTab === "individual" && viewingSelf ? fyId || undefined : undefined
+  );
+
+  const onReviewsChanged = useCallback(
+    (scorecardId: string, reviews: PreliminaryReview[]) => {
+      updateReviewSummary(scorecardId, reviews);
+      void reloadNotifications();
+    },
+    [reloadNotifications, updateReviewSummary]
+  );
   const scorecardPrintRootId = "staff-scorecard-print-root";
+
+  const freezeTier = useMemo(
+    () =>
+      resolveScorecardFreezeTier(tableContainerWidth, {
+        pinLabels,
+        wideMonthView: performanceTab === "all"
+      }),
+    [pinLabels, performanceTab, tableContainerWidth]
+  );
+  const freezeTierMessage = frozenTierHint(freezeTier);
+
+  const attachTableScrollRef = useCallback((node: HTMLDivElement | null) => {
+    if (tableScrollObserverRef.current) {
+      tableScrollObserverRef.current.disconnect();
+      tableScrollObserverRef.current = null;
+    }
+    if (!node) return;
+    const updateWidth = () => setTableContainerWidth(node.clientWidth);
+    updateWidth();
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(node);
+    tableScrollObserverRef.current = observer;
+  }, []);
+
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(PIN_LABELS_KEY);
+      if (stored === "false") setPinLabels(false);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      tableScrollObserverRef.current?.disconnect();
+    },
+    []
+  );
 
   const evidenceTargetForRow = useCallback((row: ScorecardGridRow) => {
     const departmentKpiId = row.departmentKpiId ?? row.performance?.departmentKpiId ?? null;
@@ -521,6 +555,9 @@ export default function StaffScorecardPage() {
         } else {
           drafts[scorecardId] = serverDraft;
           persisted[scorecardId] = serverDraft;
+          if (perf.updatedAt) {
+            updatedAtByKeyRef.current[scorecardId] = perf.updatedAt;
+          }
         }
       }
       setMonthDrafts(drafts);
@@ -588,7 +625,7 @@ export default function StaffScorecardPage() {
       InternalProcess: 0,
       LearningAndGrowth: 0
     });
-  }, [activeTab, fyId, performanceTab, selectedUserId, departmentId]);
+  }, [activeTab, fyId, performanceTab, selectedUserId, departmentId, quadrantViewTab]);
 
   const groupedByPerspective = useMemo(() => {
     const grouped = new Map<Perspective, ScorecardGridRow[]>();
@@ -601,43 +638,20 @@ export default function StaffScorecardPage() {
   }, [grid?.rows]);
 
   /** Roll up parent KPI line weights and weighted scores per BSC quadrant (perspective). */
-  const perspectiveAggregates = useMemo(() => {
-    const agg: Record<Perspective, PerspectiveAggregate> = {
-      Financial: emptyPerspectiveAggregate(),
-      Customer: emptyPerspectiveAggregate(),
-      InternalProcess: emptyPerspectiveAggregate(),
-      LearningAndGrowth: emptyPerspectiveAggregate()
-    };
-    for (const row of grid?.rows ?? []) {
-      if (row.rowType !== "parent") continue;
-      const bucket = agg[row.perspective];
-      bucket.weight += Number(row.weight) || 0;
-      const perf = row.performance;
-      if (!perf) continue;
-      bucket.q1Weighted += Number(perf.q1Weighted) || 0;
-      bucket.q2Weighted += Number(perf.q2Weighted) || 0;
-      bucket.q3Weighted += Number(perf.q3Weighted) || 0;
-      bucket.q4Weighted += Number(perf.q4Weighted) || 0;
-      bucket.cumulativeWeighted += Number(perf.cumulativeWeighted) || 0;
-    }
-    return agg;
-  }, [grid?.rows]);
+  const perspectiveAggregates = useMemo(
+    () => buildModeratedPerspectiveAggregates(grid?.rows ?? []),
+    [grid?.rows]
+  );
 
-  const grandAggregate = useMemo(() => {
-    return PERSPECTIVE_ORDER.reduce<PerspectiveAggregate>(
-      (total, perspective) => {
-        const row = perspectiveAggregates[perspective];
-        total.weight += row.weight;
-        total.q1Weighted += row.q1Weighted;
-        total.q2Weighted += row.q2Weighted;
-        total.q3Weighted += row.q3Weighted;
-        total.q4Weighted += row.q4Weighted;
-        total.cumulativeWeighted += row.cumulativeWeighted;
-        return total;
-      },
-      emptyPerspectiveAggregate()
-    );
-  }, [perspectiveAggregates]);
+  const grandAggregate = useMemo(
+    () => sumGrandAggregate(perspectiveAggregates),
+    [perspectiveAggregates]
+  );
+
+  const visiblePerspectives = useMemo(() => {
+    if (quadrantViewTab === "all") return [...PERSPECTIVE_ORDER];
+    return [quadrantViewTab];
+  }, [quadrantViewTab]);
 
   const draftKeyForRow = (row: ScorecardGridRow) => row.performance?.scorecardId ?? row.rowKey;
 
@@ -645,25 +659,31 @@ export default function StaffScorecardPage() {
   const isPerformanceLine = (row: ScorecardGridRow) =>
     row.rowType === "child" || (row.rowType === "parent" && !!row.departmentKpiId);
 
-  const isRowEditable = (row: ScorecardGridRow) =>
-    canEditMonths &&
-    isPerformanceLine(row) &&
-    !!row.performance?.scorecardId &&
-    !row.performance.readOnlyMonths &&
-    row.performance.status !== "Locked";
+  const isRowEditable = useCallback(
+    (row: ScorecardGridRow) =>
+      canEditMonths &&
+      isPerformanceLine(row) &&
+      !!row.performance?.scorecardId &&
+      !row.performance.readOnlyMonths &&
+      row.performance.status !== "Locked",
+    [canEditMonths]
+  );
 
-  const isRowDirty = useCallback((row: ScorecardGridRow, draft?: Record<MonthKey, string>) => {
-    const key = draftKeyForRow(row);
-    const persisted = persistedDraftsRef.current[key];
-    const current = draft ?? monthDraftsRef.current[key];
-    if (!persisted || !current) return false;
-    return MONTH_KEYS.some((monthKey) => persisted[monthKey] !== current[monthKey]);
-  }, []);
+  const isRowDirty = useCallback(
+    (row: ScorecardGridRow, draftOverride?: Record<MonthKey, string>) => {
+      const key = draftKeyForRow(row);
+      const persisted = persistedDraftsRef.current[key];
+      const current = draftOverride ?? monthDrafts[key];
+      if (!persisted || !current) return false;
+      return MONTH_KEYS.some((monthKey) => persisted[monthKey] !== current[monthKey]);
+    },
+    [monthDrafts]
+  );
 
   const dirtyEditableRows = useMemo(() => {
     if (!canEditMonths || !grid?.rows) return [] as ScorecardGridRow[];
     return grid.rows.filter((row) => isRowEditable(row) && isRowDirty(row));
-  }, [canEditMonths, grid?.rows, monthDrafts, isRowDirty]);
+  }, [canEditMonths, grid?.rows, isRowEditable, isRowDirty]);
 
   const hasPendingChanges = dirtyEditableRows.length > 0;
   const showFloatingSave = canEditMonths && hasPendingChanges;
@@ -696,14 +716,21 @@ export default function StaffScorecardPage() {
         });
       }
       try {
-        const body: Record<string, number> = {};
+        const body: Record<string, number | string> = {};
         for (const monthKey of MONTH_KEYS) {
           body[monthKey] = Number(draft[monthKey] ?? 0);
         }
-        await apiJson<ScorecardMonthsPatchResponse>(`/api/scorecards/${scorecardId}/months`, {
+        const expectedUpdatedAt = updatedAtByKeyRef.current[key];
+        if (expectedUpdatedAt) {
+          body.expectedUpdatedAt = expectedUpdatedAt;
+        }
+        const response = await apiJson<ScorecardMonthsPatchResponse>(`/api/scorecards/${scorecardId}/months`, {
           method: "PATCH",
           body: JSON.stringify(body)
         });
+        if (response.updatedAt) {
+          updatedAtByKeyRef.current[key] = response.updatedAt;
+        }
         persistedDraftsRef.current = {
           ...persistedDraftsRef.current,
           [key]: { ...draft }
@@ -719,6 +746,9 @@ export default function StaffScorecardPage() {
         }
       } catch (e) {
         const message = (e as Error).message;
+        if (isOptimisticLockError(e)) {
+          await loadGrid({ silent: true, preserveDirtyDrafts: false });
+        }
         setGridError(message);
         if (!options?.silent) {
           showCrudStatus({ kind: "error", message });
@@ -728,7 +758,7 @@ export default function StaffScorecardPage() {
         setSavingRowKey(null);
       }
     },
-    [isRowDirty, refreshGridSilently, showCrudStatus]
+    [isRowDirty, loadGrid, refreshGridSilently, showCrudStatus]
   );
 
   const saveAllPendingChanges = useCallback(async () => {
@@ -813,12 +843,20 @@ export default function StaffScorecardPage() {
     <span className={achievementPercentClass(value)}>{fmt(value)}%</span>
   );
 
+  const lineLabelForRow = (row: ScorecardGridRow) =>
+    row.initiativeTitle || row.specificObjective || row.kpiTitle || `KPI line ${row.no}`;
+
   const renderMonthInput = (row: ScorecardGridRow, perf: ScorecardPerformance, key: MonthKey, monthNum: number) => (
-    <td key={key} className="p-1 tabular-nums">
+    <td key={key} className="min-w-[3.25rem] p-1 tabular-nums">
+      <label className="sr-only" htmlFor={`${row.rowKey}-${key}`}>
+        {lineLabelForRow(row)}, month {monthNum} actual
+      </label>
       <input
+        id={`${row.rowKey}-${key}`}
         type="number"
+        inputMode="decimal"
         step="any"
-        className="w-16 rounded border border-slate-300 bg-white px-1 py-0.5 text-xs"
+        className="min-h-9 w-full min-w-[3.25rem] max-w-[4.75rem] rounded border border-slate-300 bg-white px-1.5 py-1 text-sm text-slate-900 focus:border-cyan-600 focus:outline focus:outline-2 focus:outline-offset-0 focus:outline-cyan-600"
         value={monthDrafts[draftKeyForRow(row)]?.[key] ?? String(perf[key])}
         onChange={(e) => {
           const rowKey = draftKeyForRow(row);
@@ -831,7 +869,7 @@ export default function StaffScorecardPage() {
           setMonthDrafts((prev) => ({ ...prev, [rowKey]: nextDraft }));
           scheduleRowSave(row);
         }}
-        aria-label={`Month ${monthNum}`}
+        aria-label={`${lineLabelForRow(row)}, month ${monthNum} actual`}
       />
     </td>
   );
@@ -940,16 +978,8 @@ export default function StaffScorecardPage() {
   };
 
   /** Weighted score of an aggregate for the currently selected performance view. */
-  const weightedForActiveTab = (aggregate: PerspectiveAggregate): number => {
-    switch (performanceTab) {
-      case "Q1": return aggregate.q1Weighted;
-      case "Q2": return aggregate.q2Weighted;
-      case "Q3": return aggregate.q3Weighted;
-      case "Q4": return aggregate.q4Weighted;
-      case "all": return aggregate.cumulativeWeighted;
-      case "cumulative": return aggregate.cumulativeWeighted;
-    }
-  };
+  const weightedForActiveTab = (aggregate: PerspectiveAggregate): number =>
+    weightedForPerformanceTab(aggregate, performanceTab);
 
   const activeTabLabel = PERFORMANCE_TABS.find((t) => t.key === performanceTab)?.label ?? performanceTab;
   const selectedFy = fys.find((fy) => fy.id === fyId);
@@ -976,26 +1006,6 @@ export default function StaffScorecardPage() {
       performanceTab
     });
   }, [activeTab, grid, groupedByPerspective, performanceTab, printMetadata, selectedFy?.year, selectedUser?.name]);
-
-  /** One compact card per performance view: Q1–Q4, all months, and cumulative. */
-  const QUADRANT_TOTAL_CARDS: Array<{
-    key: string;
-    label: string;
-    hint?: string;
-    value: (aggregate: PerspectiveAggregate) => number;
-  }> = [
-    { key: "Q1", label: "Q1", hint: "M1–3", value: (a) => a.q1Weighted },
-    { key: "Q2", label: "Q2", hint: "M4–6", value: (a) => a.q2Weighted },
-    { key: "Q3", label: "Q3", hint: "M7–9", value: (a) => a.q3Weighted },
-    { key: "Q4", label: "Q4", hint: "M10–12", value: (a) => a.q4Weighted },
-    {
-      key: "all",
-      label: "All months",
-      hint: "M1–12",
-      value: (a) => a.cumulativeWeighted
-    },
-    { key: "cumulative", label: "Cumulative", value: (a) => a.cumulativeWeighted }
-  ];
 
   if (loading) {
     return <p className="text-sm text-slate-600" role="status">Loading scorecard workspace…</p>;
@@ -1163,11 +1173,13 @@ export default function StaffScorecardPage() {
               ? "All twelve months with M1–12 total, KRI, achievement %, and weighted score."
               : "Quarter weighted scores and cumulative achievement without monthly breakdown."}
         </p>
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Performance view">
           {PERFORMANCE_TABS.map((tab) => (
             <button
               key={tab.key}
               type="button"
+              role="tab"
+              aria-selected={performanceTab === tab.key}
               onClick={() => setPerformanceTab(tab.key)}
               className={
                 performanceTab === tab.key
@@ -1180,18 +1192,120 @@ export default function StaffScorecardPage() {
             </button>
           ))}
         </div>
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+          <label className="flex cursor-pointer items-start gap-2.5 text-sm text-slate-800">
+            <input
+              type="checkbox"
+              className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-cyan-800 focus:ring-cyan-600"
+              checked={pinLabels}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setPinLabels(next);
+                try {
+                  localStorage.setItem(PIN_LABELS_KEY, String(next));
+                } catch {
+                  /* ignore */
+                }
+              }}
+            />
+            <span>
+              <span className="font-medium">Pin Strategic Objective and Specific objective when scrolling</span>
+              <span className="mt-0.5 block text-xs leading-relaxed text-slate-600">
+                Only those two columns stay fixed. No., SR No., Department, Measure, and month fields scroll using the
+                horizontal scrollbar below the table. Uncheck to let every column scroll freely.
+              </span>
+            </span>
+          </label>
+          {freezeTierMessage ? (
+            <p className="mt-2 text-xs leading-relaxed text-cyan-900" role="status">
+              {freezeTierMessage}
+            </p>
+          ) : null}
+        </div>
       </section>
+
+      {!loadingGrid && grid && grid.rows.length > 0 ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">Quadrant view</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Focus on one balanced-scorecard quadrant at a time — especially helpful at higher zoom levels.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setQuadrantViewTab("all")}
+              className={
+                quadrantViewTab === "all"
+                  ? "rounded-md bg-cyan-800 px-3 py-1.5 text-sm font-medium text-white"
+                  : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+              }
+            >
+              All quadrants
+            </button>
+            {PERSPECTIVE_ORDER.map((perspective) => {
+              const style = PERSPECTIVE_STYLES[perspective];
+              const parentCount = (groupedByPerspective.get(perspective) ?? []).filter(
+                (r) => r.rowType === "parent"
+              ).length;
+              const isActive = quadrantViewTab === perspective;
+              return (
+                <button
+                  key={perspective}
+                  type="button"
+                  onClick={() => setQuadrantViewTab(perspective)}
+                  className={
+                    isActive
+                      ? `rounded-md border-2 px-3 py-1.5 text-sm font-medium text-white ${style.border} ${style.header}`
+                      : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
+                  }
+                >
+                  <span className={`inline-flex items-center gap-1.5 ${isActive ? style.pillText : ""}`}>
+                    <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
+                    {PERSP_LABEL[perspective]}
+                    <span className="text-xs opacity-80">({parentCount})</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {gridError ? <p className="text-sm text-rose-700" role="alert">{gridError}</p> : null}
       {loadingGrid && !grid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
 
       {!loadingGrid && grid && grid.rows.length > 0 ? (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">Quadrant totals</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines, for every performance
-            view at once.
-          </p>
+          <div className="flex items-start justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setQuadrantTotalsOpen((open) => !open)}
+              className="flex min-w-0 flex-1 items-start gap-2 text-left"
+              aria-expanded={quadrantTotalsOpen}
+            >
+              <span className="mt-1 shrink-0 text-slate-500" aria-hidden="true">
+                {quadrantTotalsOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              </span>
+              <span className="min-w-0">
+                <h2 className="text-lg font-semibold text-slate-900">Quadrant totals</h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines, for every
+                  performance view at once.
+                </p>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuadrantTotalsOpen((open) => !open)}
+              className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              aria-expanded={quadrantTotalsOpen}
+              aria-label={quadrantTotalsOpen ? "Hide quadrant totals" : "Show quadrant totals"}
+            >
+              {quadrantTotalsOpen ? "Hide" : "Show"}
+            </button>
+          </div>
+          {quadrantTotalsOpen ? (
+            <>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
             <span className="font-semibold text-slate-700">Total weight:</span>
             {PERSPECTIVE_ORDER.map((perspective) => {
@@ -1245,6 +1359,8 @@ export default function StaffScorecardPage() {
               </div>
             ))}
           </div>
+            </>
+          ) : null}
         </section>
       ) : null}
 
@@ -1254,7 +1370,7 @@ export default function StaffScorecardPage() {
 
       <div id={scorecardPrintRootId} className="space-y-4">
         <ScorecardPrintHeader metadata={printMetadata} />
-        {PERSPECTIVE_ORDER.map((perspective) => {
+        {visiblePerspectives.map((perspective) => {
           const allRows = groupedByPerspective.get(perspective) ?? [];
           const kpiGroups = groupScorecardRowsByParent(allRows);
           const parentCount = kpiGroups.length;
@@ -1283,54 +1399,100 @@ export default function StaffScorecardPage() {
                 </div>
               </header>
               {allRows.length === 0 ? (
-                <p className={`px-3 py-4 text-sm ${style.pillText}`}>No KPI lines in this perspective for the current selection.</p>
+                <p className={`px-3 py-4 text-sm ${style.pillText}`}>
+                  {perspective === "LearningAndGrowth" ? (
+                    <>
+                      No Learning &amp; growth lines yet. Ensure a corporate KPI in this quadrant assigns this
+                      employee as responsible owner on the{" "}
+                      <Link href="/corporate-scorecard/kpis" className="font-medium underline">
+                        corporate KPI card
+                      </Link>
+                      , then redistribute weights on the{" "}
+                      <Link href="/individual-scorecard" className="font-medium underline">
+                        individual card
+                      </Link>
+                      .
+                    </>
+                  ) : (
+                    <>No KPI lines in this perspective for the current selection.</>
+                  )}
+                </p>
               ) : (
-              <div className={`max-h-[min(70vh,42rem)] overflow-auto ${style.surface}`}>
-                <table className="w-full min-w-[1100px] border-separate border-spacing-0 text-left text-sm">
+              <div
+                ref={attachTableScrollRef}
+                role="region"
+                tabIndex={0}
+                aria-label={`${PERSP_LABEL[perspective]} scorecard. Scroll horizontally to reach month entry fields.`}
+                className={`max-h-[min(70vh,42rem)] overflow-auto overscroll-x-contain focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-600 focus-visible:ring-offset-2 ${style.surface}`}
+                style={{ WebkitOverflowScrolling: "touch" }}
+              >
+                <table
+                  className={`w-full border-separate border-spacing-0 text-left text-sm ${
+                    performanceTab === "all"
+                      ? "min-w-[1320px]"
+                      : performanceTab === "cumulative"
+                        ? "min-w-[1100px]"
+                        : "min-w-[980px]"
+                  }`}
+                >
                   <thead className={`sticky top-0 z-30 ${headerBg}`}>
                     <tr>
-                      <th {...frozenColumnProps(0, { isHeader: true, background: headerBg })}>No.</th>
-                      <th {...frozenColumnProps(1, { isHeader: true, background: headerBg })}>SR No.</th>
-                      <th {...frozenColumnProps(2, { isHeader: true, background: headerBg })}>Strategic Objective</th>
-                      <th {...frozenColumnProps(3, { isHeader: true, background: headerBg })}>Specific objective</th>
-                      <th {...frozenColumnProps(4, { isHeader: true, background: headerBg })}>Department</th>
-                      <th {...frozenColumnProps(5, { isHeader: true, background: headerBg })}>Measure</th>
-                      <th {...frozenColumnProps(6, { isHeader: true, background: headerBg })}>Target Output</th>
-                      <th {...frozenColumnProps(7, { isHeader: true, background: headerBg })}>Weight</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">No.</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">SR No.</th>
+                      <th scope="col" {...identityCellProps(2, freezeTier, { isHeader: true, background: headerBg })}>Strategic Objective</th>
+                      <th scope="col" {...identityCellProps(3, freezeTier, { isHeader: true, background: headerBg })}>Specific objective</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Department</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Measure</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Target Output</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Weight</th>
                       {performanceTab === "cumulative" ? (
                         <>
-                          <th className="p-2">Q1 weighted</th>
-                          <th className="p-2">Q2 weighted</th>
-                          <th className="p-2">Q3 weighted</th>
-                          <th className="p-2">Q4 weighted</th>
-                          <th className="p-2">KRI</th>
-                          <th className="p-2">% Achievement</th>
-                          <th className="p-2">Cumulative weighted</th>
-                          <th className="p-2">Evidence</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Q1 weighted</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Q2 weighted</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Q3 weighted</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Q4 weighted</th>
+                          <th scope="col" className="p-1.5 sm:p-2">KRI</th>
+                          <th scope="col" className="p-1.5 sm:p-2">% Achievement</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Cumulative weighted</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Evidence</th>
                         </>
                       ) : performanceTab === "all" ? (
                         <>
                           {Array.from({ length: 12 }, (_, i) => (
-                            <th key={`m${i + 1}`} className="p-2">M{i + 1}</th>
+                            <th
+                              key={`m${i + 1}`}
+                              scope="col"
+                              className="min-w-[3.25rem] p-1 sm:p-1.5"
+                              title={`Month ${i + 1}`}
+                            >
+                              M{i + 1}
+                            </th>
                           ))}
-                          <th className="p-2">Total</th>
-                          <th className="p-2">KRI</th>
-                          <th className="p-2">% Achievement</th>
-                          <th className="p-2">Weighted score</th>
-                          <th className="p-2">Evidence</th>
-                          {canEditMonths ? <th className="p-2">Actions</th> : null}
+                          <th scope="col" className="p-1.5 sm:p-2">Total</th>
+                          <th scope="col" className="p-1.5 sm:p-2">KRI</th>
+                          <th scope="col" className="p-1.5 sm:p-2">% Achievement</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Weighted score</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Evidence</th>
+                          {canEditMonths ? <th scope="col" className="p-1.5 sm:p-2">Actions</th> : null}
                         </>
                       ) : (
                         <>
                           {QUARTER_CONFIG[performanceTab].months.map((key) => (
-                            <th key={key} className="p-2">M{key.replace("month", "")}</th>
+                            <th
+                              key={key}
+                              scope="col"
+                              className="min-w-[3.25rem] p-1 sm:p-1.5"
+                              title={`Month ${key.replace("month", "")}`}
+                            >
+                              M{key.replace("month", "")}
+                            </th>
                           ))}
-                          <th className="p-2">{performanceTab} total</th>
-                          <th className="p-2">KRI</th>
-                          <th className="p-2">% Achievement</th>
-                          <th className="p-2">{performanceTab} weighted</th>
-                          <th className="p-2">Evidence</th>
-                          {canEditMonths ? <th className="p-2">Actions</th> : null}
+                          <th scope="col" className="p-1.5 sm:p-2">{performanceTab} total</th>
+                          <th scope="col" className="p-1.5 sm:p-2">KRI</th>
+                          <th scope="col" className="p-1.5 sm:p-2">% Achievement</th>
+                          <th scope="col" className="p-1.5 sm:p-2">{performanceTab} weighted</th>
+                          <th scope="col" className="p-1.5 sm:p-2">Evidence</th>
+                          {canEditMonths ? <th scope="col" className="p-1.5 sm:p-2">Actions</th> : null}
                         </>
                       )}
                     </tr>
@@ -1350,8 +1512,31 @@ export default function StaffScorecardPage() {
                       const unreadForLine = reviewScorecardId
                         ? notificationSummary?.byScorecard[reviewScorecardId] ?? 0
                         : 0;
+                      const reviewSummary = reviewScorecardId
+                        ? reviewSummaries[reviewScorecardId]
+                        : undefined;
+                      const showLineReviewBanner =
+                        !!reviewScorecardId &&
+                        (unreadForLine > 0 ||
+                          (reviewSummary?.open ?? 0) > 0 ||
+                          (reviewSummary?.total ?? 0) > 0);
                       return (
                         <Fragment key={row.rowKey}>
+                        {showLineReviewBanner ? (
+                          <tr className="border-t border-slate-200 bg-white">
+                            <td colSpan={99} className="px-2 py-1.5">
+                              <KpiLineReviewStatus
+                                unreadCount={unreadForLine}
+                                reviewSummary={reviewSummary}
+                                onClick={() =>
+                                  setExpandedReviewRowKey((current) =>
+                                    current === row.rowKey ? null : row.rowKey
+                                  )
+                                }
+                              />
+                            </td>
+                          </tr>
+                        ) : null}
                         <tr
                           className={`border-t align-top ${
                             isChild
@@ -1359,25 +1544,46 @@ export default function StaffScorecardPage() {
                               : "border-slate-300/80 bg-white font-bold shadow-sm"
                           }`}
                         >
-                          <td {...mergeFrozenCell(0, frozenBg, isChild ? "text-slate-400" : parentCell)}>{isChild ? "" : row.no}</td>
-                          <td {...mergeFrozenCell(1, frozenBg, isChild ? "text-slate-400" : parentCell)}>{isChild ? "" : row.srNo || "—"}</td>
-                          <td {...mergeFrozenCell(2, frozenBg, isChild ? "text-slate-400" : parentCell)}>
-                            {isChild ? "" : (row.strategicObjective || "—")}
-                          </td>
-                          <td {...mergeFrozenCell(3, frozenBg, isChild ? "font-normal text-slate-800" : parentCell)}>
-                            {isChild ? (
-                              <div className="flex items-start gap-2 pl-4 font-normal">
-                                <span className="text-slate-400" aria-hidden="true">↳</span>
-                                <span>{row.initiativeTitle || row.specificObjective || row.kpiTitle}</span>
-                              </div>
-                            ) : (
-                              row.specificObjective || row.kpiTitle
+                          <td className={`p-1.5 align-top sm:p-2 ${isChild ? "text-slate-400" : parentCell}`}>{isChild ? "" : row.no}</td>
+                          <td className={`p-1.5 align-top sm:p-2 ${isChild ? "text-slate-400" : parentCell}`}>{isChild ? "" : row.srNo || "—"}</td>
+                          <td {...identityCellProps(2, freezeTier, { background: frozenBg, extraClassName: isChild ? "text-slate-400" : parentCell })}>
+                            {isChild ? "" : (
+                              <span
+                                className={`block break-words leading-snug ${freezeTier === "compact" || freezeTier === "minimal" ? "line-clamp-3" : ""}`}
+                                title={row.strategicObjective || undefined}
+                              >
+                                {row.strategicObjective || "—"}
+                              </span>
                             )}
                           </td>
-                          <td {...mergeFrozenCell(4, frozenBg, isChild ? "font-normal text-slate-700" : parentCell)}>{row.department}</td>
-                          <td {...mergeFrozenCell(5, frozenBg, isChild ? "font-normal text-slate-700" : parentCell)}>{row.measure}</td>
-                          <td {...mergeFrozenCell(6, frozenBg, `tabular-nums ${isChild ? "font-normal" : parentCell}`)}>{row.targetOutput}</td>
-                          <td {...mergeFrozenCell(7, frozenBg, `tabular-nums ${isChild ? "font-normal" : parentCell}`)}>
+                          <td {...identityCellProps(3, freezeTier, { background: frozenBg, extraClassName: isChild ? "font-normal text-slate-800" : parentCell })}>
+                            {isChild ? (
+                              <div className="flex items-start gap-1.5 pl-2 font-normal sm:gap-2 sm:pl-4">
+                                <span className="shrink-0 text-slate-400" aria-hidden="true">↳</span>
+                                <span
+                                  className={`break-words leading-snug ${freezeTier === "compact" || freezeTier === "minimal" ? "line-clamp-3" : ""}`}
+                                  title={row.initiativeTitle || row.specificObjective || row.kpiTitle}
+                                >
+                                  {row.initiativeTitle || row.specificObjective || row.kpiTitle}
+                                </span>
+                              </div>
+                            ) : (
+                              <span
+                                className={`block break-words leading-snug ${freezeTier === "compact" || freezeTier === "minimal" ? "line-clamp-3" : ""}`}
+                                title={row.specificObjective || row.kpiTitle}
+                              >
+                                {row.specificObjective || row.kpiTitle}
+                              </span>
+                            )}
+                          </td>
+                          <td className={`p-1.5 align-top sm:p-2 ${isChild ? "font-normal text-slate-700" : parentCell}`}>
+                            <span className="block break-words leading-snug">{row.department}</span>
+                          </td>
+                          <td className={`p-1.5 align-top sm:p-2 ${isChild ? "font-normal text-slate-700" : parentCell}`}>
+                            <span className="block break-words leading-snug">{row.measure}</span>
+                          </td>
+                          <td className={`p-1.5 align-top tabular-nums sm:p-2 ${isChild ? "font-normal" : parentCell}`}>{row.targetOutput}</td>
+                          <td className={`p-1.5 align-top tabular-nums sm:p-2 ${isChild ? "font-normal" : parentCell}`}>
                             {row.weight.toFixed(1)}%
                           </td>
                           {renderPerformanceCells(row)}
@@ -1403,7 +1609,7 @@ export default function StaffScorecardPage() {
                                   </>
                                 ) : null}
                                 {reviewScorecardId ? (
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex flex-col gap-1.5">
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1415,7 +1621,12 @@ export default function StaffScorecardPage() {
                                     >
                                       {expandedReviewRowKey === row.rowKey ? "Hide reviews" : "Reviews"}
                                     </button>
-                                    <KpiNotificationBadge count={unreadForLine} />
+                                    {!showLineReviewBanner ? (
+                                      <KpiLineReviewStatus
+                                        unreadCount={unreadForLine}
+                                        reviewSummary={reviewSummary}
+                                      />
+                                    ) : null}
                                   </div>
                                 ) : null}
                               </div>
@@ -1515,9 +1726,7 @@ export default function StaffScorecardPage() {
                                 <PreliminaryReviewPanel
                                   scorecardId={reviewScorecardId}
                                   mode="owner"
-                                  onReviewsChanged={() => {
-                                    void reloadNotifications();
-                                  }}
+                                  onReviewsChanged={onReviewsChanged}
                                 />
                               </div>
                             </td>

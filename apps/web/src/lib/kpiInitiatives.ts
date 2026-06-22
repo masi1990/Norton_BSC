@@ -1,3 +1,19 @@
+export type KpiMeasure = "Number" | "Percentage" | "Currency";
+
+/** Parent KPI target from child initiatives: Percentage → average; Number/Currency → sum. */
+export function rollupInitiativeTargetOutputs(
+  measure: KpiMeasure | string,
+  targetOutputs: Array<string | number | null | undefined>
+): number {
+  if (targetOutputs.length === 0) {
+    return 0;
+  }
+  const values = targetOutputs.map((value) => Math.max(0, Number(value) || 0));
+  const total = values.reduce((a, b) => a + b, 0);
+  const rolled = measure === "Percentage" ? total / values.length : total;
+  return Number(rolled.toFixed(4));
+}
+
 export function isLineInitiativeTitle(
   corporate: { title: string; specificObjective?: string | null },
   initiativeTitle: string

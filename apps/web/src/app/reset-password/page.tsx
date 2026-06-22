@@ -15,9 +15,12 @@ function ResetPasswordForm() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const onRequestReset = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setError("");
     setMessage("Submitting…");
     try {
@@ -36,14 +39,19 @@ function ResetPasswordForm() {
     } catch {
       setMessage("");
       setError("Unable to reach the server. Try again later.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const onSetPassword = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setError("");
     if (password !== confirmPassword) {
       setError("Passwords do not match.");
+      setSubmitting(false);
       return;
     }
     setMessage("Updating password…");
@@ -64,6 +72,8 @@ function ResetPasswordForm() {
     } catch {
       setMessage("");
       setError("Unable to reach the server. Try again later.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -104,8 +114,12 @@ function ResetPasswordForm() {
               onChange={(e) => setConfirmPassword(e.target.value)}
             />
           </label>
-          <button type="submit" className="w-full rounded bg-slate-900 py-2 text-white">
-            Update password
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full rounded bg-slate-900 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {submitting ? "Updating…" : "Update password"}
           </button>
         </form>
       ) : (
@@ -127,8 +141,12 @@ function ResetPasswordForm() {
               onChange={(e) => setEmail(e.target.value)}
             />
           </label>
-          <button type="submit" className="w-full rounded bg-slate-900 py-2 text-white">
-            Request reset
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full rounded bg-slate-900 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {submitting ? "Submitting…" : "Request reset"}
           </button>
         </form>
       )}

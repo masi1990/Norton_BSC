@@ -1,6 +1,11 @@
 import { clearAccessToken, getAccessToken } from "./auth-token";
 
-export const getApiBaseUrl = () => process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
+export const getApiBaseUrl = () => {
+  if (typeof window !== "undefined") {
+    return process.env.NEXT_PUBLIC_API_URL ?? window.location.origin;
+  }
+  return process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
+};
 
 export const apiUrl = (path: string) => `${getApiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 
@@ -65,6 +70,7 @@ export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       error?: string;
+      code?: string;
       details?: { path?: string; message?: string }[];
     };
     let msg = body.error || `Request failed: ${res.status}`;
@@ -77,7 +83,10 @@ export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<
         msg = msg === "Validation failed" ? detailText : `${msg} (${detailText})`;
       }
     }
-    throw new Error(msg);
+    const err = new Error(msg) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    err.code = body.code;
+    throw err;
   }
   if (res.status === 204) {
     return undefined as T;

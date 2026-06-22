@@ -7,20 +7,20 @@ export const TIER_PERSPECTIVE_WEIGHTS: Record<
 > = {
   TopManagement: {
     Financial: 15,
-    Customer: 20,
-    InternalProcess: 55,
+    Customer: 15,
+    InternalProcess: 60,
     LearningAndGrowth: 10
   },
   Middle: {
     Financial: 10,
-    Customer: 20,
-    InternalProcess: 60,
+    Customer: 15,
+    InternalProcess: 65,
     LearningAndGrowth: 10
   },
   Normal: {
     Financial: 0,
-    Customer: 20,
-    InternalProcess: 70,
+    Customer: 15,
+    InternalProcess: 75,
     LearningAndGrowth: 10
   }
 };

@@ -142,7 +142,7 @@ export function IndividualCardSignatureSection({
     } finally {
       setApproving(false);
     }
-  }, [onApproved, signature?.id]);
+  }, [onApproved, signature]);
 
   const handleResubmit = useCallback(async () => {
     setResubmitting(true);

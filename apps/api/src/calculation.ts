@@ -37,6 +37,20 @@ const average = (values: number[]): number => {
   return values.reduce((a, b) => a + b, 0) / values.length;
 };
 
+/** Parent KPI target from child initiatives: Percentage → average; Number/Currency → sum. */
+export const rollupInitiativeTargetOutputs = (
+  measure: Measure,
+  targetOutputs: number[]
+): number => {
+  if (targetOutputs.length === 0) {
+    return 0;
+  }
+  const values = targetOutputs.map((value) => Math.max(0, Number(value) || 0));
+  const total = values.reduce((a, b) => a + b, 0);
+  const rolled = measure === Measure.Percentage ? total / values.length : total;
+  return Number(rolled.toFixed(4));
+};
+
 /** Q total: Percentage → average of M1–M3 (or quarter months); Number/Currency → sum. */
 const quarterTotal = (measure: Measure, values: number[]): number => {
   if (measure === Measure.Percentage) {

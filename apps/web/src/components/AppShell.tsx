@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiJson, getApiBaseUrl } from "@/lib/api";
@@ -36,7 +37,8 @@ const NAV_META: Record<
       | "corporate-scorecard"
       | "department-scorecards"
       | "individual-scorecard"
-      | "individual-card-approvals";
+      | "individual-card-approvals"
+      | "corporate-card-approvals";
     group: PdcaPhase;
     lens?: "Corporate" | "Departmental" | "Individual";
   }
@@ -47,6 +49,8 @@ const NAV_META: Record<
   "/department-scorecards": { icon: "department-scorecards", group: "Plan", lens: "Departmental" },
   "/individual-scorecard": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
   "/individual-card-approvals": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
+  "/corporate-card-approvals": { icon: "corporate-scorecard", group: "Check", lens: "Corporate" },
+  "/corporate-scorecard/act": { icon: "corporate-scorecard", group: "Act", lens: "Corporate" },
   "/dashboard": { icon: "dashboard", group: "Check" },
   "/executive": { icon: "executive", group: "Act" },
   "/setup": { icon: "setup", group: "Plan" },
@@ -54,7 +58,9 @@ const NAV_META: Record<
   "/staff/check": { icon: "staff", group: "Check", lens: "Individual" },
   "/staff/act": { icon: "staff", group: "Act", lens: "Individual" },
   "/manager": { icon: "manager", group: "Do", lens: "Departmental" },
-  "/moderation": { icon: "moderation", group: "Check" },
+  "/moderation": { icon: "corporate-scorecard", group: "Check", lens: "Corporate" },
+  "/moderation/corporate-performance": { icon: "corporate-scorecard", group: "Check", lens: "Corporate" },
+  "/moderation/employees": { icon: "moderation", group: "Check", lens: "Individual" },
   "/reminders": { icon: "reminders", group: "Do" },
   "/notifications": { icon: "notifications", group: "Check" }
 };
@@ -198,7 +204,8 @@ function NavIcon({
     | "corporate-scorecard"
     | "department-scorecards"
     | "individual-scorecard"
-    | "individual-card-approvals";
+    | "individual-card-approvals"
+    | "corporate-card-approvals";
   className?: string;
 }) {
   const shared = "h-3.5 w-3.5";
@@ -264,7 +271,7 @@ function NavIcon({
       </svg>
     );
   }
-  if (kind === "corporate-scorecard") {
+  if (kind === "corporate-scorecard" || kind === "corporate-card-approvals") {
     return (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={finalClassName}>
         <path d="M4 20V6h16v14M8 10h8M8 14h5" />
@@ -308,6 +315,8 @@ function NavIcon({
   );
 }
 
+const SIDEBAR_COLLAPSED_KEY = "pms-bsc-sidebar-collapsed";
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -315,6 +324,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const readOnlySession = useIsReadOnlySession();
   const [me, setMe] = useState<Me | null | undefined>(session ?? undefined);
   const [activeContext, setActiveContext] = useState<ActiveContext | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  useEffect(() => {
+    try {
+      setSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true");
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((collapsed) => {
+      const next = !collapsed;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (session) {
@@ -353,6 +383,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (href === "/corporate-scorecard/kpis") {
       return pathname === "/corporate-scorecard/kpis" || (pathname != null && pathname.startsWith("/corporate-scorecard/kpis/"));
     }
+    if (href === "/corporate-scorecard/act") {
+      return pathname === "/corporate-scorecard/act";
+    }
+    if (href === "/moderation") {
+      return pathname === "/moderation";
+    }
+    if (href === "/moderation/corporate-performance") {
+      return pathname === "/moderation/corporate-performance";
+    }
+    if (href === "/moderation/employees") {
+      return pathname === "/moderation/employees" || (pathname != null && pathname.startsWith("/moderation/employees/"));
+    }
     return pathname === href || (pathname != null && pathname.startsWith(`${href}/`));
   };
 
@@ -366,32 +408,70 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       <div className="flex min-h-screen w-full">
-        <aside className="hidden min-h-0 w-80 max-w-[20rem] shrink-0 border-r border-slate-200/90 bg-gradient-to-b from-slate-50 via-white to-slate-50/90 p-4 md:flex md:flex-col">
-          <div className="rounded-xl border border-slate-200/90 bg-white/95 p-3.5 shadow-sm ring-1 ring-slate-100">
-            <Link
-              href={me ? getPostLoginPath(me.role) : "/"}
-              className="text-lg font-semibold tracking-tight text-slate-900"
+        <aside
+          className={`hidden min-h-0 shrink-0 border-r border-slate-200/90 bg-gradient-to-b from-slate-50 via-white to-slate-50/90 transition-[width,padding] duration-200 md:flex md:flex-col ${
+            sidebarCollapsed ? "w-[4.25rem] p-2" : "w-80 max-w-[20rem] p-4"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div
+              className={`min-w-0 flex-1 rounded-xl border border-slate-200/90 bg-white/95 shadow-sm ring-1 ring-slate-100 ${
+                sidebarCollapsed ? "p-2" : "p-3.5"
+              }`}
             >
-              PMS-BSC
-            </Link>
-            <p className="mt-1 text-xs leading-snug text-slate-500">Balanced Scorecard Portal</p>
+              <Link
+                href={me ? getPostLoginPath(me.role) : "/"}
+                className={`font-semibold tracking-tight text-slate-900 ${sidebarCollapsed ? "block text-center text-sm" : "text-lg"}`}
+                title="PMS-BSC"
+              >
+                {sidebarCollapsed ? "PMS" : "PMS-BSC"}
+              </Link>
+              {!sidebarCollapsed ? (
+                <p className="mt-1 text-xs leading-snug text-slate-500">Balanced Scorecard Portal</p>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="shrink-0 rounded-lg border border-slate-200 bg-white p-2 text-slate-600 shadow-sm hover:bg-slate-50 hover:text-slate-900"
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"}
+              title={sidebarCollapsed ? "Show navigation" : "Hide navigation"}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </button>
           </div>
 
-          <nav className="mt-5 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5" aria-label="Portals grouped by PDCA cycle">
+          <nav
+            className={`mt-5 flex min-h-0 flex-1 flex-col overflow-y-auto ${sidebarCollapsed ? "gap-2 pr-0" : "gap-4 pr-0.5"}`}
+            aria-label="Portals grouped by PDCA cycle"
+          >
             {navGroups.map((group) => {
               const theme = PHASE_THEME[group.title];
               return (
-                <div key={group.title} className={`space-y-2 ${theme.shell}`}>
-                  <div className="flex gap-2.5">
-                    <span
-                      className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${theme.dot}`}
-                      aria-hidden
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className={theme.heading}>{group.title}</p>
-                      <p className={`mt-0.5 ${theme.sub}`}>{group.subtitle}</p>
+                <div
+                  key={group.title}
+                  className={sidebarCollapsed ? "space-y-1" : `space-y-2 ${theme.shell}`}
+                >
+                  {!sidebarCollapsed ? (
+                    <div className="flex gap-2.5">
+                      <span
+                        className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${theme.dot}`}
+                        aria-hidden
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className={theme.heading}>{group.title}</p>
+                        <p className={`mt-0.5 ${theme.sub}`}>{group.subtitle}</p>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <p
+                      className={`px-1 text-center text-[9px] font-semibold uppercase tracking-wide ${theme.heading}`}
+                      title={group.subtitle}
+                    >
+                      {group.title}
+                    </p>
+                  )}
                   <div className="space-y-1">
                     {group.items.map((item) => {
                       const active = isNavItemActive(item.href);
@@ -401,34 +481,47 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         <Link
                           key={item.href}
                           href={item.href}
-                          className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition ${active ? theme.linkOn : theme.linkOff}`}
-                          title={`Step ${item.step} · ${item.label}`}
+                          className={`relative flex items-center rounded-lg text-sm font-medium transition ${
+                            sidebarCollapsed
+                              ? `justify-center p-2 ${active ? theme.linkOn : theme.linkOff}`
+                              : `gap-2 px-3 py-2.5 ${active ? theme.linkOn : theme.linkOff}`
+                          }`}
+                          title={`${group.title} · Step ${item.step} · ${item.label}`}
                         >
                           <span
-                            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
-                              active ? theme.iconOn : theme.iconOff
-                            }`}
+                            className={`inline-flex shrink-0 items-center justify-center rounded-md ${
+                              sidebarCollapsed ? "h-8 w-8" : "h-6 w-6"
+                            } ${active ? theme.iconOn : theme.iconOff}`}
                           >
                             <NavIcon kind={meta?.icon ?? "dashboard"} />
                           </span>
-                          <span className="min-w-0 flex-1 leading-snug">{item.label}</span>
-                          <NavAttentionBadge count={attentionCount} active={active} />
-                          {meta?.lens ? (
-                            <span
-                              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
-                                active ? theme.lensOn : theme.lensOff
-                              }`}
-                            >
-                              {meta.lens}
-                            </span>
+                          {!sidebarCollapsed ? (
+                            <>
+                              <span className="min-w-0 flex-1 leading-snug">{item.label}</span>
+                              <NavAttentionBadge count={attentionCount} active={active} />
+                              {meta?.lens ? (
+                                <span
+                                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                                    active ? theme.lensOn : theme.lensOff
+                                  }`}
+                                >
+                                  {meta.lens}
+                                </span>
+                              ) : null}
+                              <span
+                                className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                  active ? theme.stepOn : theme.stepOff
+                                }`}
+                              >
+                                {item.step}
+                              </span>
+                            </>
+                          ) : attentionCount > 0 ? (
+                            <span className="sr-only">{attentionCount} attention items</span>
                           ) : null}
-                          <span
-                            className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                              active ? theme.stepOn : theme.stepOff
-                            }`}
-                          >
-                            {item.step}
-                          </span>
+                          {sidebarCollapsed && attentionCount > 0 ? (
+                            <span className="absolute right-1 top-1 flex h-2 w-2 rounded-full bg-rose-500" aria-hidden />
+                          ) : null}
                         </Link>
                       );
                     })}
@@ -438,36 +531,68 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          <div className="mt-4 space-y-2 rounded-xl border border-slate-200/90 bg-white/90 p-3 text-sm shadow-sm ring-1 ring-slate-100/80">
-            <p className="text-xs text-slate-500">API: {getApiBaseUrl()}</p>
+          <div
+            className={`mt-4 space-y-2 rounded-xl border border-slate-200/90 bg-white/90 text-sm shadow-sm ring-1 ring-slate-100/80 ${
+              sidebarCollapsed ? "p-2" : "p-3"
+            }`}
+          >
+            {!sidebarCollapsed ? <p className="text-xs text-slate-500">API: {getApiBaseUrl()}</p> : null}
             {me === undefined ? (
-              <span className="text-slate-500">Loading user...</span>
+              <span className={`text-slate-500 ${sidebarCollapsed ? "sr-only" : ""}`}>Loading user...</span>
             ) : me ? (
               <>
-                <p className="truncate font-medium text-slate-800" title={me.email}>
-                  {me.name}
-                </p>
-                <p className="text-xs text-slate-600">{me.role}</p>
+                {!sidebarCollapsed ? (
+                  <>
+                    <p className="truncate font-medium text-slate-800" title={me.email}>
+                      {me.name}
+                    </p>
+                    <p className="text-xs text-slate-600">{me.role}</p>
+                  </>
+                ) : (
+                  <p
+                    className="truncate text-center text-[10px] font-medium text-slate-700"
+                    title={`${me.name} · ${me.role}`}
+                  >
+                    {me.name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase()}
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={logout}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-slate-700 hover:bg-slate-100"
+                  className={`w-full rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 ${
+                    sidebarCollapsed ? "px-1 py-2 text-center text-[10px]" : "px-3 py-2 text-left"
+                  }`}
+                  title="Sign out"
                 >
-                  Sign out
+                  {sidebarCollapsed ? "Out" : "Sign out"}
                 </button>
               </>
             ) : (
               <Link
                 href="/login"
-                className="block rounded-lg bg-slate-900 px-3 py-2 text-center text-white hover:bg-slate-800"
+                className={`block rounded-lg bg-slate-900 text-center text-white hover:bg-slate-800 ${
+                  sidebarCollapsed ? "px-1 py-2 text-[10px]" : "px-3 py-2"
+                }`}
+                title="Sign in"
               >
-                Sign in
+                {sidebarCollapsed ? "In" : "Sign in"}
               </Link>
             )}
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1 p-4 md:p-6 lg:px-8 xl:px-10">
+        <main className="relative isolate z-0 min-w-0 flex-1 p-4 md:p-6 lg:px-8 xl:px-10">
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="absolute -left-px top-4 z-20 hidden rounded-r-lg border border-l-0 border-slate-200 bg-white px-1.5 py-3 text-slate-600 shadow-sm hover:bg-slate-50 hover:text-slate-900 md:inline-flex"
+              aria-label="Expand navigation"
+              title="Show navigation"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          ) : null}
           {activeContext?.fiscalYear || activeContext?.strategicPeriod ? (
             <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-950">
               <span className="font-semibold">Active context:</span>{" "}

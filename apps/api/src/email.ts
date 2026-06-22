@@ -137,3 +137,28 @@ ${input.ceoComments?.trim() ? `<p><strong>Message from the CEO:</strong><br/>${i
   });
   return { delivered: true, mode: "smtp" };
 }
+
+export type SendMailResult = { delivered: boolean; mode: "smtp" | "console" };
+
+/** Sends a plain HTML + text email when SMTP is configured. */
+export async function sendMailMessage(input: {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<SendMailResult> {
+  if (!smtpConfigured()) {
+    console.info(`[email] SMTP not configured; message for ${input.to}:\n${input.text}`);
+    return { delivered: false, mode: "console" };
+  }
+
+  const transport = createTransport();
+  await transport.sendMail({
+    from: process.env.SMTP_FROM,
+    to: input.to,
+    subject: input.subject,
+    text: input.text,
+    html: input.html
+  });
+  return { delivered: true, mode: "smtp" };
+}

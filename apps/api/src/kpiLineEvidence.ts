@@ -37,6 +37,7 @@ export type KpiLineEvidenceResponse = {
     summary: string;
     correctiveAction: string;
     timeline: string;
+    updatedAt?: string;
   } | null;
   narratives: KpiLineNarrativeEntry[];
   artifacts: KpiLineEvidenceArtifact[];
@@ -136,7 +137,8 @@ export const loadKpiLineEvidence = async (input: {
       ? {
           summary: actingScorecard.evidenceNarrative.summary,
           correctiveAction: actingScorecard.evidenceNarrative.correctiveAction,
-          timeline: actingScorecard.evidenceNarrative.timeline
+          timeline: actingScorecard.evidenceNarrative.timeline,
+          updatedAt: actingScorecard.evidenceNarrative.updatedAt.toISOString()
         }
       : null,
     narratives,
