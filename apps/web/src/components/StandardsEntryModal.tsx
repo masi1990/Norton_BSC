@@ -153,11 +153,11 @@ export function StandardsEntryModal({
     return PIPELINE_STAGES;
   }, [isSector]);
 
-  const committees = meta?.technicalCommittees?.length
-    ? meta.technicalCommittees
-    : meta?.technicalCommittee
-      ? [meta.technicalCommittee]
-      : [];
+  const committees = useMemo(() => {
+    if (meta?.technicalCommittees?.length) return meta.technicalCommittees;
+    if (meta?.technicalCommittee) return [meta.technicalCommittee];
+    return [];
+  }, [meta?.technicalCommittee, meta?.technicalCommittees]);
 
   const load = useCallback(async () => {
     setLoading(true);

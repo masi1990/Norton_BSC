@@ -128,7 +128,7 @@ export function ActPerformanceDecisionsPanel({
         setError((e as Error).message);
       }
     })();
-  }, [fyId]);
+  }, [fyId, initialStatusFilter]);
 
   const load = useCallback(async () => {
     if (!fyId) {

@@ -263,16 +263,16 @@ function PerformanceMetricsRow({
 
 function KpiGroupTable({
   parent,
-  children,
+  childRows,
   performanceTab,
   visibleMonths
 }: {
   parent: ScorecardGridRow;
-  children: ScorecardGridRow[];
+  childRows: ScorecardGridRow[];
   performanceTab: PerformanceTab;
   visibleMonths: MonthKey[];
 }) {
-  const [open, setOpen] = useState(children.length === 0);
+  const [open, setOpen] = useState(childRows.length === 0);
 
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
@@ -280,7 +280,7 @@ function KpiGroupTable({
         <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
           <tr>
             <th className="p-2 font-medium">
-              {children.length > 0 ? (
+              {childRows.length > 0 ? (
                 <button
                   type="button"
                   className="text-left font-medium text-slate-700 hover:text-slate-900"
@@ -319,7 +319,7 @@ function KpiGroupTable({
         <tbody>
           <PerformanceMetricsRow row={parent} performanceTab={performanceTab} visibleMonths={visibleMonths} />
           {open
-            ? children.map((child) => (
+            ? childRows.map((child) => (
                 <PerformanceMetricsRow
                   key={child.rowKey}
                   row={child}
@@ -555,7 +555,7 @@ export function ScorecardPerformanceGrid({
                       <KpiGroupTable
                         key={group.parent.rowKey}
                         parent={group.parent}
-                        children={group.children}
+                        childRows={group.children}
                         performanceTab={performanceTab}
                         visibleMonths={visibleMonths}
                       />

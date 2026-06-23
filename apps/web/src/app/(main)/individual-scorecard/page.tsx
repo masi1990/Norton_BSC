@@ -681,21 +681,36 @@ export default function IndividualScorecardPage() {
     selectedUserOption?.department?.name ??
     budget?.assignments.find((row) => row.department)?.department ??
     "—";
-  const printMetadata = {
-    title: "Individual Card",
-    quarter: "Plan phase",
-    userName: targetUser?.name ?? me?.name ?? "—",
-    department: printDepartment,
-    strategicPeriod: selectedFy?.strategicPeriod?.name ?? "—",
-    fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—",
-    employeeSignedAt: cardSignature?.employeeSignedAt,
-    employeeSignedName: cardSignature?.employeeSignedName,
-    signatureData: cardSignature?.signatureData,
-    managerApprovedAt: cardSignature?.managerApprovedAt,
-    managerApprovedBy: cardSignature?.managerApprovedBy?.name,
-    ceoApprovedAt: cardSignature?.ceoApprovedAt,
-    ceoApprovedBy: cardSignature?.ceoApprovedBy?.name
-  };
+  const printMetadata = useMemo(
+    () => ({
+      title: "Individual Card",
+      quarter: "Plan phase",
+      userName: targetUser?.name ?? me?.name ?? "—",
+      department: printDepartment,
+      strategicPeriod: selectedFy?.strategicPeriod?.name ?? "—",
+      fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—",
+      employeeSignedAt: cardSignature?.employeeSignedAt,
+      employeeSignedName: cardSignature?.employeeSignedName,
+      signatureData: cardSignature?.signatureData,
+      managerApprovedAt: cardSignature?.managerApprovedAt,
+      managerApprovedBy: cardSignature?.managerApprovedBy?.name,
+      ceoApprovedAt: cardSignature?.ceoApprovedAt,
+      ceoApprovedBy: cardSignature?.ceoApprovedBy?.name
+    }),
+    [
+      cardSignature?.ceoApprovedAt,
+      cardSignature?.ceoApprovedBy?.name,
+      cardSignature?.employeeSignedAt,
+      cardSignature?.employeeSignedName,
+      cardSignature?.managerApprovedAt,
+      cardSignature?.managerApprovedBy?.name,
+      cardSignature?.signatureData,
+      me?.name,
+      printDepartment,
+      selectedFy,
+      targetUser?.name
+    ]
+  );
 
   const handleExportPdf = useCallback(() => {
     if (!budget || budget.assignments.length === 0) return;

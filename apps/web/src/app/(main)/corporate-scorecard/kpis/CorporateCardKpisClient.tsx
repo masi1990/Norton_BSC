@@ -480,7 +480,6 @@ export function CorporateCardKpisClient() {
   const readOnlySession = useIsReadOnlySession();
   const [canManageKpis, setCanManageKpis] = useState(false);
   const [viewFiscalYearId, setViewFiscalYearId] = useState("");
-  const [currentUserId, setCurrentUserId] = useState("");
   const [evidenceModal, setEvidenceModal] = useState<{
     corporateKpiId: string;
     initiativeId: string | null;
@@ -545,7 +544,6 @@ export function CorporateCardKpisClient() {
       setUsers(us);
       setRows(kpis);
       setCanManageKpis(elevated && !readOnlySession);
-      setCurrentUserId(me.id);
       const activeFy = fy.find((f) => f.isActive) ?? fy[0];
       const defaultFyId = activeFy?.id || "";
       setViewFiscalYearId((prev) => (prev && fy.some((f) => f.id === prev) ? prev : defaultFyId));

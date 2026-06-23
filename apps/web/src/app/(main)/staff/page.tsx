@@ -716,12 +716,15 @@ export default function StaffScorecardPage() {
   const isPerformanceLine = (row: ScorecardGridRow) =>
     row.rowType === "child" || (row.rowType === "parent" && !!row.departmentKpiId);
 
-  const isRowEditable = (row: ScorecardGridRow) =>
-    canEditMonths &&
-    isPerformanceLine(row) &&
-    !!row.performance?.scorecardId &&
-    !row.performance.readOnlyMonths &&
-    row.performance.status !== "Locked";
+  const isRowEditable = useCallback(
+    (row: ScorecardGridRow) =>
+      canEditMonths &&
+      isPerformanceLine(row) &&
+      !!row.performance?.scorecardId &&
+      !row.performance.readOnlyMonths &&
+      row.performance.status !== "Locked",
+    [canEditMonths]
+  );
 
   const isRowSaving = useCallback(
     (row: ScorecardGridRow) => {
@@ -745,8 +748,11 @@ export default function StaffScorecardPage() {
 
   const dirtyEditableRows = useMemo(() => {
     if (!canEditMonths || !grid?.rows) return [] as ScorecardGridRow[];
-    return grid.rows.filter((row) => isRowEditable(row) && isRowDirty(row));
-  }, [canEditMonths, grid?.rows, monthDrafts, isRowDirty]);
+    return grid.rows.filter((row) => {
+      const draft = monthDrafts[draftKeyForRow(row)];
+      return isRowEditable(row) && isRowDirty(row, draft);
+    });
+  }, [canEditMonths, grid?.rows, isRowDirty, isRowEditable, monthDrafts]);
 
   const hasPendingChanges = dirtyEditableRows.length > 0;
   const showFloatingSave = canEditMonths && hasPendingChanges;
@@ -882,7 +888,7 @@ export default function StaffScorecardPage() {
     } finally {
       setSavingAll(false);
     }
-  }, [grid?.rows, isRowDirty, refreshGridSilently, saveRowMonths, showCrudStatus, savingAll, savingRowKey]);
+  }, [grid?.rows, isRowDirty, isRowEditable, refreshGridSilently, saveRowMonths, showCrudStatus, savingAll, savingRowKey]);
 
   const scheduleRowSave = useCallback(
     (row: ScorecardGridRow) => {
@@ -1079,14 +1085,17 @@ export default function StaffScorecardPage() {
     selectedUser?.department?.name ??
     grid?.rows.find((row) => row.department)?.department ??
     "—";
-  const printMetadata = {
-    title: levelTitle[activeTab],
-    quarter: activeTabLabel,
-    userName: selectedUser?.name ?? me?.name ?? "—",
-    department: printDepartment,
-    strategicPeriod: selectedFy?.strategicPeriod?.name ?? "—",
-    fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—"
-  };
+  const printMetadata = useMemo(
+    () => ({
+      title: levelTitle[activeTab],
+      quarter: activeTabLabel,
+      userName: selectedUser?.name ?? me?.name ?? "—",
+      department: printDepartment,
+      strategicPeriod: selectedFy?.strategicPeriod?.name ?? "—",
+      fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—"
+    }),
+    [activeTab, activeTabLabel, me?.name, printDepartment, selectedFy, selectedUser?.name]
+  );
 
   const handleExportPdf = useCallback(() => {
     if (!grid || grid.rows.length === 0) return;

@@ -31,12 +31,7 @@ type ReviewResponse = {
   >;
 };
 
-const STATUS_FILTER_OPTIONS = [
-  "all",
-  "EmployeeSigned",
-  "ManagerApproved",
-  "CeoApproved"
-] as const;
+type StatusFilterOption = "all" | "EmployeeSigned" | "ManagerApproved" | "CeoApproved";
 
 export default function IndividualCardApprovalsPage() {
   const searchParams = useSearchParams();
@@ -44,7 +39,7 @@ export default function IndividualCardApprovalsPage() {
   const [fys, setFys] = useState<Fy[]>([]);
   const [fyId, setFyId] = useState("");
   const [items, setItems] = useState<ReviewResponse["items"]>([]);
-  const [statusFilter, setStatusFilter] = useState<(typeof STATUS_FILTER_OPTIONS)[number]>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilterOption>("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
@@ -251,7 +246,7 @@ export default function IndividualCardApprovalsPage() {
             <select
               className="w-full rounded-md border border-slate-300 px-3 py-2"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as (typeof STATUS_FILTER_OPTIONS)[number])}
+              onChange={(e) => setStatusFilter(e.target.value as StatusFilterOption)}
             >
               <option value="all">All signed cards</option>
               <option value="EmployeeSigned">Awaiting manager approval ({counts.awaitingManager})</option>

@@ -363,7 +363,10 @@ export const computeScorecardMetrics = (
   };
 };
 
-type ScorecardDbClient = Pick<typeof prisma, "individualScorecardSelfAssessment">;
+type ScorecardDbClient = Pick<
+  typeof prisma,
+  "individualScorecardSelfAssessment" | "individualKPICascaded"
+>;
 
 /** Recalculate and persist quarter/cumulative fields for one scorecard row. */
 export async function recalculateScorecardRow(

@@ -323,7 +323,7 @@ export function QuadrantTotalsReportPanel({
         }
       })
       .catch((e: Error) => setErr(e.message));
-  }, [selectedFiscalYearId, selectedDepartmentId, selectedPerspective, variant]);
+  }, [onFiscalYearResolved, selectedDepartmentId, selectedFiscalYearId, selectedPerspective, variant]);
 
   if (err) {
     return <p className="text-sm text-rose-700">{err}</p>;

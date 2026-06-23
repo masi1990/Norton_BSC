@@ -788,7 +788,7 @@ export default function StaffCheckPage() {
     isActView,
     performanceTab,
     printDepartment,
-    selectedFy?.year
+    selectedFy
   ]);
 
   if (loading) {
