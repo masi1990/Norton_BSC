@@ -4,6 +4,8 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 
 type Me = { id: string; role: string };
@@ -285,11 +287,13 @@ export default function DepartmentScorecardsPage() {
   return (
     <div className="space-y-6">
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h1 className="text-2xl font-semibold text-slate-900">Department Card</h1>
+        <h1 className="text-2xl font-semibold text-slate-900">Department Card — Plan</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Department-level planning view of corporate KPI lines and initiatives.
+          Department-level planning view — cascade targets and weights from corporate KPI lines.
         </p>
         <BalancedCardTabs active="department" />
+        <PlanPerformanceTabs level="department" active="plan" />
+        <CascadeHelpCallout />
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

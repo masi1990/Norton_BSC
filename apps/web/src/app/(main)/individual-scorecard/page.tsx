@@ -6,6 +6,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { apiJson } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadIndividualCardPdf } from "@/lib/scorecardPdfBuilder";
@@ -13,6 +15,7 @@ import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
 import { IndividualCardSignatureSection } from "@/components/IndividualCardSignatureSection";
 import type { IndividualCardSignatureRecord } from "@/components/DigitalSignaturePad";
 import { displayAssignmentRows, isStandaloneKpiGroup } from "@/lib/kpiInitiatives";
+import { formatTierWeightGuide, tierLabel } from "@/lib/staffTierPolicy";
 
 type Me = {
   id: string;
@@ -610,9 +613,10 @@ export default function IndividualScorecardPage() {
                 ← Back to card approvals
               </Link>
             ) : null}
-            <h1 className="text-2xl font-semibold text-slate-900">Individual Card</h1>
+            <h1 className="text-2xl font-semibold text-slate-900">Individual Card — Plan</h1>
             <p className="mt-2 text-sm text-slate-600">
-              Individual-level planning view of cascaded KPI lines.               {canEditAssignments
+              Individual-level planning view of cascaded KPI lines.{" "}
+              {canEditAssignments
                 ? "Each initiative line needs a weight of at least 0.1% when set. Aim for 100% total across all lines; changes auto-save after you edit, or use Save changes anytime."
                 : cardSignatureLocksEdits
                   ? cardSignature?.status === "ReturnedForAmendments"
@@ -629,6 +633,8 @@ export default function IndividualScorecardPage() {
           ) : null}
         </div>
         <BalancedCardTabs active="individual" />
+        <PlanPerformanceTabs level="individual" active="plan" />
+        <CascadeHelpCallout />
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -684,9 +690,19 @@ export default function IndividualScorecardPage() {
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-semibold text-slate-900">Perspective Weight Distribution</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Each perspective has a target percentage of total weight set by the scorecard tier.
-        </p>
+        {budget ? (
+          <p className="mt-1 text-sm text-slate-600">
+            <span className="font-medium text-slate-800">
+              Scorecard tier: {tierLabel(budget.staffScorecardTier)}.
+            </span>{" "}
+            This sets the target percentage for each BSC perspective:{" "}
+            {formatTierWeightGuide(budget.staffScorecardTier)}.
+          </p>
+        ) : (
+          <p className="mt-1 text-sm text-slate-600">
+            Each perspective has a target percentage of total weight set by the scorecard tier.
+          </p>
+        )}
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {PERSPECTIVE_ORDER.map((p) => {
             const style = PERSPECTIVE_STYLES[p];

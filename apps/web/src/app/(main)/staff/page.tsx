@@ -12,6 +12,8 @@ import {
   type KriStatus
 } from "@/lib/kri";
 import { BalancedScorecardTabs } from "@/components/BalancedScorecardTabs";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { NarrativeEntryView } from "@/components/EvidenceNarrativeEntry";
 import { KpiNotificationBadge, useNotificationSummary } from "@/components/NotificationsPanel";
@@ -1083,10 +1085,12 @@ export default function StaffScorecardPage() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-cyan-800">PDCA · Do</p>
-            <h1 className="mt-1 text-2xl font-semibold text-slate-900">{levelTitle[activeTab]}</h1>
+            <h1 className="mt-1 text-2xl font-semibold text-slate-900">
+              {levelTitle[activeTab]} — Performance
+            </h1>
             <p className="mt-2 text-sm text-slate-600">
-              Each staff member records their own monthly performance against their individual target. Department and
-              corporate scorecards roll up the sum of all staff entries on each KPI line.
+              Monthly performance entry (Do). After submission and moderation, actuals roll up to department and
+              corporate scorecards.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1107,7 +1111,11 @@ export default function StaffScorecardPage() {
             ) : null}
           </div>
         </div>
+        {activeTab === "individual" ? (
+          <PlanPerformanceTabs level="individual" active="performance" className="mt-3" />
+        ) : null}
         <BalancedScorecardTabs active={activeTab} onChange={setActiveTab} />
+        {activeTab === "individual" ? <CascadeHelpCallout /> : null}
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
