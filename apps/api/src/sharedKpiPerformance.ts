@@ -72,6 +72,9 @@ export const combineMonthSeries = (series: number[][], measure: Measure): number
 
 export type PerformanceSignal = "self" | "moderated";
 
+/** Default signal for department/corporate official Check/Act roll-up. */
+export const OFFICIAL_PERFORMANCE_SIGNAL: PerformanceSignal = "moderated";
+
 export type RollupCorpKpiContext = {
   aggregationMode: KpiAggregationMode;
   measure: Measure;
@@ -172,12 +175,18 @@ async function loadAssignmentRollupRows(
   });
   return assignments
     .filter((assignment) => assignment.scorecards[0])
-    .map((assignment) => ({
-      months: scorecardToMonthsForRollup(assignment.scorecards[0]!, signal),
-      weight: assignment.weight,
-      targetOutput: assignment.targetOutput,
-      isProcessOwner: assignment.isProcessOwner
-    }));
+    .map((assignment) => {
+      const scorecard = assignment.scorecards[0]!;
+      return {
+        months: scorecardToMonthsForRollup(scorecard, signal),
+        weight:
+          signal === "moderated"
+            ? effectiveModeratedWeight(scorecard) || assignment.weight
+            : assignment.weight,
+        targetOutput: assignment.targetOutput,
+        isProcessOwner: assignment.isProcessOwner
+      };
+    });
 }
 
 export async function rollupDepartmentKpiMonths(
@@ -461,4 +470,43 @@ export async function rollupIndividualMonths(
     series.push(result.months);
   }
   return combineMonthSeries(series, measure);
+}
+
+export type OfficialScorecardSnapshot = {
+  cumulativeAchieve: number;
+  cumulativeWeighted: number;
+  cumulativeTotal: number;
+  q1Achieve: number;
+  q2Achieve: number;
+  q3Achieve: number;
+  q4Achieve: number;
+  q1Weighted: number;
+  q2Weighted: number;
+  q3Weighted: number;
+  q4Weighted: number;
+};
+
+/** Official Check/Act metrics: moderated months with self fallback until calibrated. */
+export function officialScorecardSnapshot(
+  sc: IndividualScorecardSelfAssessment,
+  measure: Measure,
+  targetOutput: number,
+  lineWeight: number
+): OfficialScorecardSnapshot {
+  const weight = effectiveModeratedWeight(sc) || lineWeight || sc.weight;
+  const months = scorecardToModeratedMonths(sc, { fallbackToSelf: true });
+  const metrics = computeScorecardMetrics(months, measure, targetOutput, weight);
+  return {
+    cumulativeAchieve: metrics.cumulativeAchieve,
+    cumulativeWeighted: metrics.cumulativeWeighted,
+    cumulativeTotal: metrics.cumulativeTotal,
+    q1Achieve: metrics.q1Achieve,
+    q2Achieve: metrics.q2Achieve,
+    q3Achieve: metrics.q3Achieve,
+    q4Achieve: metrics.q4Achieve,
+    q1Weighted: metrics.q1Weighted,
+    q2Weighted: metrics.q2Weighted,
+    q3Weighted: metrics.q3Weighted,
+    q4Weighted: metrics.q4Weighted
+  };
 }

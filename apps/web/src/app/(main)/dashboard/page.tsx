@@ -31,7 +31,7 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Performance dashboard</h1>
           <p className="mt-1 text-sm text-slate-600">
-            PDCA Check-phase oversight — live achievement, moderation health, and governance queues.
+            PDCA Check-phase oversight — official moderated achievement, moderation health, and governance queues.
           </p>
         </div>
         <Link

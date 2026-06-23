@@ -14,6 +14,7 @@ import {
   computeScorecardMetrics,
   effectiveModeratedWeight,
   isSharedOutcomeLine,
+  OFFICIAL_PERFORMANCE_SIGNAL,
   rollupDepartmentKpiMonths,
   rollupIndividualMonths,
   rollupIndividualMonthsForDepartmentKpi,
@@ -136,6 +137,7 @@ export type ScorecardGridRowDto = {
 export type ScorecardGridResponse = {
   level: "individual" | "department" | "corporate";
   fiscalYearId: string;
+  performanceSignal?: PerformanceSignal;
   userId?: string;
   departmentId?: string;
   targetUser?: {
@@ -627,7 +629,8 @@ export async function loadIndividualScorecardGrid(
 
 export async function loadDepartmentScorecardGrid(
   departmentId: string,
-  fiscalYearId: string
+  fiscalYearId: string,
+  signal: PerformanceSignal = OFFICIAL_PERFORMANCE_SIGNAL
 ): Promise<ScorecardGridResponse> {
   const allDeptIds = await listDepartmentIdsForAll();
   const allKpis = await prisma.corporateKPI.findMany({
@@ -676,7 +679,8 @@ export async function loadDepartmentScorecardGrid(
         measure: corp.measure,
         targetOutput: initiative.targetOutput,
         weight: initiativeWeight,
-        corp: corpRollupContext(corp, initiative.targetOutput)
+        corp: corpRollupContext(corp, initiative.targetOutput),
+        signal
       });
       if (perf) childPerformances.push(perf);
     }
@@ -698,7 +702,8 @@ export async function loadDepartmentScorecardGrid(
         weight,
         useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
         corporateKpiId: corp.id,
-        aggregationMode: corp.aggregationMode
+        aggregationMode: corp.aggregationMode,
+        signal
       });
     }
 
@@ -735,7 +740,8 @@ export async function loadDepartmentScorecardGrid(
             measure: corp.measure,
             targetOutput: initiative.targetOutput,
             weight: initiativeWeight,
-            corp: corpRollupContext(corp, initiative.targetOutput)
+            corp: corpRollupContext(corp, initiative.targetOutput),
+            signal
           })
         : buildPerformanceDto(Array(12).fill(0), corp.measure, initiative.targetOutput, initiativeWeight);
 
@@ -762,10 +768,13 @@ export async function loadDepartmentScorecardGrid(
     }
   }
 
-  return { level: "department", fiscalYearId, departmentId, rows };
+  return { level: "department", fiscalYearId, departmentId, performanceSignal: signal, rows };
 }
 
-export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<ScorecardGridResponse> {
+export async function loadCorporateScorecardGrid(
+  fiscalYearId: string,
+  signal: PerformanceSignal = OFFICIAL_PERFORMANCE_SIGNAL
+): Promise<ScorecardGridResponse> {
   const allKpis = await prisma.corporateKPI.findMany({
     where: { fiscalYearId },
     include: {
@@ -792,7 +801,8 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
         weight: initiativeWeight,
         useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
         corporateKpiId: corp.id,
-        aggregationMode: corp.aggregationMode
+        aggregationMode: corp.aggregationMode,
+        signal
       });
       childPerformances.push(perf);
     }
@@ -808,7 +818,8 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
             weight: corp.weight,
             useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
             corporateKpiId: corp.id,
-            aggregationMode: corp.aggregationMode
+            aggregationMode: corp.aggregationMode,
+            signal
           });
 
     rows.push({
@@ -842,7 +853,8 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
         weight: initiativeWeight,
         useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
         corporateKpiId: corp.id,
-        aggregationMode: corp.aggregationMode
+        aggregationMode: corp.aggregationMode,
+        signal
       });
       rows.push({
         rowKey: `child::${corp.id}::${initiative.id}`,
@@ -867,5 +879,5 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
     }
   }
 
-  return { level: "corporate", fiscalYearId, rows };
+  return { level: "corporate", fiscalYearId, performanceSignal: signal, rows };
 }

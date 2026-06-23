@@ -2,7 +2,7 @@ import "express-async-errors";
 import path from "node:path";
 import express, { type Request } from "express";
 import cors from "cors";
-import { KpiApplicabilityScope, KpiAggregationMode, Measure, Prisma, ScorecardStatus, StaffScorecardTier } from "@prisma/client";
+import { KpiApplicabilityScope, KpiAggregationMode, Measure, Prisma, ScorecardStatus, StaffScorecardTier, type IndividualScorecardSelfAssessment } from "@prisma/client";
 import { ZodError, z } from "zod";
 import { prisma } from "./prisma.js";
 import {
@@ -81,10 +81,12 @@ import {
   computeScorecardMetrics,
   effectiveModeratedWeight,
   monthsToUpdateData,
+  officialScorecardSnapshot,
   recalculateScorecardRow,
   recalculateModeratedScorecardRow,
   scorecardToModeratedMonths,
-  scorecardToMonths
+  scorecardToMonths,
+  type PerformanceSignal
 } from "./sharedKpiPerformance.js";
 import {
   deleteEvidenceFileFromUrl,
@@ -4205,7 +4207,8 @@ app.get(
         fiscalYearId: z.string().min(1),
         userId: z.string().min(1).optional(),
         departmentId: z.string().min(1).optional(),
-        performanceView: z.enum(["self", "moderated", "moderation", "check"]).optional()
+        performanceView: z.enum(["self", "moderated", "moderation", "check"]).optional(),
+        performanceSignal: z.enum(["self", "moderated"]).optional()
       })
       .parse(req.query);
 
@@ -4240,11 +4243,13 @@ app.get(
         res.status(400).json({ error: "departmentId is required for department scorecards" });
         return;
       }
-      res.json(await loadDepartmentScorecardGrid(query.departmentId, query.fiscalYearId));
+      const signal: PerformanceSignal = query.performanceSignal ?? "moderated";
+      res.json(await loadDepartmentScorecardGrid(query.departmentId, query.fiscalYearId, signal));
       return;
     }
 
-    res.json(await loadCorporateScorecardGrid(query.fiscalYearId));
+    const signal: PerformanceSignal = query.performanceSignal ?? "moderated";
+    res.json(await loadCorporateScorecardGrid(query.fiscalYearId, signal));
   }
 );
 
@@ -5836,6 +5841,25 @@ const scorecardMonths = (row: {
 const hasMonthlyActivity = (row: Parameters<typeof scorecardMonths>[0]) =>
   scorecardMonths(row).some((value) => Number(value) !== 0);
 
+type DashboardScorecardRow = {
+  targetOutput: number;
+  weight: number;
+  status: ScorecardStatus;
+  individualKpi: {
+    departmentKpi: {
+      corporateKpi: { measure: Measure };
+    };
+  };
+} & IndividualScorecardSelfAssessment;
+
+const officialMetricsForDashboardRow = (row: DashboardScorecardRow) =>
+  officialScorecardSnapshot(
+    row,
+    row.individualKpi.departmentKpi.corporateKpi.measure,
+    row.targetOutput,
+    row.weight
+  );
+
 app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView, async (req, res) => {
   const query = z
     .object({
@@ -5915,17 +5939,23 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
   const approvedPlusRows = scorecards.filter((row) => ["Approved", "Locked"].includes(row.status));
 
   const avgWeighted =
-    moderatedRows.length === 0
+    totalScorecards === 0
       ? 0
-      : moderatedRows.reduce((sum, row) => sum + row.cumulativeWeighted, 0) / moderatedRows.length;
+      : scorecards.reduce(
+          (sum, row) => sum + officialMetricsForDashboardRow(row).cumulativeWeighted,
+          0
+        ) / totalScorecards;
   const avgAchieve =
-    moderatedRows.length === 0
+    totalScorecards === 0
       ? 0
-      : moderatedRows.reduce((sum, row) => sum + row.cumulativeAchieve, 0) / moderatedRows.length;
+      : scorecards.reduce(
+          (sum, row) => sum + officialMetricsForDashboardRow(row).cumulativeAchieve,
+          0
+        ) / totalScorecards;
 
   const kriCounts = scorecards.reduce(
     (acc, row) => {
-      const status = deriveAchievementStatus(row.cumulativeAchieve);
+      const status = deriveAchievementStatus(officialMetricsForDashboardRow(row).cumulativeAchieve);
       acc[status] += 1;
       return acc;
     },
@@ -5934,7 +5964,7 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
 
   const riskCounts = moderatedRows.reduce(
     (acc, row) => {
-      const band = deriveKriBand(row.cumulativeAchieve);
+      const band = deriveKriBand(officialMetricsForDashboardRow(row).cumulativeAchieve);
       acc[band] += 1;
       return acc;
     },
@@ -5953,14 +5983,27 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
     );
     const moderated = rows.filter((row) => MODERATED_STATUSES.includes(row.status));
     const totalWeight = rows.reduce((sum, row) => sum + row.weight, 0);
-    const cumulativeWeighted = rows.reduce((sum, row) => sum + row.cumulativeWeighted, 0);
+    const cumulativeWeighted = rows.reduce(
+      (sum, row) => sum + officialMetricsForDashboardRow(row).cumulativeWeighted,
+      0
+    );
     const cumulativeAchieve =
-      rows.length === 0 ? 0 : rows.reduce((sum, row) => sum + row.cumulativeAchieve, 0) / rows.length;
+      rows.length === 0
+        ? 0
+        : rows.reduce(
+            (sum, row) => sum + officialMetricsForDashboardRow(row).cumulativeAchieve,
+            0
+          ) / rows.length;
     const moderatedWeighted =
       moderated.length === 0
         ? 0
-        : moderated.reduce((sum, row) => sum + row.cumulativeWeighted, 0) / moderated.length;
-    const okCount = rows.filter((row) => deriveAchievementStatus(row.cumulativeAchieve) === "OK").length;
+        : moderated.reduce(
+            (sum, row) => sum + officialMetricsForDashboardRow(row).cumulativeWeighted,
+            0
+          ) / moderated.length;
+    const okCount = rows.filter(
+      (row) => deriveAchievementStatus(officialMetricsForDashboardRow(row).cumulativeAchieve) === "OK"
+    ).length;
     return {
       perspective,
       lines: rows.length,
@@ -5974,10 +6017,10 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
   });
 
   const quarterTrend = (["Q1", "Q2", "Q3", "Q4"] as const).map((quarter) => {
-    const achieveKey = `${quarter.toLowerCase()}Achieve` as "q1Achieve" | "q2Achieve" | "q3Achieve" | "q4Achieve";
-    const weightedKey = `${quarter.toLowerCase()}Weighted` as "q1Weighted" | "q2Weighted" | "q3Weighted" | "q4Weighted";
-    const achieves = scorecards.map((row) => Number(row[achieveKey]) || 0);
-    const weighteds = scorecards.map((row) => Number(row[weightedKey]) || 0);
+    const achieveKey = `${quarter.toLowerCase()}Achieve` as keyof ReturnType<typeof officialMetricsForDashboardRow>;
+    const weightedKey = `${quarter.toLowerCase()}Weighted` as keyof ReturnType<typeof officialMetricsForDashboardRow>;
+    const achieves = scorecards.map((row) => Number(officialMetricsForDashboardRow(row)[achieveKey]) || 0);
+    const weighteds = scorecards.map((row) => Number(officialMetricsForDashboardRow(row)[weightedKey]) || 0);
     return {
       quarter,
       averageAchieve: achieves.length === 0 ? 0 : achieves.reduce((a, b) => a + b, 0) / achieves.length,
@@ -5991,12 +6034,13 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
     Record<string, { scorecards: number; moderated: number; totalWeighted: number; totalAchieve: number }>
   >((acc, row) => {
     const departmentName = row.individualKpi.departmentKpi.department.name;
+    const official = officialMetricsForDashboardRow(row);
     if (!acc[departmentName]) {
       acc[departmentName] = { scorecards: 0, moderated: 0, totalWeighted: 0, totalAchieve: 0 };
     }
     acc[departmentName].scorecards += 1;
-    acc[departmentName].totalWeighted += row.cumulativeWeighted;
-    acc[departmentName].totalAchieve += row.cumulativeAchieve;
+    acc[departmentName].totalWeighted += official.cumulativeWeighted;
+    acc[departmentName].totalAchieve += official.cumulativeAchieve;
     if (MODERATED_STATUSES.includes(row.status)) {
       acc[departmentName].moderated += 1;
     }
@@ -6014,14 +6058,16 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
       okCount: scorecards.filter(
         (row) =>
           row.individualKpi.departmentKpi.department.name === department &&
-          deriveAchievementStatus(row.cumulativeAchieve) === "OK"
+          deriveAchievementStatus(officialMetricsForDashboardRow(row).cumulativeAchieve) === "OK"
       ).length
     }))
     .sort((a, b) => b.averageWeighted - a.averageWeighted || a.department.localeCompare(b.department));
 
   const withActivity = scorecards.filter((row) => hasMonthlyActivity(row)).length;
   const withEvidence = scorecards.filter((row) => row.evidenceArtifacts.length > 0).length;
-  const addressRows = scorecards.filter((row) => deriveAchievementStatus(row.cumulativeAchieve) === "ADDRESS");
+  const addressRows = scorecards.filter(
+    (row) => deriveAchievementStatus(officialMetricsForDashboardRow(row).cumulativeAchieve) === "ADDRESS"
+  );
   const addressWithCorrective = addressRows.filter(
     (row) => row.evidenceNarrative?.correctiveAction?.trim()
   ).length;
@@ -6044,18 +6090,19 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
   const pdcaIndex = (planScore + doScore + checkScore + actScore) / 4;
 
   const atRisk = scorecards
-    .filter((row) => deriveAchievementStatus(row.cumulativeAchieve) === "ADDRESS")
+    .filter((row) => deriveAchievementStatus(officialMetricsForDashboardRow(row).cumulativeAchieve) === "ADDRESS")
     .map((row) => {
       const corp = row.individualKpi.departmentKpi.corporateKpi;
       const initiative = row.individualKpi.departmentKpi.initiative;
+      const official = officialMetricsForDashboardRow(row);
       return {
         scorecardId: row.id,
         userName: row.individualKpi.user.name,
         department: row.individualKpi.departmentKpi.department.name,
         kpiTitle: lineTitle(corp.title, initiative?.title),
         perspective: corp.perspective,
-        cumulativeAchieve: row.cumulativeAchieve,
-        cumulativeWeighted: row.cumulativeWeighted,
+        cumulativeAchieve: official.cumulativeAchieve,
+        cumulativeWeighted: official.cumulativeWeighted,
         status: row.status,
         hasCorrectiveAction: Boolean(row.evidenceNarrative?.correctiveAction?.trim())
       };
@@ -6064,18 +6111,21 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
     .slice(0, 12);
 
   const varianceHighlights = scorecards
-    .map((row) => ({
-      scorecardId: row.id,
-      userName: row.individualKpi.user.name,
-      department: row.individualKpi.departmentKpi.department.name,
-      targetOutput: row.targetOutput,
-      actualCumulative: row.cumulativeTotal,
-      variancePercent:
-        row.targetOutput === 0
-          ? 0
-          : ((row.targetOutput - row.cumulativeTotal) / row.targetOutput) * 100,
-      cumulativeAchieve: row.cumulativeAchieve
-    }))
+    .map((row) => {
+      const official = officialMetricsForDashboardRow(row);
+      return {
+        scorecardId: row.id,
+        userName: row.individualKpi.user.name,
+        department: row.individualKpi.departmentKpi.department.name,
+        targetOutput: row.targetOutput,
+        actualCumulative: official.cumulativeTotal,
+        variancePercent:
+          row.targetOutput === 0
+            ? 0
+            : ((row.targetOutput - official.cumulativeTotal) / row.targetOutput) * 100,
+        cumulativeAchieve: official.cumulativeAchieve
+      };
+    })
     .filter((row) => row.variancePercent > 10)
     .sort((a, b) => b.variancePercent - a.variancePercent)
     .slice(0, 8);
@@ -6136,14 +6186,22 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
         moderatedScorecards: moderated.length,
         moderatedCoverage: rows.length === 0 ? 0 : (moderated.length / rows.length) * 100,
         averageWeighted:
-          moderated.length === 0
+          rows.length === 0
             ? 0
-            : moderated.reduce((sum, row) => sum + row.cumulativeWeighted, 0) / moderated.length,
+            : rows.reduce(
+                (sum, row) => sum + officialMetricsForDashboardRow(row).cumulativeWeighted,
+                0
+              ) / rows.length,
         averageAchieve:
-          moderated.length === 0
+          rows.length === 0
             ? 0
-            : moderated.reduce((sum, row) => sum + row.cumulativeAchieve, 0) / moderated.length,
-        okCount: rows.filter((row) => deriveAchievementStatus(row.cumulativeAchieve) === "OK").length
+            : rows.reduce(
+                (sum, row) => sum + officialMetricsForDashboardRow(row).cumulativeAchieve,
+                0
+              ) / rows.length,
+        okCount: rows.filter(
+          (row) => deriveAchievementStatus(officialMetricsForDashboardRow(row).cumulativeAchieve) === "OK"
+        ).length
       };
     })
   );

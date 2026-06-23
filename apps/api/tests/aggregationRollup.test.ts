@@ -269,6 +269,49 @@ describe("rollupDepartmentKpiMonths", () => {
     expect(result.rollupSource).toBe("decomposed");
     expect(result.months[0]).toBe(100);
   });
+
+  it("SharedOutcome roll-up uses moderated months when signal is moderated", async () => {
+    const { deptKpi, fiscalYearId, corp, owner } = await seedSharedLine();
+    const scorecard = await prisma.individualScorecardSelfAssessment.findFirstOrThrow({
+      where: { individualKpiId: owner.id }
+    });
+    await prisma.individualScorecardSelfAssessment.update({
+      where: { id: scorecard.id },
+      data: {
+        month1: 100,
+        moderatedMonth1: 55,
+        moderatedMonth2: 55,
+        moderatedMonth3: 55,
+        status: "Moderated"
+      }
+    });
+
+    const selfResult = await rollupDepartmentKpiMonths(
+      deptKpi.id,
+      fiscalYearId,
+      {
+        aggregationMode: corp.aggregationMode,
+        measure: corp.measure,
+        targetOutput: deptKpi.targetOutput,
+        corporateKpiId: corp.id
+      },
+      "self"
+    );
+    const moderatedResult = await rollupDepartmentKpiMonths(
+      deptKpi.id,
+      fiscalYearId,
+      {
+        aggregationMode: corp.aggregationMode,
+        measure: corp.measure,
+        targetOutput: deptKpi.targetOutput,
+        corporateKpiId: corp.id
+      },
+      "moderated"
+    );
+
+    expect(selfResult.months[0]).toBe(100);
+    expect(moderatedResult.months[0]).toBe(55);
+  });
 });
 
 describe("shared outcome month PATCH enforcement", () => {

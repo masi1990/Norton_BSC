@@ -64,6 +64,7 @@ type ScorecardGridRow = {
 type ScorecardGridResponse = {
   level: "corporate" | "department";
   fiscalYearId: string;
+  performanceSignal?: "self" | "moderated";
   rows: ScorecardGridRow[];
 };
 
@@ -445,7 +446,11 @@ export function ScorecardPerformanceGrid({
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h2 className="text-base font-semibold text-slate-900">Quadrant weighted totals</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Rolled up from parent KPI lines for the selected period (self-evaluated actuals).
+            Official roll-up using moderated actuals
+            {grid.performanceSignal === "self" ? " (self-evaluated preview)" : ""}
+            {grid.performanceSignal === "moderated" || !grid.performanceSignal
+              ? " — falls back to self values until lines are moderated."
+              : ""}
           </p>
           <div className="mt-3 flex flex-wrap gap-3 text-sm">
             {PERSPECTIVE_ORDER.map((perspective) => {

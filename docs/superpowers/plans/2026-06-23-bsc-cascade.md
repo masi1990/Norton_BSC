@@ -22,8 +22,8 @@
 | 1 | Migration A — foundations | ✅ Done | `321996d` |
 | 2 | Mode-aware roll-up | ✅ Done | `0a38236` |
 | 3 | Manager scope | ✅ Done | `34361ed` |
-| 4 | Corp/dept performance tabs | ✅ Done | — (uncommitted) |
-| 5 | Moderated official roll-up | ⏳ Pending | — |
+| 4 | Corp/dept performance tabs | ✅ Done | `917ae6c` |
+| 5 | Moderated official roll-up | ✅ Done | `8cfaa34` |
 | 6 | Matrix reviewer | ⏳ Pending | — |
 | 7 | Migration B — concurrency | ⏳ Pending | — |
 | 8–12 | Standards, pipeline, PDF, hardening | ⏳ Pending | — |
@@ -183,14 +183,22 @@ Add:
 
 ---
 
-## Phase 5 — Moderated-only official roll-up
+## Phase 5 — Moderated-only official roll-up ✅
 
 **Outcome:** Check/Act uses calibrated numbers.
 
-**Files:** `sharedKpiPerformance.ts`, `scorecardGrid.ts`, `dashboard/page.tsx`
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted).
 
-- Default `performanceSignal = 'moderated'` for dept/corp grids
-- Defer full 40/40/20 contribution split (D4)
+**Files:** `sharedKpiPerformance.ts`, `scorecardGrid.ts`, `app.ts`, `dashboard/page.tsx`, `DashboardPerformanceOverview.tsx`, `ScorecardPerformanceGrid.tsx`
+
+- [x] `OFFICIAL_PERFORMANCE_SIGNAL = 'moderated'` default for dept/corp grids
+- [x] `performanceSignal` query param on `GET /api/scorecards/grid` (`self` | `moderated`)
+- [x] Moderated roll-up uses `effectiveModeratedWeight` for `IndependentWeighted`
+- [x] `officialScorecardSnapshot()` for executive dashboard aggregates
+- [x] Dashboard KPI/at-risk/quarter trends use official moderated metrics
+- [x] Test: moderated vs self roll-up on SharedOutcome line
+
+**Deferred:** 40/40/20 contribution split (D4).
 
 ---
 
@@ -257,4 +265,4 @@ See `Cascade.md` §10–18 for standards, concurrency, and PDF detail.
 
 ---
 
-*Last updated: 2026-06-23 — Phases 0–4 complete on `feat/cascade-phase-1-migration-a` (Phase 4 uncommitted). Next: Phase 5 moderated roll-up.*
+*Last updated: 2026-06-23 — Phases 0–5 complete on `feat/cascade-phase-1-migration-a` (Phase 5 uncommitted). Next: Phase 6 matrix reviewer UI.*

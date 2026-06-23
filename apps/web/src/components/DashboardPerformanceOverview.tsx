@@ -618,7 +618,7 @@ export function DashboardPerformanceOverview() {
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Avg cumulative weighted</p>
           <p className="mt-2 text-3xl font-semibold tabular-nums">{fmt(data.summary.averageWeighted, 2)}</p>
           <p className="mt-1 text-xs text-slate-500">
-            Avg achieve {fmt(data.summary.averageAchieve)}% (moderated set)
+            Avg achieve {fmt(data.summary.averageAchieve)}% (official moderated roll-up)
           </p>
         </article>
       </section>
