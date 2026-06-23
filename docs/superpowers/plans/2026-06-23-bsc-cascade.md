@@ -20,8 +20,8 @@
 |-------|------|--------|--------|
 | 0 | Plan vs Performance UI | ✅ Done | `d6d30b4` on `main` |
 | 1 | Migration A — foundations | ✅ Done | `321996d` |
-| 2 | Mode-aware roll-up | ✅ Done | — (uncommitted) |
-| 3 | Manager scope | ⏳ Pending | — |
+| 2 | Mode-aware roll-up | ✅ Done | `0a38236` |
+| 3 | Manager scope | ✅ Done | — (uncommitted) |
 | 4 | Corp/dept performance tabs | ⏳ Pending | — |
 | 5 | Moderated official roll-up | ⏳ Pending | — |
 | 6 | Matrix reviewer | ⏳ Pending | — |
@@ -148,15 +148,19 @@ Add:
 
 ---
 
-## Phase 3 — Manager scoped to direct reports
+## Phase 3 — Manager scoped to direct reports ✅
 
 **Outcome:** Supervision follows people, not departments.
 
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted). `managerScope.test.ts` — 4/4 passing.
+
 **Files:** `apps/api/src/app.ts` (`/api/manager/performance-overview`), `apps/web/src/app/(main)/manager/page.tsx`
 
-- Filter: `reportingManagerUserId = me` OR `reviewingManagerUserId = me`
-- SystemAdmin optional `?orgWide=true`
-- Tests: `apps/api/tests/managerScope.test.ts`
+- [x] Filter: `reportingManagerUserId = me` OR `reviewingManagerUserId = me`
+- [x] SystemAdmin / CEO optional `?orgWide=true`
+- [x] Response: `scope`, `directReportCount`, `submittedCount`, `crossDept`, `visibleViaReview`
+- [x] UI: team header, org-wide toggle, cross-dept / matrix-review badges
+- [x] Tests: `apps/api/tests/managerScope.test.ts`
 
 ---
 
@@ -246,4 +250,4 @@ See `Cascade.md` §10–18 for standards, concurrency, and PDF detail.
 
 ---
 
-*Last updated: 2026-06-23 — Phases 0–2 complete on `feat/cascade-phase-1-migration-a` (Phase 2 uncommitted). Next: Phase 3 manager scope.*
+*Last updated: 2026-06-23 — Phases 0–3 complete on `feat/cascade-phase-1-migration-a` (Phase 3 uncommitted). Next: Phase 4 performance tabs.*

@@ -33,6 +33,8 @@ type PerformanceItem = {
   userId: string;
   userName: string;
   department: string;
+  crossDept?: boolean;
+  visibleViaReview?: boolean;
   corporateKpiId: string;
   initiativeId: string | null;
   kpiNo: number;
@@ -62,9 +64,14 @@ type PerformanceItem = {
 type OverviewResponse = {
   fiscalYearId: string;
   fiscalYear: number;
+  scope?: "team" | "org";
+  directReportCount?: number;
+  submittedCount?: number;
   count: number;
   items: PerformanceItem[];
 };
+
+type Me = { id: string; role: string };
 
 type KpiGroup = {
   groupKey: string;
@@ -462,7 +469,19 @@ function EmployeeRow({
       <tr className="border-t border-slate-100/80 bg-white/60">
         <td className="px-4 py-2.5">
           <div className="font-medium text-slate-900">{item.userName}</div>
-          <div className="text-xs text-slate-500">{item.department}</div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+            <span>{item.department}</span>
+            {item.crossDept ? (
+              <span className="rounded-full bg-violet-100 px-1.5 py-0.5 font-medium text-violet-800">
+                Cross-dept
+              </span>
+            ) : null}
+            {item.visibleViaReview ? (
+              <span className="rounded-full bg-sky-100 px-1.5 py-0.5 font-medium text-sky-800">
+                Matrix review
+              </span>
+            ) : null}
+          </div>
         </td>
         <td className="px-4 py-2.5 text-right tabular-nums">
           <span className={achievementPercentClass(achieve)}>{fmt(achieve)}%</span>
@@ -637,6 +656,8 @@ function KpiGroupCard({
 export default function ManagerPortalPage() {
   const [fiscalYears, setFiscalYears] = useState<Fy[]>([]);
   const [fyId, setFyId] = useState("");
+  const [me, setMe] = useState<Me | null>(null);
+  const [orgWide, setOrgWide] = useState(false);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [view, setView] = useState<PerformanceView>("Q1");
   const [loading, setLoading] = useState(true);
@@ -673,13 +694,15 @@ export default function ManagerPortalPage() {
   }, []);
 
   const loadOverview = useCallback(
-    async (fiscalYearId: string) => {
+    async (fiscalYearId: string, orgWideView: boolean) => {
       if (!fiscalYearId) return;
       setLoading(true);
       setErr(null);
       try {
+        const params = new URLSearchParams({ fiscalYearId });
+        if (orgWideView) params.set("orgWide", "true");
         const data = await apiJson<OverviewResponse>(
-          `/api/manager/performance-overview?fiscalYearId=${encodeURIComponent(fiscalYearId)}`
+          `/api/manager/performance-overview?${params.toString()}`
         );
         setOverview(data);
         void loadReviewSummaries(fiscalYearId);
@@ -696,8 +719,12 @@ export default function ManagerPortalPage() {
   const loadInitial = useCallback(async () => {
     setErr(null);
     try {
-      const fy = await apiJson<Fy[]>("/api/ref/fiscal-years");
+      const [fy, user] = await Promise.all([
+        apiJson<Fy[]>("/api/ref/fiscal-years"),
+        apiJson<Me>("/api/auth/me")
+      ]);
       setFiscalYears(fy);
+      setMe(user);
       const active = fy.find((f) => f.isActive) ?? fy[0];
       setFyId(active?.id ?? "");
     } catch (e) {
@@ -711,8 +738,10 @@ export default function ManagerPortalPage() {
 
   useEffect(() => {
     if (!fyId) return;
-    void Promise.resolve().then(() => loadOverview(fyId));
-  }, [fyId, loadOverview]);
+    void Promise.resolve().then(() => loadOverview(fyId, orgWide));
+  }, [fyId, orgWide, loadOverview]);
+
+  const canOrgWide = me?.role === "SystemAdmin" || me?.role === "CEO";
 
   /** Any filter change restarts pagination and collapses the open detail panel. */
   const resetPaging = useCallback(() => {
@@ -829,6 +858,20 @@ export default function ManagerPortalPage() {
           <div>
             <h1 className="text-2xl font-semibold text-slate-900">Manager portal</h1>
             <p className="text-slate-600">
+              {overview?.scope === "org" ? (
+                <>Organisation-wide performance view.</>
+              ) : (
+                <>
+                  My team
+                  {overview?.directReportCount != null
+                    ? ` (${overview.directReportCount} direct report${overview.directReportCount === 1 ? "" : "s"})`
+                    : ""}
+                  {overview?.submittedCount != null && overview.submittedCount > 0
+                    ? ` · ${overview.submittedCount} awaiting review`
+                    : ""}
+                  .
+                </>
+              )}{" "}
               PDCA · Check — team KPI performance by balanced-scorecard quadrant. Open a line&apos;s details to see
               monthly figures, evidence, and to leave optional preliminary-review feedback before moderation.
             </p>
@@ -865,6 +908,21 @@ export default function ManagerPortalPage() {
               ))}
             </select>
           </label>
+
+          {canOrgWide ? (
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                className="rounded border-slate-300"
+                checked={orgWide}
+                onChange={(e) => {
+                  setOrgWide(e.target.checked);
+                  resetPaging();
+                }}
+              />
+              Organisation-wide view
+            </label>
+          ) : null}
 
           <div className="flex-1">
             <span className="text-sm font-medium text-slate-700">Performance period</span>

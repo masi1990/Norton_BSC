@@ -5529,9 +5529,18 @@ app.get("/api/moderation/performance-overview", requireManagerPlus, async (req, 
 app.get("/api/manager/performance-overview", requireManagerPlus, async (req, res) => {
   const query = z
     .object({
-      fiscalYearId: z.string().min(1).optional()
+      fiscalYearId: z.string().min(1).optional(),
+      orgWide: z
+        .enum(["true", "false"])
+        .optional()
+        .transform((value) => value === "true")
     })
     .parse(req.query);
+
+  const role = normalizeRoleName(req.user?.role ?? "");
+  const managerId = req.user!.id;
+  const canOrgWide = role === "SystemAdmin" || role === "CEO";
+  const useOrgWide = canOrgWide && query.orgWide === true;
 
   let fiscalYearId = query.fiscalYearId;
   if (!fiscalYearId) {
@@ -5549,12 +5558,27 @@ app.get("/api/manager/performance-overview", requireManagerPlus, async (req, res
     return;
   }
 
+  const managerUser = await prisma.user.findUnique({
+    where: { id: managerId },
+    select: { departmentId: true }
+  });
+
+  const individualKpiFilter: Prisma.IndividualKPICascadedWhereInput = {
+    fiscalYearId,
+    isActive: true,
+    ...(useOrgWide
+      ? {}
+      : {
+          OR: [
+            { user: { reportingManagerUserId: managerId } },
+            { reviewingManagerUserId: managerId }
+          ]
+        })
+  };
+
   const scorecards = await prisma.individualScorecardSelfAssessment.findMany({
     where: {
-      individualKpi: {
-        fiscalYearId,
-        isActive: true
-      }
+      individualKpi: individualKpiFilter
     },
     include: {
       individualKpi: {
@@ -5578,12 +5602,20 @@ app.get("/api/manager/performance-overview", requireManagerPlus, async (req, res
       const corp = row.individualKpi.departmentKpi.corporateKpi;
       const initiative = row.individualKpi.departmentKpi.initiative;
       const initiativeId = row.individualKpi.departmentKpi.corporateKpiInitiativeId;
+      const isDirectReport = row.individualKpi.user.reportingManagerUserId === managerId;
+      const viaReviewingManager = row.individualKpi.reviewingManagerUserId === managerId;
+      const employeeDeptId = row.individualKpi.user.departmentId;
       return {
         scorecardId: row.id,
         status: row.status,
         userId: row.individualKpi.userId,
         userName: row.individualKpi.user.name,
         department: row.individualKpi.departmentKpi.department.name,
+        crossDept:
+          managerUser?.departmentId != null &&
+          employeeDeptId != null &&
+          managerUser.departmentId !== employeeDeptId,
+        visibleViaReview: !isDirectReport && viaReviewingManager,
         corporateKpiId: corp.id,
         initiativeId,
         kpiNo: corp.no,
@@ -5621,9 +5653,20 @@ app.get("/api/manager/performance-overview", requireManagerPlus, async (req, res
     })
     .sort((a, b) => a.kpiNo - b.kpiNo || a.userName.localeCompare(b.userName));
 
+  const directReportCount = useOrgWide
+    ? await prisma.user.count({ where: { reportingManagerUserId: managerId, isActive: true } })
+    : new Set(
+        items
+          .filter((item) => !item.visibleViaReview)
+          .map((item) => item.userId)
+      ).size;
+
   res.json({
     fiscalYearId: fiscalYear.id,
     fiscalYear: fiscalYear.year,
+    scope: useOrgWide ? "org" : "team",
+    directReportCount,
+    submittedCount: items.filter((item) => item.status === "Submitted").length,
     count: items.length,
     items
   });
