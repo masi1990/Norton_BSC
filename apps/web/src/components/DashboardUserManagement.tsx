@@ -2,6 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson, apiUrl, authJsonHeaders } from "@/lib/api";
+import {
+  formatTierWeightGuide,
+  isStaffScorecardTier,
+  STAFF_SCORECARD_TIERS,
+  tierLabel
+} from "@/lib/staffTierPolicy";
 
 type RoleRow = { id: string; name: string };
 
@@ -17,16 +23,11 @@ export type UserRow = {
   isActive: boolean;
   departmentId: string | null;
   department: { id: string; name: string } | null;
+  reportingManagerUserId: string | null;
+  reportingManager: { id: string; name: string } | null;
 };
 
-const TIERS = ["TopManagement", "Middle", "Normal"] as const;
-
-const tierLabel = (t: string | null) => {
-  if (!t) return "—";
-  if (t === "TopManagement") return "Top management";
-  if (t === "Middle") return "Middle";
-  return "Normal";
-};
+const TIERS = STAFF_SCORECARD_TIERS;
 
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -53,6 +54,7 @@ type FormState = {
   password: string;
   staffScorecardTier: (typeof TIERS)[number];
   departmentId: string;
+  reportingManagerUserId: string;
   isActive: boolean;
 };
 
@@ -63,6 +65,7 @@ const emptyForm = (roles: RoleRow[]): FormState => ({
   password: "",
   staffScorecardTier: "Normal",
   departmentId: "",
+  reportingManagerUserId: "",
   isActive: true
 });
 
@@ -155,6 +158,7 @@ export function DashboardUserManagement({
           ? (user.staffScorecardTier as (typeof TIERS)[number])
           : "Normal",
       departmentId: user.departmentId ?? "",
+      reportingManagerUserId: user.reportingManagerUserId ?? "",
       isActive: user.isActive !== false
     });
     setModalOpen(true);
@@ -165,13 +169,15 @@ export function DashboardUserManagement({
     setError(null);
     try {
       const deptPayload = form.departmentId ? form.departmentId : null;
+      const managerPayload = form.reportingManagerUserId ? form.reportingManagerUserId : null;
       if (editing) {
         const body: Record<string, unknown> = {
           email: form.email,
           name: form.name,
           roleId: form.roleId,
           staffScorecardTier: form.staffScorecardTier,
-          departmentId: deptPayload
+          departmentId: deptPayload,
+          reportingManagerUserId: managerPayload
         };
         if (form.password.length >= 8) body.password = form.password;
         body.isActive = form.isActive;
@@ -185,7 +191,8 @@ export function DashboardUserManagement({
           name: form.name,
           roleId: form.roleId,
           staffScorecardTier: form.staffScorecardTier,
-          departmentId: deptPayload
+          departmentId: deptPayload,
+          reportingManagerUserId: managerPayload
         };
         if (form.password.length >= 8) body.password = form.password;
         await apiJson<UserRow>("/api/ref/users", {
@@ -500,6 +507,27 @@ export function DashboardUserManagement({
                 </select>
               </div>
               <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Reporting manager</label>
+                <select
+                  value={form.reportingManagerUserId}
+                  onChange={(e) => setForm((f) => ({ ...f, reportingManagerUserId: e.target.value }))}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none ring-violet-500/25 focus:border-violet-400 focus:ring-4"
+                >
+                  <option value="">None</option>
+                  {(users ?? [])
+                    .filter((u) => u.id !== editing?.id)
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                        {u.department?.name ? ` · ${u.department.name}` : ""}
+                      </option>
+                    ))}
+                </select>
+                <p className="mt-1 text-xs text-slate-500">
+                  Manager workspace will scope to direct reports on this line.
+                </p>
+              </div>
+              <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">Scorecard tier</label>
                 <select
                   value={form.staffScorecardTier}
@@ -517,6 +545,11 @@ export function DashboardUserManagement({
                     </option>
                   ))}
                 </select>
+                <p className="mt-1 text-xs text-slate-500">
+                  {isStaffScorecardTier(form.staffScorecardTier)
+                    ? `Individual card targets: ${formatTierWeightGuide(form.staffScorecardTier)}.`
+                    : "Sets the BSC perspective weight targets on the individual card."}
+                </p>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">

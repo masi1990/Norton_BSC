@@ -2,7 +2,7 @@ import "express-async-errors";
 import path from "node:path";
 import express, { type Request } from "express";
 import cors from "cors";
-import { KpiApplicabilityScope, Measure, Prisma, ScorecardStatus, StaffScorecardTier } from "@prisma/client";
+import { KpiApplicabilityScope, KpiAggregationMode, Measure, Prisma, ScorecardStatus, StaffScorecardTier } from "@prisma/client";
 import { ZodError, z } from "zod";
 import { prisma } from "./prisma.js";
 import {
@@ -27,6 +27,11 @@ import {
   serializeUserOption,
   type RefUserRow
 } from "./userAccount.js";
+import {
+  resolveCorporateAggregationMode,
+  validateReportingManagerAssignment,
+  validateReviewingManagerAssignment
+} from "./kpiAggregationMode.js";
 import { writeAudit } from "./audit.js";
 import { signAccessToken, signPasswordResetToken, verifyPasswordResetToken } from "./token.js";
 import { normalizeEmail, buildPasswordResetUrl, sendPasswordResetEmail, sendActPerformanceDecisionEmail } from "./email.js";
@@ -396,6 +401,7 @@ const corporateKpiInputSchema = kpiSchema.extend({
   applicableDepartmentIds: z.array(z.string().min(1)).optional().default([]),
   responsibleUserIds: z.array(z.string().min(1)).optional().default([]),
   useCanonicalFinancialValues: z.boolean().optional(),
+  aggregationMode: z.nativeEnum(KpiAggregationMode).optional(),
   /** When true (default), create/update department scorecard rows for all departments in scope */
   autoExpandDepartments: z.boolean().optional().default(true),
   /** If set, also create a strategy-hierarchy strategic KPI row linked to this corporate line */
@@ -1095,6 +1101,7 @@ app.post("/api/ref/users", requireAdmin, async (req, res) => {
       password: z.string().min(8).optional(),
       staffScorecardTier: z.nativeEnum(StaffScorecardTier).optional(),
       departmentId: z.union([z.string().min(1), z.null()]).optional(),
+      reportingManagerUserId: z.union([z.string().min(1), z.null()]).optional(),
       isActive: z.boolean().optional()
     })
     .parse(req.body);
@@ -1102,6 +1109,18 @@ app.post("/api/ref/users", requireAdmin, async (req, res) => {
     const d = await prisma.department.findUnique({ where: { id: payload.departmentId } });
     if (!d) {
       res.status(404).json({ error: "Department not found" });
+      return;
+    }
+  }
+  if (payload.reportingManagerUserId) {
+    const managerCheck = await validateReportingManagerAssignment("", payload.reportingManagerUserId);
+    if (!managerCheck.ok) {
+      res.status(400).json({ error: managerCheck.error });
+      return;
+    }
+    const manager = await prisma.user.findUnique({ where: { id: payload.reportingManagerUserId } });
+    if (!manager) {
+      res.status(404).json({ error: "Reporting manager not found" });
       return;
     }
   }
@@ -1123,6 +1142,9 @@ app.post("/api/ref/users", requireAdmin, async (req, res) => {
         : {}),
       ...(payload.departmentId !== undefined
         ? { departmentId: payload.departmentId }
+        : {}),
+      ...(payload.reportingManagerUserId !== undefined
+        ? { reportingManagerUserId: payload.reportingManagerUserId }
         : {}),
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {})
     }
@@ -1150,6 +1172,7 @@ app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
       password: z.string().min(8).optional(),
       staffScorecardTier: z.nativeEnum(StaffScorecardTier).optional(),
       departmentId: z.union([z.string().min(1), z.null()]).optional(),
+      reportingManagerUserId: z.union([z.string().min(1), z.null()]).optional(),
       isActive: z.boolean().optional()
     })
     .parse(req.body);
@@ -1169,6 +1192,16 @@ app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
     const d = await prisma.department.findUnique({ where: { id: payload.departmentId } });
     if (!d) {
       res.status(404).json({ error: "Department not found" });
+      return;
+    }
+  }
+  if (payload.reportingManagerUserId !== undefined) {
+    const managerCheck = await validateReportingManagerAssignment(
+      req.params.id,
+      payload.reportingManagerUserId
+    );
+    if (!managerCheck.ok) {
+      res.status(400).json({ error: managerCheck.error });
       return;
     }
   }
@@ -1193,6 +1226,9 @@ app.patch("/api/ref/users/:id", requireAdmin, async (req, res) => {
         : {}),
       ...(payload.departmentId !== undefined
         ? { departmentId: payload.departmentId }
+        : {}),
+      ...(payload.reportingManagerUserId !== undefined
+        ? { reportingManagerUserId: payload.reportingManagerUserId }
         : {}),
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {})
     }
@@ -3042,6 +3078,10 @@ app.post("/api/kpis/corporate", requireManagerPlus, async (req, res) => {
     fiscalYearId: rest.fiscalYearId,
     applicabilityScope: scope,
     useCanonicalFinancialValues: rest.useCanonicalFinancialValues ?? false,
+    aggregationMode: resolveCorporateAggregationMode({
+      aggregationMode: rest.aggregationMode,
+      useCanonicalFinancialValues: rest.useCanonicalFinancialValues ?? false
+    }),
     owningDepartmentId: rest.owningDepartmentId === null ? null : rest.owningDepartmentId
   };
   let created;
@@ -3558,6 +3598,13 @@ app.patch("/api/kpis/corporate/:id", requireManagerPlus, async (req, res) => {
         k !== "responsibleUserIds"
     )
   ) as Record<string, unknown>;
+  if (payload.useCanonicalFinancialValues !== undefined || payload.aggregationMode !== undefined) {
+    data.aggregationMode = resolveCorporateAggregationMode({
+      aggregationMode: (payload.aggregationMode ?? before.aggregationMode) as KpiAggregationMode,
+      useCanonicalFinancialValues:
+        payload.useCanonicalFinancialValues ?? before.useCanonicalFinancialValues
+    });
+  }
   if (Object.keys(data).length > 0) {
     try {
       await prisma.corporateKPI.update({ where: { id: req.params.id }, data: data as never });
@@ -3930,7 +3977,8 @@ app.patch(
       .object({
         weight: z.number().min(0.1).max(100).optional(),
         targetOutput: z.number().nonnegative().optional(),
-        isProcessOwner: z.boolean().optional()
+        isProcessOwner: z.boolean().optional(),
+        reviewingManagerUserId: z.union([z.string().min(1), z.null()]).optional()
       })
       .parse(req.body);
     const before = await prisma.individualKPICascaded.findUnique({
@@ -3973,12 +4021,22 @@ app.patch(
       res.status(400).json({ error: "Perspective weight policy not met", details: validation.errors });
       return;
     }
+    if (body.reviewingManagerUserId !== undefined) {
+      const reviewerCheck = await validateReviewingManagerAssignment(body.reviewingManagerUserId);
+      if (!reviewerCheck.ok) {
+        res.status(400).json({ error: reviewerCheck.error });
+        return;
+      }
+    }
     const updated = await prisma.individualKPICascaded.update({
       where: { id: before.id },
       data: {
         weight: nextWeight,
         targetOutput: nextTarget,
-        isProcessOwner: nextProcess
+        isProcessOwner: nextProcess,
+        ...(body.reviewingManagerUserId !== undefined
+          ? { reviewingManagerUserId: body.reviewingManagerUserId }
+          : {})
       }
     });
     await prisma.individualScorecardSelfAssessment.updateMany({

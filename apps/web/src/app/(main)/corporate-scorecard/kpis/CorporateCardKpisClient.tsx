@@ -9,6 +9,12 @@ import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { useIsReadOnlySession } from "@/lib/session";
+import {
+  aggregationModeHelp,
+  aggregationModeLabel,
+  KPI_AGGREGATION_MODES,
+  type KpiAggregationMode
+} from "@/lib/kpiAggregationMode";
 
 async function apiDelete(path: string): Promise<void> {
   const res = await fetch(apiUrl(path), { method: "DELETE", headers: authJsonHeaders() });
@@ -57,6 +63,8 @@ type CorporateKpiRow = {
   responsibleUsers?: ResponsibleUserJoin[];
   initiatives?: Initiative[];
   fiscalYearId: string;
+  useCanonicalFinancialValues?: boolean;
+  aggregationMode?: KpiAggregationMode;
 };
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
@@ -73,6 +81,8 @@ type KpiFormShape = {
   departmentId: string;
   targetOutput: string;
   responsibleUserIds: string[];
+  aggregationMode: KpiAggregationMode;
+  useCanonicalFinancialValues: boolean;
 };
 
 type NewKpiForm = KpiFormShape;
@@ -87,7 +97,9 @@ const defaultForm = (): NewKpiForm => ({
   measure: "",
   departmentId: "",
   targetOutput: "",
-  responsibleUserIds: []
+  responsibleUserIds: [],
+  aggregationMode: "IndependentWeighted",
+  useCanonicalFinancialValues: false
 });
 
 type InitiativeDraft = {
@@ -515,7 +527,8 @@ export function CorporateCardKpisClient() {
           applicabilityScope: "SelectedDepartments",
           applicableDepartmentIds: [form.departmentId],
           responsibleUserIds: form.responsibleUserIds,
-          useCanonicalFinancialValues: false,
+          useCanonicalFinancialValues: form.useCanonicalFinancialValues,
+          aggregationMode: form.useCanonicalFinancialValues ? "SharedOutcome" : form.aggregationMode,
           autoExpandDepartments: !hasCreateInitiatives
         })
       });
@@ -577,7 +590,9 @@ export function CorporateCardKpisClient() {
       measure: row.measure,
       targetOutput: String(row.targetOutput ?? ""),
       departmentId: row.owningDepartment?.id ?? row.applicableDepartments?.[0]?.departmentId ?? "",
-      responsibleUserIds: parentUserIds
+      responsibleUserIds: parentUserIds,
+      aggregationMode: row.aggregationMode ?? "IndependentWeighted",
+      useCanonicalFinancialValues: row.useCanonicalFinancialValues ?? false
     });
     setEditInitiatives(realInitiatives);
     setEditNewInitiative({ title: "", targetOutput: "", responsibleUserIds: [] });
@@ -754,7 +769,11 @@ export function CorporateCardKpisClient() {
           weight: Number(editForm.weight || 0),
           fiscalYearId: editForm.fiscalYearId,
           owningDepartmentId: editForm.departmentId || null,
-          responsibleUserIds: editForm.responsibleUserIds
+          responsibleUserIds: editForm.responsibleUserIds,
+          useCanonicalFinancialValues: editForm.useCanonicalFinancialValues,
+          aggregationMode: editForm.useCanonicalFinancialValues
+            ? "SharedOutcome"
+            : editForm.aggregationMode
         })
       });
       closeEditModal();
@@ -965,6 +984,44 @@ export function CorporateCardKpisClient() {
               </select>
             </label>
           </div>
+
+          <label className="block text-sm">
+            <FieldLabel>Aggregation mode</FieldLabel>
+            <select
+              className="w-full rounded-md border border-slate-300 px-3 py-2"
+              value={form.useCanonicalFinancialValues ? "SharedOutcome" : form.aggregationMode}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  aggregationMode: e.target.value as KpiAggregationMode
+                }))
+              }
+              disabled={form.useCanonicalFinancialValues}
+            >
+              {KPI_AGGREGATION_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {aggregationModeLabel[mode]}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-slate-500">
+              {aggregationModeHelp[form.useCanonicalFinancialValues ? "SharedOutcome" : form.aggregationMode]}
+            </p>
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-800">
+            <input
+              type="checkbox"
+              checked={form.useCanonicalFinancialValues}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  useCanonicalFinancialValues: e.target.checked,
+                  ...(e.target.checked ? { aggregationMode: "SharedOutcome" as const } : {})
+                }))
+              }
+            />
+            Use canonical financial month values (shared outcome SSOT)
+          </label>
 
           <label className="text-sm">
             <FieldLabel required>Strategic Objective</FieldLabel>
@@ -1561,6 +1618,46 @@ export function CorporateCardKpisClient() {
                   </select>
                 </label>
               </div>
+
+              <label className="block text-sm">
+                <span className="mb-1 block text-slate-700">Aggregation mode</span>
+                <select
+                  className="w-full rounded-md border border-slate-300 px-3 py-2"
+                  value={editForm.useCanonicalFinancialValues ? "SharedOutcome" : editForm.aggregationMode}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({
+                      ...prev,
+                      aggregationMode: e.target.value as KpiAggregationMode
+                    }))
+                  }
+                  disabled={editForm.useCanonicalFinancialValues}
+                >
+                  {KPI_AGGREGATION_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {aggregationModeLabel[mode]}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-xs text-slate-500">
+                  {aggregationModeHelp[
+                    editForm.useCanonicalFinancialValues ? "SharedOutcome" : editForm.aggregationMode
+                  ]}
+                </p>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={editForm.useCanonicalFinancialValues}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({
+                      ...prev,
+                      useCanonicalFinancialValues: e.target.checked,
+                      ...(e.target.checked ? { aggregationMode: "SharedOutcome" as const } : {})
+                    }))
+                  }
+                />
+                Use canonical financial month values (shared outcome SSOT)
+              </label>
 
               <label className="text-sm">
                 <span className="mb-1 block text-slate-700">Strategic Objective</span>

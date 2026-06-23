@@ -1,6 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import {
+  aggregationModeHelp,
+  aggregationModeLabel,
+  KPI_AGGREGATION_MODES,
+  type KpiAggregationMode
+} from "@/lib/kpiAggregationMode";
 
 type KpiScope = "SelectedDepartments" | "AllDepartments" | "OrganizationWide";
 
@@ -21,6 +27,7 @@ export type CorporateKpiFormState = {
   applicableDepartmentIds: string[];
   responsibleUserIds: string[];
   useCanonicalFinancialValues: boolean;
+  aggregationMode: KpiAggregationMode;
   keyStrategicActionId: string;
 };
 
@@ -74,6 +81,7 @@ export const defaultCorporateKpiForm = (): CorporateKpiFormState => ({
   applicableDepartmentIds: [],
   responsibleUserIds: [],
   useCanonicalFinancialValues: false,
+  aggregationMode: "IndependentWeighted",
   keyStrategicActionId: ""
 });
 
@@ -532,11 +540,36 @@ export function CorporateKpiForm({
           />
         </label>
       </div>
+      <label className="text-sm">
+        <span className="mb-1 block text-slate-700">Aggregation mode</span>
+        <select
+          className="w-full rounded-md border border-slate-300 px-3 py-2"
+          value={value.useCanonicalFinancialValues ? "SharedOutcome" : value.aggregationMode}
+          onChange={(e) =>
+            onChange({ aggregationMode: e.target.value as KpiAggregationMode })
+          }
+          disabled={value.useCanonicalFinancialValues}
+        >
+          {KPI_AGGREGATION_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {aggregationModeLabel[mode]}
+            </option>
+          ))}
+        </select>
+        <span className="mt-1 block text-xs text-slate-500">
+          {aggregationModeHelp[value.useCanonicalFinancialValues ? "SharedOutcome" : value.aggregationMode]}
+        </span>
+      </label>
       <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-800">
         <input
           type="checkbox"
           checked={value.useCanonicalFinancialValues}
-          onChange={(e) => onChange({ useCanonicalFinancialValues: e.target.checked })}
+          onChange={(e) =>
+            onChange({
+              useCanonicalFinancialValues: e.target.checked,
+              ...(e.target.checked ? { aggregationMode: "SharedOutcome" as const } : {})
+            })
+          }
         />
         Use canonical (single source of truth) financial month values
       </label>

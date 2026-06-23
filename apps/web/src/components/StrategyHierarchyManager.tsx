@@ -463,6 +463,9 @@ export function StrategyHierarchyManager({ variant = "embedded" }: { variant?: "
           applicableDepartmentIds,
           responsibleUserIds: corporateKpiForm.responsibleUserIds,
           useCanonicalFinancialValues: corporateKpiForm.useCanonicalFinancialValues,
+          aggregationMode: corporateKpiForm.useCanonicalFinancialValues
+            ? "SharedOutcome"
+            : corporateKpiForm.aggregationMode,
           keyStrategicActionId: corporateKpiForm.keyStrategicActionId,
           autoExpandDepartments: corporateInitiativesDraft.length === 0
         })

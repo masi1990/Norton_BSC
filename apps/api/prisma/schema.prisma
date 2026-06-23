@@ -59,6 +59,12 @@ enum KpiApplicabilityScope {
   OrganizationWide
 }
 
+enum KpiAggregationMode {
+  SharedOutcome
+  DecomposedSum
+  IndependentWeighted
+}
+
 enum PreliminaryReviewStatus {
   Open
   Closed
@@ -122,7 +128,12 @@ model User {
   /// Home / primary org unit (e.g. for scoping, responsibility groupings)
   departmentId      String?
   department         Department?            @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  assignments        IndividualKPICascaded[]
+  /// General supervision line — manager workspace scopes to direct reports
+  reportingManagerUserId String?
+  reportingManager       User?              @relation("UserReportingLine", fields: [reportingManagerUserId], references: [id], onDelete: SetNull)
+  directReports          User[]             @relation("UserReportingLine")
+  assignments        IndividualKPICascaded[] @relation("AssignmentAssignee")
+  reviewingAssignments IndividualKPICascaded[] @relation("AssignmentReviewer")
   reminderPreference ReminderPreference?
   corporateKpiResponsibilities CorporateKpiResponsibleUser[]
   corporateKpiInitiativeResponsibilities CorporateKpiInitiativeResponsibleUser[]
@@ -279,6 +290,7 @@ model CorporateKPI {
   applicabilityScope            KpiApplicabilityScope  @default(SelectedDepartments)
   applicableDepartments         CorporateKpiApplicableDepartment[]
   useCanonicalFinancialValues  Boolean                 @default(false)
+  aggregationMode              KpiAggregationMode      @default(IndependentWeighted)
   financialValues               FinancialKPIValue[]
   createdAt                     DateTime               @default(now())
   updatedAt                     DateTime               @updatedAt
@@ -379,10 +391,13 @@ model IndividualKPICascaded {
   targetOutput      Float
   weight            Float
   isProcessOwner   Boolean                 @default(false)
+  /// Optional per-assignment reviewer when matrix project differs from reporting manager
+  reviewingManagerUserId String?
+  reviewingManager       User?               @relation("AssignmentReviewer", fields: [reviewingManagerUserId], references: [id], onDelete: SetNull)
   isActive          Boolean                 @default(true)
   createdAt         DateTime                @default(now())
   departmentKpi     DepartmentKPICascaded   @relation(fields: [departmentKpiId], references: [id])
-  user              User                    @relation(fields: [userId], references: [id])
+  user              User                    @relation("AssignmentAssignee", fields: [userId], references: [id])
   fiscalYear        FiscalYear              @relation(fields: [fiscalYearId], references: [id])
   scorecards        IndividualScorecardSelfAssessment[]
 

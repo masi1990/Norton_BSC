@@ -4,6 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson, apiUrl, authJsonHeaders } from "@/lib/api";
 import { clearAccessToken } from "@/lib/auth-token";
 import { CANONICAL_APP_ROLES } from "@/lib/app-roles";
+import {
+  formatTierWeightGuide,
+  isStaffScorecardTier,
+  STAFF_SCORECARD_TIERS,
+  tierLabel
+} from "@/lib/staffTierPolicy";
 
 type StrategicPeriodRow = {
   id: string;
@@ -57,6 +63,8 @@ type UserRow = {
   isActive: boolean;
   departmentId: string | null;
   department: { id: string; name: string } | null;
+  reportingManagerUserId: string | null;
+  reportingManager: { id: string; name: string } | null;
 };
 
 type UserDeletionImpact = {
@@ -98,7 +106,7 @@ type ModalState =
   | { kind: "period-form"; mode: "create" | "edit"; period?: StrategicPeriodRow }
   | { kind: "period-delete"; period: StrategicPeriodRow };
 
-const STAFF_TIERS = ["Normal", "Middle", "TopManagement"] as const;
+const STAFF_TIERS = STAFF_SCORECARD_TIERS;
 
 function sortRolesByCanonical(roles: RoleRow[]): RoleRow[] {
   const order = CANONICAL_APP_ROLES as readonly string[];
@@ -737,6 +745,7 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
           user={modal.user}
           roles={roles}
           departments={departments}
+          users={users}
           onClose={closeModal}
           onBack={() => setModal({ kind: "users-list" })}
           busy={formBusy}
@@ -1203,6 +1212,7 @@ function UserFormModal({
   user,
   roles,
   departments,
+  users,
   onClose,
   onBack,
   busy,
@@ -1213,6 +1223,7 @@ function UserFormModal({
   user?: UserRow;
   roles: RoleRow[];
   departments: DepartmentRow[];
+  users: UserRow[];
   onClose: () => void;
   onBack: () => void;
   busy: boolean;
@@ -1226,6 +1237,9 @@ function UserFormModal({
   const [roleId, setRoleId] = useState(user?.roleId ?? roles[0]?.id ?? "");
   const [password, setPassword] = useState("");
   const [departmentId, setDepartmentId] = useState<string>(user?.departmentId ?? "");
+  const [reportingManagerUserId, setReportingManagerUserId] = useState<string>(
+    user?.reportingManagerUserId ?? ""
+  );
   const [tier, setTier] = useState<string>(user?.staffScorecardTier ?? "Normal");
   const [isActive, setIsActive] = useState(user?.isActive !== false);
 
@@ -1255,6 +1269,7 @@ function UserFormModal({
           };
           if (password.trim()) body.password = password.trim();
           body.departmentId = departmentId || null;
+          body.reportingManagerUserId = reportingManagerUserId || null;
           if (mode === "edit") body.isActive = isActive;
           onSubmit(body);
         }}
@@ -1307,14 +1322,40 @@ function UserFormModal({
           </select>
         </label>
         <label className={labelClass}>
+          Reporting manager
+          <select
+            className={inputClass}
+            value={reportingManagerUserId}
+            onChange={(e) => setReportingManagerUserId(e.target.value)}
+          >
+            <option value="">None</option>
+            {users
+              .filter((u) => u.id !== user?.id)
+              .map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                  {u.department?.name ? ` · ${u.department.name}` : ""}
+                </option>
+              ))}
+          </select>
+          <span className="mt-1 block text-xs text-slate-500">
+            Manager workspace scopes to direct reports on this line.
+          </span>
+        </label>
+        <label className={labelClass}>
           Scorecard tier
           <select className={inputClass} value={tier} onChange={(e) => setTier(e.target.value)}>
             {STAFF_TIERS.map((t) => (
               <option key={t} value={t}>
-                {t}
+                {tierLabel(t)}
               </option>
             ))}
           </select>
+          <span className="mt-1 block text-xs text-slate-500">
+            {isStaffScorecardTier(tier)
+              ? `Individual card targets: ${formatTierWeightGuide(tier)}.`
+              : "Sets the BSC perspective weight targets on the individual card."}
+          </span>
         </label>
         {mode === "edit" ? (
           <label className="flex items-start gap-2 text-sm text-slate-700">

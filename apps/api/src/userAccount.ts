@@ -10,9 +10,11 @@ export type RefUserRow = {
   roleId: string;
   staffScorecardTier: StaffScorecardTier;
   departmentId: string | null;
+  reportingManagerUserId: string | null;
   isActive: boolean;
   role: { id: string; name: string };
   department: { id: string; name: string } | null;
+  reportingManager: { id: string; name: string } | null;
 };
 
 export type AuthMeRow = {
@@ -36,7 +38,8 @@ export type UserOptionRow = {
 
 const refUserInclude = {
   role: true,
-  department: true
+  department: true,
+  reportingManager: { select: { id: true, name: true } }
 } as const;
 
 export function serializeRefUser(user: RefUserRow) {
@@ -51,6 +54,10 @@ export function serializeRefUser(user: RefUserRow) {
     departmentId: user.departmentId,
     department: user.department
       ? { id: user.department.id, name: user.department.name }
+      : null,
+    reportingManagerUserId: user.reportingManagerUserId,
+    reportingManager: user.reportingManager
+      ? { id: user.reportingManager.id, name: user.reportingManager.name }
       : null
   };
 }
