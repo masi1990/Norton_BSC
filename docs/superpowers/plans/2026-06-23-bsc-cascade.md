@@ -21,8 +21,8 @@
 | 0 | Plan vs Performance UI | ✅ Done | `d6d30b4` on `main` |
 | 1 | Migration A — foundations | ✅ Done | `321996d` |
 | 2 | Mode-aware roll-up | ✅ Done | `0a38236` |
-| 3 | Manager scope | ✅ Done | — (uncommitted) |
-| 4 | Corp/dept performance tabs | ⏳ Pending | — |
+| 3 | Manager scope | ✅ Done | `34361ed` |
+| 4 | Corp/dept performance tabs | ✅ Done | — (uncommitted) |
 | 5 | Moderated official roll-up | ⏳ Pending | — |
 | 6 | Matrix reviewer | ⏳ Pending | — |
 | 7 | Migration B — concurrency | ⏳ Pending | — |
@@ -164,15 +164,22 @@ Add:
 
 ---
 
-## Phase 4 — Corporate / department performance tabs
+## Phase 4 — Corporate / department performance tabs ✅
 
 **Outcome:** Bosses see upward roll-up on main cards.
 
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted).
+
 **Files:**
-- `apps/web/src/app/(main)/corporate-scorecard/performance/page.tsx` (replace stub)
-- `apps/web/src/app/(main)/department-scorecards/performance/page.tsx` (replace stub)
-- `apps/web/src/components/ScorecardPerformanceGrid.tsx`
-- Wire `GET /api/scorecards/grid?level=corporate|department`
+- `apps/web/src/components/ScorecardPerformanceGrid.tsx` — read-only roll-up grid (Q1–Q4 + cumulative)
+- `apps/web/src/app/(main)/corporate-scorecard/performance/page.tsx` — wired to `GET /api/scorecards/grid?level=corporate`
+- `apps/web/src/app/(main)/department-scorecards/performance/page.tsx` — wired with dept + FY selectors
+
+- [x] Replace performance tab stubs with live grid
+- [x] Perspective sections, parent/child KPI lines, quadrant weighted totals
+- [x] Badges: pending process owner, financial SSOT
+
+**Note:** Roll-up uses self-evaluated actuals until Phase 5 switches dept/corp grids to moderated signal.
 
 ---
 
@@ -250,4 +257,4 @@ See `Cascade.md` §10–18 for standards, concurrency, and PDF detail.
 
 ---
 
-*Last updated: 2026-06-23 — Phases 0–3 complete on `feat/cascade-phase-1-migration-a` (Phase 3 uncommitted). Next: Phase 4 performance tabs.*
+*Last updated: 2026-06-23 — Phases 0–4 complete on `feat/cascade-phase-1-migration-a` (Phase 4 uncommitted). Next: Phase 5 moderated roll-up.*
