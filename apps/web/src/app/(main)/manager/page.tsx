@@ -15,6 +15,7 @@ import {
   PreliminaryReviewPanel,
   type PreliminaryReview
 } from "@/components/PreliminaryReviewPanel";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 import {
   achievementPercentClass,
   deriveAchievementStatus,
@@ -887,6 +888,8 @@ export default function ManagerPortalPage() {
           ) : null}
         </div>
       </header>
+
+      <CascadeHelpCallout variant="do" className="mt-0" />
 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-end gap-4">

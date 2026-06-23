@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { StandardsKpiKind, StandardsStage } from "@prisma/client";
+import { StandardsKpiKind, StandardsStage } from "#prisma";
 import { prisma } from "../src/prisma.js";
 import { app } from "../src/app.js";
 import { deriveStandardsMonths, fiscalMonthIndex } from "../src/standardsSync.js";
@@ -110,17 +110,19 @@ describe("standards TC line progress API", () => {
         applicableDepartmentIds: [dept.body.id],
         isStandardsKpi: true,
         standardsKpiKind: "PipelineStatus",
-        technicalCommitteeId: tc.body.id
+        autoExpandDepartments: false
       });
     expect(kpi.status).toBe(201);
 
-    await request(app)
+    const initiative = await request(app)
       .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
       .set(managerHeaders)
       .send({
-        title: `Line ${suffix}`,
+        title: `${tc.body.code} — ${tc.body.name}`,
+        technicalCommitteeId: tc.body.id,
         responsibleUserIds: [tcManager.body.id, tcMember.body.id]
       });
+    expect(initiative.status).toBe(201);
     await request(app)
       .post("/api/kpis/cascade/departments")
       .set(managerHeaders)
@@ -131,7 +133,11 @@ describe("standards TC line progress API", () => {
     expect(auto.status).toBe(201);
 
     const deptKpi = await prisma.departmentKPICascaded.findFirstOrThrow({
-      where: { corporateKpiId: kpi.body.id, departmentId: dept.body.id }
+      where: {
+        corporateKpiId: kpi.body.id,
+        departmentId: dept.body.id,
+        corporateKpiInitiativeId: initiative.body.id
+      }
     });
 
     const assignments = await prisma.individualKPICascaded.findMany({

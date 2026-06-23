@@ -5,6 +5,9 @@ import { useCallback, useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadStandardsPipelinePdf } from "@/lib/scorecardPdfBuilder";
+import { StandardsMonthlyMatrixPanels } from "@/components/StandardsMonthlyMatrixTable";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import type { StandardsMonthlyMatrixReport } from "@/lib/standardsStageCatalog";
 
 type StandardsStage =
   | "Preliminary"
@@ -49,6 +52,7 @@ type PipelineReport = {
     updatedAt: string;
     enteredByName: string;
   }>;
+  monthlyMatrix: StandardsMonthlyMatrixReport;
 };
 
 type ActiveContext = {
@@ -72,6 +76,7 @@ const fmtDate = (iso: string) =>
 export default function StandardsPipelinePage() {
   const [fiscalYearId, setFiscalYearId] = useState<string | null>(null);
   const [report, setReport] = useState<PipelineReport | null>(null);
+  const [tcManagers, setTcManagers] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -87,6 +92,20 @@ export default function StandardsPipelinePage() {
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    apiJson<Array<{ id: string; code: string; tcManager: { name: string } | null }>>(
+      "/api/ref/technical-committees"
+    )
+      .then((rows) => {
+        const map: Record<string, string> = {};
+        for (const row of rows) {
+          if (row.tcManager?.name) map[row.code] = row.tcManager.name;
+        }
+        setTcManagers(map);
+      })
+      .catch(() => setTcManagers({}));
   }, []);
 
   useEffect(() => {
@@ -166,6 +185,8 @@ export default function StandardsPipelinePage() {
         </p>
       ) : null}
 
+      <CascadeHelpCallout variant="check" />
+
       {error ? (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
       ) : null}
@@ -195,6 +216,10 @@ export default function StandardsPipelinePage() {
               </div>
             ))}
           </section>
+
+          {report.monthlyMatrix ? (
+            <StandardsMonthlyMatrixPanels matrix={report.monthlyMatrix} />
+          ) : null}
 
           <div className="grid gap-6 lg:grid-cols-2">
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -261,6 +286,7 @@ export default function StandardsPipelinePage() {
                   <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
                     <th className="pb-2 pr-4 font-medium">TC</th>
                     <th className="pb-2 pr-4 font-medium">Name</th>
+                    <th className="pb-2 pr-4 font-medium">TC manager</th>
                     <th className="pb-2 pr-4 font-medium">Pipeline</th>
                     <th className="pb-2 pr-4 font-medium">Published</th>
                     <th className="pb-2 pr-4 font-medium">Projects</th>
@@ -270,7 +296,7 @@ export default function StandardsPipelinePage() {
                 <tbody>
                   {report.byTechnicalCommittee.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-4 text-slate-500">
+                      <td colSpan={7} className="py-4 text-slate-500">
                         No committee assignments yet.
                       </td>
                     </tr>
@@ -279,6 +305,7 @@ export default function StandardsPipelinePage() {
                       <tr key={row.code} className="border-b border-slate-100">
                         <td className="py-2 pr-4 font-mono text-xs font-semibold text-indigo-800">{row.code}</td>
                         <td className="py-2 pr-4 text-slate-800">{row.name}</td>
+                        <td className="py-2 pr-4 text-slate-700">{tcManagers[row.code] ?? "—"}</td>
                         <td className="py-2 pr-4 text-slate-700">{row.pipelineCount}</td>
                         <td className="py-2 pr-4 text-slate-700">{row.publishedCount}</td>
                         <td className="py-2 pr-4 text-slate-700">{row.projectCount}</td>

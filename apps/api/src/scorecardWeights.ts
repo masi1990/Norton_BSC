@@ -1,4 +1,4 @@
-import { BalancedScorecardPerspective } from "@prisma/client";
+import { BalancedScorecardPerspective } from "#prisma";
 
 const ZERO: Record<BalancedScorecardPerspective, number> = {
   Financial: 0,

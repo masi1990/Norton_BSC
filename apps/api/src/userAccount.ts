@@ -1,4 +1,4 @@
-import type { StaffScorecardTier } from "@prisma/client";
+import type { StaffScorecardTier } from "#prisma";
 import { prisma } from "./prisma.js";
 import { normalizeRoleName } from "./auth.js";
 

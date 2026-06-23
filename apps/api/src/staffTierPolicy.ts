@@ -1,4 +1,4 @@
-import { BalancedScorecardPerspective, StaffScorecardTier } from "@prisma/client";
+import { BalancedScorecardPerspective, StaffScorecardTier } from "#prisma";
 
 /** Tier targets: percentage of the individual scorecard for each BSC perspective (sum 100). */
 export const TIER_PERSPECTIVE_WEIGHTS: Record<

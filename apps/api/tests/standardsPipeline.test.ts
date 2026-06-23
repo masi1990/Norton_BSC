@@ -54,7 +54,7 @@ describe("standards pipeline report API", () => {
       .send({
         email: `pipe-tc-${suffix}@test.local`,
         name: "Pipe TC Owner",
-        roleId: managerRole.id,
+        roleId: employeeRole.id,
         departmentId: dept.body.id
       });
     const tcMember = await request(app)
@@ -110,6 +110,7 @@ describe("standards pipeline report API", () => {
       .set(managerHeaders)
       .send({
         title: `Line ${suffix}`,
+        technicalCommitteeId: tc.body.id,
         responsibleUserIds: [tcManager.body.id, tcMember.body.id]
       });
     await request(app)
@@ -128,15 +129,9 @@ describe("standards pipeline report API", () => {
     const assignments = await prisma.individualKPICascaded.findMany({
       where: { departmentKpiId: deptKpi.id, fiscalYearId: fiscalYear.id, isActive: true }
     });
-    await prisma.individualKPICascaded.updateMany({
-      where: { departmentKpiId: deptKpi.id, fiscalYearId: fiscalYear.id },
-      data: { isProcessOwner: false }
-    });
-    const ownerAssignment = assignments.find((row) => row.userId === tcManager.body.id)!;
-    await prisma.individualKPICascaded.update({
-      where: { id: ownerAssignment.id },
-      data: { isProcessOwner: true }
-    });
+    const ownerAssignment = assignments.find((row) => row.userId === tcManager.body.id);
+    expect(ownerAssignment).toBeDefined();
+    expect(ownerAssignment?.isProcessOwner).toBe(true);
 
     const put = await request(app)
       .put(`/api/standards/tc-lines/${deptKpi.id}/progress`)
@@ -240,7 +235,11 @@ describe("standards pipeline report API", () => {
     await request(app)
       .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
       .set(managerHeaders)
-      .send({ title: `Line ${suffix}`, responsibleUserIds: [employeeOwner.body.id] });
+      .send({
+        title: `Line ${suffix}`,
+        technicalCommitteeId: tc.body.id,
+        responsibleUserIds: [employeeOwner.body.id]
+      });
     await request(app)
       .post("/api/kpis/cascade/departments")
       .set(managerHeaders)
@@ -252,17 +251,10 @@ describe("standards pipeline report API", () => {
     const deptKpi = await prisma.departmentKPICascaded.findFirstOrThrow({
       where: { corporateKpiId: kpi.body.id, departmentId: dept.body.id }
     });
-    await prisma.individualKPICascaded.updateMany({
-      where: { departmentKpiId: deptKpi.id, fiscalYearId: fiscalYear.id },
-      data: { isProcessOwner: false }
-    });
     const assignment = await prisma.individualKPICascaded.findFirstOrThrow({
       where: { departmentKpiId: deptKpi.id, userId: employeeOwner.body.id }
     });
-    await prisma.individualKPICascaded.update({
-      where: { id: assignment.id },
-      data: { isProcessOwner: true }
-    });
+    expect(assignment.isProcessOwner).toBe(true);
 
     const res = await request(app)
       .get(`/api/reports/standards-pipeline?fiscalYearId=${fiscalYear.id}`)

@@ -1,6 +1,7 @@
 node_modules/
 .tools/
 dist/
+apps/api/src/generated/
 .next/
 out/
 build/

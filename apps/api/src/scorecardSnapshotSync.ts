@@ -1,4 +1,4 @@
-import { ScorecardStatus, type Prisma } from "@prisma/client";
+import { ScorecardStatus, type Prisma } from "#prisma";
 import { prisma } from "./prisma.js";
 
 type SnapshotSyncClient = Pick<Prisma.TransactionClient, "individualScorecardSelfAssessment"> | typeof prisma;

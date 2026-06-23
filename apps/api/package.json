@@ -2,6 +2,9 @@
   "name": "pms-bsc-api",
   "version": "1.0.0",
   "type": "module",
+  "imports": {
+    "#prisma": "./src/prisma-client.js"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "predev": "prisma generate",

@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "#prisma";
 
 export const writeAudit = async (params: {
   prisma: PrismaClient;

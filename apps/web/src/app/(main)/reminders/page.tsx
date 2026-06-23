@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 import { apiJson } from "@/lib/api";
 
 type Preference = {
@@ -86,6 +87,7 @@ export default function RemindersPortalPage() {
         <p className="mt-1 text-slate-600">
           User-level email preferences and test send (scheduler integration in a later phase).
         </p>
+        <CascadeHelpCallout variant="do" className="mt-3" />
       </div>
       {err ? (
         <p className="text-sm text-rose-700">

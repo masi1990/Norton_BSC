@@ -8,7 +8,10 @@
     "strict": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "#prisma": ["./src/prisma-client.ts"]
+    }
   },
   "include": [
     "src/**/*.ts",

@@ -1,53 +1,63 @@
 "use client";
 
 import Link from "next/link";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 
 const PDCA_STAGE_LINKS = [
   {
     stage: "Plan",
     tone: "border-indigo-200 bg-indigo-50 text-indigo-950",
     description:
-      "Configure periods, hierarchy, and KPI lines—then cascade from corporate through departments to individuals.",
+      "Configure periods, hierarchy, and KPI lines — cascade targets and weights from corporate through departments to individuals. Set aggregation mode and TC managers.",
     links: [
-      { href: "/pdca", label: "PDCA Cycle" },
-      { href: "/setup", label: "Setup hub" },
-      { href: "/corporate-scorecard", label: "Corporate Strategy Hierarchy" },
-      { href: "/corporate-scorecard/kpis", label: "Corporate Card" },
-      { href: "/department-scorecards", label: "Department Card" },
-      { href: "/individual-scorecard", label: "Individual Card" }
+      { href: "/pdca", label: "PDCA Cycle", lens: "Corporate" as const },
+      { href: "/setup", label: "Setup hub", lens: "Corporate" as const },
+      { href: "/corporate-scorecard", label: "Corporate Strategy Hierarchy", lens: "Corporate" as const },
+      { href: "/corporate-scorecard/kpis", label: "Corporate Card", lens: "Corporate" as const },
+      { href: "/department-scorecards", label: "Department Card", lens: "Departmental" as const },
+      { href: "/individual-scorecard", label: "Individual Card", lens: "Individual" as const },
+      { href: "/individual-card-approvals", label: "Card approvals", lens: "Individual" as const }
     ]
   },
   {
     stage: "Do",
     tone: "border-cyan-200 bg-cyan-50 text-cyan-950",
-    description: "Execute initiatives, capture monthly updates, and attach evidence in role workspaces.",
+    description:
+      "Capture monthly updates and evidence. TC managers enter standards SSOT; teammates see synced read-only outcomes on shared lines.",
     links: [
-      { href: "/staff", label: "Individual workspace" },
-      { href: "/manager", label: "Manager workspace" },
-      { href: "/reminders", label: "Reminders and follow-ups" }
+      { href: "/staff", label: "Individual workspace", lens: "Individual" as const },
+      { href: "/manager", label: "Manager workspace", lens: "Departmental" as const },
+      { href: "/reminders", label: "Reminders", lens: "Corporate" as const }
     ]
   },
   {
     stage: "Check",
     tone: "border-amber-200 bg-amber-50 text-amber-950",
-    description: "Review outcomes on the dashboard and validate scorecards through moderation.",
+    description: "Validate scorecards and monitor outcomes — moderated roll-up, standards pipeline, and team review.",
     links: [
-      { href: "/staff/check", label: "Individual moderated scorecard" },
-      { href: "/dashboard", label: "Performance dashboard" },
-      { href: "/moderation", label: "Moderation and validation" }
+      { href: "/dashboard", label: "Performance dashboard", lens: "Corporate" as const },
+      { href: "/standards/pipeline", label: "Standards pipeline", lens: "Corporate" as const },
+      { href: "/staff/check", label: "Individual moderated scorecard", lens: "Individual" as const },
+      { href: "/moderation", label: "Moderation", lens: "Departmental" as const },
+      { href: "/notifications", label: "Notifications", lens: "Corporate" as const }
     ]
   },
   {
     stage: "Act",
     tone: "border-emerald-200 bg-emerald-50 text-emerald-950",
-    description: "Apply executive decisions, pull reporting, and loop governance changes back into setup.",
+    description: "Apply governance and strategic adjustments — executive decisions loop back into Plan.",
     links: [
-      { href: "/executive", label: "Executive decisions & quadrant totals" },
-      { href: "/staff/act", label: "CEO-adopted scorecard" },
-      { href: "/setup", label: "Administration and governance" }
+      { href: "/staff/act", label: "CEO-adopted scorecard (Act)", lens: "Individual" as const },
+      { href: "/executive", label: "Executive decisions (Act)", lens: "Corporate" as const }
     ]
   }
 ] as const;
+
+const lensClass: Record<string, string> = {
+  Corporate: "bg-indigo-100 text-indigo-800",
+  Departmental: "bg-cyan-100 text-cyan-900",
+  Individual: "bg-violet-100 text-violet-900"
+};
 
 export default function PdcaPage() {
   return (
@@ -55,8 +65,11 @@ export default function PdcaPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h1 className="text-2xl font-semibold text-slate-900">PDCA cycle navigator</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Central map for Plan–Do–Check–Act. Plan links match the left sidebar (indigo → cyan → amber → emerald).
+          Central map for Plan–Do–Check–Act. Two cascades: KPI targets flow down in Plan; moderated performance
+          rolls up in Check. Matrix supervision uses reporting managers and per-line reviewers — not department
+          trees alone.
         </p>
+        <CascadeHelpCallout className="mt-4" />
       </section>
 
       <section className="space-y-4">
@@ -70,9 +83,12 @@ export default function PdcaPage() {
                   <Link
                     key={`${stage.stage}-${item.label}`}
                     href={item.href}
-                    className="rounded-md border border-current/30 bg-white/80 px-3 py-1.5 text-xs font-semibold hover:bg-white"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-current/30 bg-white/80 px-3 py-1.5 text-xs font-semibold hover:bg-white"
                   >
                     {item.label}
+                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${lensClass[item.lens]}`}>
+                      {item.lens}
+                    </span>
                   </Link>
                 ))}
               </div>
@@ -98,35 +114,35 @@ export default function PdcaPage() {
               Clockwise cycle
             </div>
 
-            {PDCA_STAGE_LINKS.map((stage) => {
-              const positionClass =
-                stage.stage === "Plan"
-                  ? "left-1/2 top-0 -translate-x-1/2"
-                  : stage.stage === "Do"
-                    ? "right-0 top-1/2 -translate-y-1/2"
-                    : stage.stage === "Check"
-                      ? "bottom-0 left-1/2 -translate-x-1/2"
-                      : "left-0 top-1/2 -translate-y-1/2";
-
+            {PDCA_STAGE_LINKS.map((stage, index) => {
+              const positions = [
+                "left-1/2 top-[52px] -translate-x-1/2 lg:top-[72px] xl:top-[88px]",
+                "right-[52px] top-1/2 -translate-y-1/2 lg:right-[72px] xl:right-[88px]",
+                "left-1/2 bottom-[52px] -translate-x-1/2 lg:bottom-[72px] xl:bottom-[88px]",
+                "left-[52px] top-1/2 -translate-y-1/2 lg:left-[72px] xl:left-[88px]"
+              ];
               return (
-                <article
+                <div
                   key={stage.stage}
-                  className={`absolute w-[280px] rounded-xl border p-4 shadow-sm lg:w-[320px] ${stage.tone} ${positionClass}`}
+                  className={`absolute w-[min(100%,280px)] rounded-xl border p-3 shadow-sm ${stage.tone} ${positions[index]}`}
                 >
-                  <h2 className="text-lg font-semibold">{stage.stage}</h2>
-                  <p className="mt-1 text-sm">{stage.description}</p>
-                  <div className="mt-3 flex flex-wrap gap-2">
+                  <h3 className="text-sm font-bold">{stage.stage}</h3>
+                  <p className="mt-1 text-xs leading-snug">{stage.description}</p>
+                  <ul className="mt-2 space-y-1">
                     {stage.links.map((item) => (
-                      <Link
-                        key={`${stage.stage}-${item.label}`}
-                        href={item.href}
-                        className="rounded-md border border-current/30 bg-white/80 px-3 py-1.5 text-xs font-semibold hover:bg-white"
-                      >
-                        {item.label}
-                      </Link>
+                      <li key={item.href}>
+                        <Link href={item.href} className="text-xs font-semibold hover:underline">
+                          {item.label}
+                        </Link>
+                        <span
+                          className={`ml-1.5 inline rounded-full px-1.5 py-0.5 text-[10px] font-bold ${lensClass[item.lens]}`}
+                        >
+                          {item.lens}
+                        </span>
+                      </li>
                     ))}
-                  </div>
-                </article>
+                  </ul>
+                </div>
               );
             })}
           </div>

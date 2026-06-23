@@ -1,0 +1,129 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { apiJson } from "@/lib/api";
+
+type FinancialCanonicalReport = {
+  fiscalYearId: string;
+  fiscalYear: { id: string; year: number };
+  lineCount: number;
+  totalTarget: number;
+  totalActual: number;
+  lines: Array<{
+    corporateKpiId: string;
+    title: string;
+    measure: string;
+    targetOutput: number;
+    fiscalYearTotal: number;
+    initiativeCount: number;
+  }>;
+};
+
+type Props = {
+  fiscalYearId?: string;
+  className?: string;
+};
+
+export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props) {
+  const [report, setReport] = useState<FinancialCanonicalReport | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!fiscalYearId) {
+      setReport(null);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiJson<FinancialCanonicalReport>(
+        `/api/reports/financial-canonical?fiscalYearId=${encodeURIComponent(fiscalYearId)}`
+      );
+      setReport(data);
+    } catch (e) {
+      setReport(null);
+      setError(e instanceof Error ? e.message : "Failed to load financial summary");
+    } finally {
+      setLoading(false);
+    }
+  }, [fiscalYearId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const pct =
+    report && report.totalTarget > 0
+      ? Math.round((report.totalActual / report.totalTarget) * 1000) / 10
+      : null;
+
+  return (
+    <section
+      className={`rounded-xl border border-cyan-200 bg-gradient-to-br from-cyan-50 to-white p-4 shadow-sm ${className}`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-cyan-800">Financial SSOT</p>
+          <h2 className="text-lg font-semibold text-slate-900">Canonical budget lines</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Official finance actuals from corporate KPI budget initiatives (Check / Act).
+          </p>
+        </div>
+        <Link
+          href="/corporate-scorecard/kpis"
+          className="rounded-lg border border-cyan-300 bg-white px-3 py-1.5 text-sm font-medium text-cyan-900 hover:bg-cyan-50"
+        >
+          Manage KPI lines
+        </Link>
+      </div>
+
+      {loading ? <p className="mt-3 text-sm text-slate-600">Loading financial summary…</p> : null}
+      {error ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
+
+      {report ? (
+        <>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <div className="rounded-lg border border-cyan-100 bg-white/80 p-3">
+              <p className="text-xs text-slate-500">Canonical KPI lines</p>
+              <p className="text-xl font-semibold tabular-nums text-slate-900">{report.lineCount}</p>
+            </div>
+            <div className="rounded-lg border border-cyan-100 bg-white/80 p-3">
+              <p className="text-xs text-slate-500">FY actual (sum)</p>
+              <p className="text-xl font-semibold tabular-nums text-slate-900">
+                {report.totalActual.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              </p>
+            </div>
+            <div className="rounded-lg border border-cyan-100 bg-white/80 p-3">
+              <p className="text-xs text-slate-500">vs target</p>
+              <p className="text-xl font-semibold tabular-nums text-slate-900">
+                {pct != null ? `${pct}%` : "—"}
+              </p>
+            </div>
+          </div>
+          {report.lines.length > 0 ? (
+            <ul className="mt-4 space-y-2 text-sm">
+              {report.lines.slice(0, 5).map((line) => (
+                <li
+                  key={line.corporateKpiId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2"
+                >
+                  <span className="font-medium text-slate-900">{line.title}</span>
+                  <span className="text-xs tabular-nums text-slate-600">
+                    {line.fiscalYearTotal.toLocaleString(undefined, { maximumFractionDigits: 0 })} /{" "}
+                    {line.targetOutput.toLocaleString(undefined, { maximumFractionDigits: 0 })}{" "}
+                    {line.measure}
+                    {line.initiativeCount > 0 ? ` · ${line.initiativeCount} lines` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-sm text-slate-600">No canonical financial KPI lines for this fiscal year yet.</p>
+          )}
+        </>
+      ) : null}
+    </section>
+  );
+}

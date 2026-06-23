@@ -7,6 +7,9 @@ import { ActPerformanceDecisionsPanel, type ActPerformanceDecisionItem } from "@
 import { QuadrantTotalsReportPanel } from "@/components/QuadrantTotalsReportPanel";
 import { apiJson } from "@/lib/api";
 import { canViewQuadrantTotalsReport } from "@/lib/quadrant-totals";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { FinancialCanonicalPanel } from "@/components/FinancialCanonicalPanel";
+import { StandardsProcessPanel } from "@/components/StandardsProcessPanel";
 
 type Me = { id: string; email: string; name: string; role: string };
 type ExecDash = {
@@ -82,6 +85,7 @@ export default function ExecutivePortalPage() {
           Review moderated performance by quadrant, then route PIP or IDP decisions through manager feedback and CEO
           adoption. Adopted decisions are emailed to employees from the CEO.
         </p>
+        <CascadeHelpCallout variant="act" className="mt-3" />
       </div>
 
       {err ? (
@@ -115,6 +119,11 @@ export default function ExecutivePortalPage() {
           </div>
         </div>
       ) : null}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <FinancialCanonicalPanel fiscalYearId={fiscalYearId || undefined} />
+        <StandardsProcessPanel fiscalYearId={fiscalYearId || undefined} />
+      </div>
 
       <section className="rounded-xl border border-amber-200 bg-white p-5 shadow-sm">
         <div className="mb-4">

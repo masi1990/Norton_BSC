@@ -6,17 +6,20 @@ import {
   StandardsStudyStatus,
   type Prisma,
   type StandardsProjectProgress
-} from "@prisma/client";
+} from "#prisma";
 import { prisma } from "./prisma.js";
 import { recalculateScorecardRow } from "./sharedKpiPerformance.js";
-import { standardsStageAllowedForKind } from "./standardsKpi.js";
+import { standardsStageAllowedForKind, resolveStandardsLineTechnicalCommitteeId } from "./standardsKpi.js";
 import { lockDepartmentKpiLineForUpdate } from "./scorecardLock.js";
+import { standardsTcLineDepartmentKpiInclude } from "./prismaIncludes.js";
 
 export type StandardsProgressProjectInput = {
   projectRef: string;
   documentType: string;
   proceduralStage: StandardsStage;
   title?: string | null;
+  titleEn?: string | null;
+  titleFr?: string | null;
   technicalCommitteeId?: string | null;
   sectorId?: string | null;
   fundingPartner?: FundingPartner | null;
@@ -24,6 +27,49 @@ export type StandardsProgressProjectInput = {
   publishedAt?: string | null;
   delete?: boolean;
 };
+
+const standardsTcLineProjectInclude = {
+  enteredBy: { select: { id: true, name: true } },
+  technicalCommittee: { select: { id: true, code: true, name: true } },
+  publishedDocuments: {
+    select: {
+      id: true,
+      language: true,
+      fileName: true,
+      fileUrl: true,
+      mimeType: true,
+      createdAt: true
+    }
+  }
+} satisfies Prisma.StandardsProjectProgressInclude;
+
+export type StandardsTcLineProject = Prisma.StandardsProjectProgressGetPayload<{
+  include: typeof standardsTcLineProjectInclude;
+}>;
+
+type StandardsTcLineDepartmentKpi = Prisma.DepartmentKPICascadedGetPayload<{
+  include: typeof standardsTcLineDepartmentKpiInclude;
+}>;
+
+type StandardsTcLineAssignment = Prisma.IndividualKPICascadedGetPayload<{
+  include: {
+    user: { select: { id: true; name: true } };
+    reviewingManager: { select: { id: true; name: true } };
+    scorecards: true;
+  };
+}>;
+
+export type StandardsTcLineContextResult =
+  | { ok: false; status: number; error: string }
+  | {
+      ok: true;
+      departmentKpi: StandardsTcLineDepartmentKpi;
+      corp: StandardsTcLineDepartmentKpi["corporateKpi"];
+      fiscalYear: NonNullable<Awaited<ReturnType<typeof prisma.fiscalYear.findUnique>>>;
+      assignments: StandardsTcLineAssignment[];
+      projects: StandardsTcLineProject[];
+      kpiTitle: string;
+    };
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -88,14 +134,24 @@ export function deriveStandardsMonths(
   return months;
 }
 
-export async function loadStandardsTcLineContext(departmentKpiId: string, fiscalYearId: string) {
+export function resolveStandardsLineTechnicalCommittee(
+  ctx: Extract<StandardsTcLineContextResult, { ok: true }>
+) {
+  const lineTc = ctx.departmentKpi.initiative?.technicalCommittee ?? ctx.corp.technicalCommittee ?? null;
+  const lineTechnicalCommitteeId = resolveStandardsLineTechnicalCommitteeId({
+    initiativeTechnicalCommitteeId: ctx.departmentKpi.initiative?.technicalCommitteeId ?? null,
+    corporateTechnicalCommitteeId: ctx.corp.technicalCommitteeId
+  });
+  return { lineTc, lineTechnicalCommitteeId };
+}
+
+export async function loadStandardsTcLineContext(
+  departmentKpiId: string,
+  fiscalYearId: string
+): Promise<StandardsTcLineContextResult> {
   const departmentKpi = await prisma.departmentKPICascaded.findUnique({
     where: { id: departmentKpiId },
-    include: {
-      corporateKpi: { include: { technicalCommittee: true } },
-      department: true,
-      initiative: true
-    }
+    include: standardsTcLineDepartmentKpiInclude
   });
   if (!departmentKpi) {
     return { ok: false as const, status: 404 as const, error: "Department KPI line not found" };
@@ -112,16 +168,14 @@ export async function loadStandardsTcLineContext(departmentKpiId: string, fiscal
     where: { departmentKpiId, fiscalYearId, isActive: true },
     include: {
       user: { select: { id: true, name: true } },
+      reviewingManager: { select: { id: true, name: true } },
       scorecards: true
     }
   });
-  const projects = await prisma.standardsProjectProgress.findMany({
+  const projects: StandardsTcLineProject[] = await prisma.standardsProjectProgress.findMany({
     where: { departmentKpiId, fiscalYearId },
     orderBy: [{ updatedAt: "desc" }, { projectRef: "asc" }],
-    include: {
-      enteredBy: { select: { id: true, name: true } },
-      technicalCommittee: { select: { id: true, code: true, name: true } }
-    }
+    include: standardsTcLineProjectInclude
   });
   return {
     ok: true as const,
@@ -201,6 +255,27 @@ async function syncScorecardsFromRegister(
   return { syncedScorecardIds, months };
 }
 
+/** Re-derive months from the standards register and write to every assignee on the line. */
+export async function syncDepartmentLineScorecardsFromStandardsRegister(
+  departmentKpiId: string,
+  fiscalYearId: string
+): Promise<{ syncedScorecardIds: string[] } | null> {
+  const ctx = await loadStandardsTcLineContext(departmentKpiId, fiscalYearId);
+  if (!ctx.ok) {
+    return null;
+  }
+  return prisma.$transaction(async (tx) => {
+    const result = await syncScorecardsFromRegister(tx, {
+      departmentKpiId,
+      fiscalYearId,
+      kind: ctx.corp.standardsKpiKind!,
+      measure: ctx.corp.measure,
+      fiscalYear: ctx.fiscalYear
+    });
+    return { syncedScorecardIds: result.syncedScorecardIds };
+  });
+}
+
 export async function saveStandardsTcLineProgress(input: {
   departmentKpiId: string;
   fiscalYearId: string;
@@ -213,6 +288,10 @@ export async function saveStandardsTcLineProgress(input: {
   }
   const { corp, fiscalYear } = ctx;
   const kind = corp.standardsKpiKind!;
+  const lineTechnicalCommitteeId = resolveStandardsLineTechnicalCommitteeId({
+    initiativeTechnicalCommitteeId: ctx.departmentKpi.initiative?.technicalCommitteeId,
+    corporateTechnicalCommitteeId: corp.technicalCommitteeId
+  });
 
   for (const row of input.projects) {
     if (!standardsStageAllowedForKind(kind, row.proceduralStage)) {
@@ -239,6 +318,7 @@ export async function saveStandardsTcLineProgress(input: {
       const prior = existingByRef.get(ref);
       if (row.delete) {
         if (prior) {
+          await tx.standardsPublishedDocument.deleteMany({ where: { progressId: prior.id } });
           await tx.standardsStageEvent.deleteMany({ where: { progressId: prior.id } });
           await tx.standardsProjectProgress.delete({ where: { id: prior.id } });
         }
@@ -253,8 +333,10 @@ export async function saveStandardsTcLineProgress(input: {
       const data = {
         documentType: row.documentType.trim(),
         proceduralStage: row.proceduralStage,
-        title: row.title?.trim() || null,
-        technicalCommitteeId: row.technicalCommitteeId ?? corp.technicalCommitteeId,
+        title: row.title?.trim() || row.titleEn?.trim() || null,
+        titleEn: row.titleEn?.trim() || null,
+        titleFr: row.titleFr?.trim() || null,
+        technicalCommitteeId: row.technicalCommitteeId ?? lineTechnicalCommitteeId,
         sectorId: row.sectorId ?? null,
         fundingPartner: row.fundingPartner ?? null,
         studyStatus: row.studyStatus ?? null,

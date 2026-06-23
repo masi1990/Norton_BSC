@@ -1,4 +1,4 @@
-import type { IndividualCardSignatureStatus, Prisma } from "@prisma/client";
+import type { IndividualCardSignatureStatus, Prisma } from "#prisma";
 import { prisma } from "./prisma.js";
 import { normalizeRoleName } from "./auth.js";
 import { isUserActiveForProcessing } from "./userAccount.js";

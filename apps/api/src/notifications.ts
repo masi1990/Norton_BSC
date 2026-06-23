@@ -1,4 +1,4 @@
-import type { AppNotificationType, ScorecardStatus } from "@prisma/client";
+import type { AppNotificationType, ScorecardStatus } from "#prisma";
 import { prisma } from "./prisma.js";
 import { isUserActiveForProcessing } from "./userAccount.js";
 

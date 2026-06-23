@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { KpiAggregationMode } from "@prisma/client";
+import { KpiAggregationMode } from "#prisma";
 import { prisma } from "../src/prisma.js";
 import { app } from "../src/app.js";
 import {
@@ -376,5 +376,84 @@ describe("shared outcome month PATCH enforcement", () => {
       .set({ "x-user-id": user.body.id, "x-user-role": "Employee" })
       .send({ version: 1, month1: 99 });
     expect(denied.status).toBe(403);
+  });
+
+  it("syncs process owner months to co-assignees on SharedOutcome lines", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const fiscalYearId = await activeFiscalYearId();
+    const dept = await request(app)
+      .post("/api/ref/departments")
+      .set(adminHeaders)
+      .send({ name: `Sync-Dept-${suffix}` });
+    const roles = await request(app).get("/api/ref/roles").set(adminHeaders);
+    const employeeRole = roles.body.find((r: { name: string }) => r.name === "Employee");
+
+    const ownerUser = await request(app)
+      .post("/api/ref/users")
+      .set(adminHeaders)
+      .send({
+        email: `sync-owner-${suffix}@test.local`,
+        name: "Process Owner",
+        roleId: employeeRole.id,
+        departmentId: dept.body.id
+      });
+    const memberUser = await request(app)
+      .post("/api/ref/users")
+      .set(adminHeaders)
+      .send({
+        email: `sync-member-${suffix}@test.local`,
+        name: "Co Assignee",
+        roleId: employeeRole.id,
+        departmentId: dept.body.id
+      });
+
+    const kpi = await request(app)
+      .post("/api/kpis/corporate")
+      .set(managerHeaders)
+      .send({
+        title: `Sync Shared ${suffix}`,
+        strategicObjective: "S",
+        specificObjective: `Sync Shared ${suffix}`,
+        measure: "Number",
+        targetOutput: 50,
+        weight: 5,
+        fiscalYearId,
+        owningDepartmentId: dept.body.id,
+        applicabilityScope: "SelectedDepartments",
+        applicableDepartmentIds: [dept.body.id],
+        aggregationMode: "SharedOutcome",
+        responsibleUserIds: [ownerUser.body.id, memberUser.body.id]
+      });
+    expect(kpi.status).toBe(201);
+    await request(app)
+      .post("/api/kpis/cascade/departments")
+      .set(managerHeaders)
+      .send({ corporateKpiId: kpi.body.id, departmentIds: [dept.body.id] });
+
+    const deptKpi = await prisma.departmentKPICascaded.findFirstOrThrow({
+      where: { corporateKpiId: kpi.body.id, departmentId: dept.body.id }
+    });
+    const assignments = await prisma.individualKPICascaded.findMany({
+      where: { departmentKpiId: deptKpi.id, fiscalYearId, isActive: true },
+      include: { scorecards: true }
+    });
+    const ownerAssignment = assignments.find((row) => row.userId === ownerUser.body.id)!;
+    const memberAssignment = assignments.find((row) => row.userId === memberUser.body.id)!;
+    await prisma.individualKPICascaded.update({
+      where: { id: ownerAssignment.id },
+      data: { isProcessOwner: true }
+    });
+
+    const ownerPatch = await request(app)
+      .patch(`/api/scorecards/${ownerAssignment.scorecards[0]!.id}/months`)
+      .set({ "x-user-id": ownerUser.body.id, "x-user-role": "Employee" })
+      .send({ version: 1, month1: 12, month2: 8 });
+    expect(ownerPatch.status).toBe(200);
+
+    const memberSc = await prisma.individualScorecardSelfAssessment.findFirstOrThrow({
+      where: { id: memberAssignment.scorecards[0]!.id }
+    });
+    expect(memberSc.month1).toBe(12);
+    expect(memberSc.month2).toBe(8);
   });
 });

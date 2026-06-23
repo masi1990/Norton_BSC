@@ -4,10 +4,14 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DashboardPerformanceOverview } from "@/components/DashboardPerformanceOverview";
 import { DashboardUserManagement } from "@/components/DashboardUserManagement";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { FinancialCanonicalPanel } from "@/components/FinancialCanonicalPanel";
+import { StandardsProcessPanel } from "@/components/StandardsProcessPanel";
 import { apiJson } from "@/lib/api";
 import { roleHasAtLeast } from "@/lib/app-roles";
 
 type Me = { id: string; email: string; name: string; role: string };
+type Fy = { id: string; year: number; isActive?: boolean };
 
 type DashboardTab = "performance" | "users";
 
@@ -15,12 +19,22 @@ export default function DashboardPage() {
   const [tab, setTab] = useState<DashboardTab>("performance");
   const [me, setMe] = useState<Me | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [fyId, setFyId] = useState("");
 
   useEffect(() => {
     apiJson<Me>("/api/auth/me")
       .then(setMe)
       .catch(() => setMe(null))
       .finally(() => setAuthReady(true));
+  }, []);
+
+  useEffect(() => {
+    apiJson<Fy[]>("/api/ref/fiscal-years")
+      .then((rows) => {
+        const active = rows.find((row) => row.isActive) ?? rows[0];
+        setFyId(active?.id ?? "");
+      })
+      .catch(() => setFyId(""));
   }, []);
 
   const canManageUsers = roleHasAtLeast(me?.role, "SystemAdmin");
@@ -40,6 +54,13 @@ export default function DashboardPage() {
         >
           Setup Hub
         </Link>
+      </div>
+
+      <CascadeHelpCallout variant="check" className="mt-0" />
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <FinancialCanonicalPanel fiscalYearId={fyId || undefined} />
+        <StandardsProcessPanel fiscalYearId={fyId || undefined} />
       </div>
 
       <nav

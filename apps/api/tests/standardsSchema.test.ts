@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { KpiAggregationMode, StandardsKpiKind, StandardsStage } from "@prisma/client";
+import { KpiAggregationMode, StandardsKpiKind, StandardsStage } from "#prisma";
 import { prisma } from "../src/prisma.js";
 import { app } from "../src/app.js";
 import { resolveCorporateAggregationMode } from "../src/kpiAggregationMode.js";
@@ -222,7 +222,7 @@ describe("standards corporate KPI + project register", () => {
     expect(linked.stageEvents).toHaveLength(1);
   });
 
-  it("rejects pipeline standards KPI without technical committee", async () => {
+  it("allows pipeline standards KPI without parent technical committee (TC lives on initiatives)", async () => {
     const fiscalYearId = await activeFiscalYearId();
     const suffix = `${Date.now()}`;
 
@@ -230,9 +230,9 @@ describe("standards corporate KPI + project register", () => {
       .post("/api/kpis/corporate")
       .set(managerHeaders)
       .send({
-        title: `Invalid pipeline ${suffix}`,
+        title: `Pipeline parent ${suffix}`,
         strategicObjective: "S",
-        specificObjective: `Missing TC ${suffix}`,
+        specificObjective: `Pipeline parent ${suffix}`,
         measure: "Number",
         targetOutput: 10,
         weight: 6,
@@ -243,7 +243,57 @@ describe("standards corporate KPI + project register", () => {
         standardsKpiKind: "PipelineStatus"
       });
 
-    expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/technicalCommitteeId/i);
+    expect(res.status).toBe(201);
+    expect(res.body.isStandardsKpi).toBe(true);
+  });
+
+  it("requires technical committee on initiatives for standards KPIs", async () => {
+    const fiscalYearId = await activeFiscalYearId();
+    const suffix = `${Date.now()}`;
+
+    const kpi = await request(app)
+      .post("/api/kpis/corporate")
+      .set(managerHeaders)
+      .send({
+        title: `Sector parent ${suffix}`,
+        strategicObjective: "S",
+        specificObjective: `Develop standards ${suffix}`,
+        measure: "Number",
+        targetOutput: 0,
+        weight: 10,
+        fiscalYearId,
+        applicabilityScope: "AllDepartments",
+        autoExpandDepartments: false,
+        isStandardsKpi: true,
+        standardsKpiKind: "SectorDeliverables"
+      });
+    expect(kpi.status).toBe(201);
+
+    const missingTc = await request(app)
+      .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
+      .set(managerHeaders)
+      .send({
+        title: `TC initiative ${suffix}`,
+        targetOutput: 5
+      });
+    expect(missingTc.status).toBe(400);
+    expect(missingTc.body.error).toMatch(/technicalCommitteeId/i);
+
+    const tc = await request(app)
+      .post("/api/ref/technical-committees")
+      .set(managerHeaders)
+      .send({ code: `TC-${suffix}`, name: `Committee ${suffix}` });
+    expect(tc.status).toBe(201);
+
+    const withTc = await request(app)
+      .post(`/api/kpis/corporate/${kpi.body.id}/initiatives`)
+      .set(managerHeaders)
+      .send({
+        title: `${tc.body.code} — ${tc.body.name}`,
+        targetOutput: 5,
+        technicalCommitteeId: tc.body.id
+      });
+    expect(withTc.status).toBe(201);
+    expect(withTc.body.technicalCommitteeId).toBe(tc.body.id);
   });
 });

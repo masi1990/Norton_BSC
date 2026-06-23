@@ -1,4 +1,4 @@
-import type { Measure, ScorecardStatus } from "@prisma/client";
+import type { Measure, ScorecardStatus } from "#prisma";
 import { prisma } from "./prisma.js";
 import { lockScorecardForUpdate } from "./scorecardLock.js";
 import {
@@ -6,6 +6,7 @@ import {
   recalculateModeratedScorecardRow,
   scorecardToMonths,
   scorecardToModeratedMonths,
+  syncSharedOutcomeMonthsToCoAssignees,
   type MonthField,
   ScorecardLockedError,
   ScorecardVersionConflictError
@@ -42,6 +43,11 @@ export async function patchSelfScorecardMonths(input: {
   narrative?: string;
   measure: Measure;
   currentStatus: ScorecardStatus;
+  /** When set, copy merged months to all co-assignees on a SharedOutcome line (process owner SSOT). */
+  syncCoAssignees?: {
+    departmentKpiId: string;
+    fiscalYearId: string;
+  };
 }) {
   return prisma.$transaction(async (tx) => {
     await lockScorecardForUpdate(tx, input.scorecardId);
@@ -56,11 +62,28 @@ export async function patchSelfScorecardMonths(input: {
       input.monthPatches,
       input.financialOverrides
     );
-    return recalculateScorecardRow(input.scorecardId, mergedMonths, input.measure, input.currentStatus, {
-      expectedVersion: input.clientVersion,
-      client: tx,
-      narrative: input.narrative
-    });
+    const updated = await recalculateScorecardRow(
+      input.scorecardId,
+      mergedMonths,
+      input.measure,
+      input.currentStatus,
+      {
+        expectedVersion: input.clientVersion,
+        client: tx,
+        narrative: input.narrative
+      }
+    );
+    if (input.syncCoAssignees) {
+      await syncSharedOutcomeMonthsToCoAssignees({
+        departmentKpiId: input.syncCoAssignees.departmentKpiId,
+        fiscalYearId: input.syncCoAssignees.fiscalYearId,
+        months: scorecardToMonths(updated),
+        measure: input.measure,
+        sourceScorecardId: updated.id,
+        client: tx
+      });
+    }
+    return updated;
   });
 }
 

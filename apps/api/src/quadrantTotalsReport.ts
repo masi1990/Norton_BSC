@@ -1,4 +1,4 @@
-import type { IndividualScorecardSelfAssessment, Measure } from "@prisma/client";
+import type { IndividualScorecardSelfAssessment, Measure } from "#prisma";
 import {
   computeScorecardMetrics,
   effectiveModeratedWeight,

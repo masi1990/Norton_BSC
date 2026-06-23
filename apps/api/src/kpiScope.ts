@@ -1,4 +1,4 @@
-import type { IndividualScorecardSelfAssessment, KpiApplicabilityScope } from "@prisma/client";
+import type { IndividualScorecardSelfAssessment, KpiApplicabilityScope } from "#prisma";
 import { prisma } from "./prisma.js";
 
 const SCORECARD_MONTH_FIELDS = [

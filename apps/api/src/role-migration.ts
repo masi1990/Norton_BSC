@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "#prisma";
 
 /**
  * Ensures only canonical roles exist: migrates Staff→Employee, PMChampion→Manager,

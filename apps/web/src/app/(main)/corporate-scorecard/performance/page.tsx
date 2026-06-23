@@ -4,9 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { roleHasAtLeast } from "@/lib/app-roles";
-import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
-import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
+import { ScorecardWorkspaceNav } from "@/components/ScorecardWorkspaceNav";
 import { ScorecardPerformanceGrid } from "@/components/ScorecardPerformanceGrid";
 
 type Me = { id: string; role: string };
@@ -49,8 +48,7 @@ export default function CorporateCardPerformancePage() {
           Upward roll-up of department and individual actuals into corporate KPI lines. Plan targets live on the Plan
           tab; this view shows Check performance only.
         </p>
-        <BalancedCardTabs active="corporate" />
-        <PlanPerformanceTabs level="corporate" active="performance" />
+        <ScorecardWorkspaceNav level="corporate" mode="performance" className="mt-5" />
         <CascadeHelpCallout />
 
         <div className="mt-4 flex flex-wrap items-end gap-4">

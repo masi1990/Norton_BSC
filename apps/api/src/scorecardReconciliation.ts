@@ -1,4 +1,4 @@
-import { ScorecardStatus } from "@prisma/client";
+import { ScorecardStatus } from "#prisma";
 import { prisma } from "./prisma.js";
 import { recalculateScorecardRow } from "./sharedKpiPerformance.js";
 import { deriveStandardsMonths } from "./standardsSync.js";

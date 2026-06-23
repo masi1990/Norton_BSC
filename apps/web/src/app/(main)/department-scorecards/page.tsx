@@ -5,6 +5,7 @@ import { apiJson } from "@/lib/api";
 import { roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { CascadeLineIndicators } from "@/components/CascadeIndicators";
 import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 
@@ -40,6 +41,9 @@ type DepartmentKpi = {
     responsibleUsers?: { user: { id: string; name: string; email?: string } }[];
   }[];
   risks?: { id: string; title: string }[];
+  aggregationMode?: string;
+  isStandardsKpi?: boolean;
+  technicalCommittee?: { id: string; code: string; name: string } | null;
 };
 
 const perspectiveOrder = ["Financial", "Customer", "InternalProcess", "LearningAndGrowth"] as const;
@@ -293,7 +297,7 @@ export default function DepartmentScorecardsPage() {
         </p>
         <BalancedCardTabs active="department" />
         <PlanPerformanceTabs level="department" active="plan" />
-        <CascadeHelpCallout />
+        <CascadeHelpCallout variant="plan" />
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -396,6 +400,7 @@ export default function DepartmentScorecardsPage() {
                         <th className="w-20 whitespace-nowrap p-2 text-left align-top">Weight</th>
                         <th className="w-24 p-2 text-left align-top">Measure</th>
                         <th className="w-20 p-2 text-left align-top">Target Output</th>
+                        <th className="w-36 p-2 text-left align-top">Cascade</th>
                         <th className="w-32 whitespace-nowrap p-2 text-left align-top">Responsibility</th>
                         <th className="w-24 p-2 text-left align-top">Initiatives</th>
                       </tr>
@@ -433,6 +438,13 @@ export default function DepartmentScorecardsPage() {
                               </td>
                               <td className="p-2">{kpi.measure}</td>
                               <td className="p-2">{kpi.targetOutput}</td>
+                              <td className="p-2">
+                                <CascadeLineIndicators
+                                  aggregationMode={kpi.aggregationMode}
+                                  isStandardsKpi={kpi.isStandardsKpi}
+                                  technicalCommittee={kpi.technicalCommittee}
+                                />
+                              </td>
                               <td className="p-2">
                                 <button
                                   type="button"

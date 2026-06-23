@@ -894,7 +894,7 @@ export function EvidenceModal(props: EvidenceModalProps) {
           ) : (
             <p className="border-t border-slate-100 pt-4 text-sm text-slate-500">
               {locked
-                ? "This scorecard is locked — evidence cannot be changed."
+                ? "This scorecard is locked — evidence cannot be changed. On shared-outcome or standards lines, contribution narratives still document your role while official months remain SSOT."
                 : "View-only — you can see team evidence but cannot add or edit on this line."}
             </p>
           )}

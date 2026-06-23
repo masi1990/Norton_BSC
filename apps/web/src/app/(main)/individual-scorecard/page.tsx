@@ -7,6 +7,8 @@ import { apiJson } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { CascadeLineIndicators } from "@/components/CascadeIndicators";
+import { processOwnerEligible } from "@/lib/cascadePresentation";
 import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
@@ -57,6 +59,9 @@ type IndividualAssignment = {
   reviewingManagerUserId?: string | null;
   reviewingManager?: { id: string; name: string } | null;
   aggregationMode?: string;
+  isStandardsKpi?: boolean;
+  standardsKpiKind?: string | null;
+  technicalCommittee?: { id: string; code: string; name: string } | null;
   perspective: Perspective;
   measure: "Number" | "Percentage" | "Currency";
   department: string;
@@ -186,6 +191,8 @@ export default function IndividualScorecardPage() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [reviewerSavingId, setReviewerSavingId] = useState<string | null>(null);
   const [reviewerError, setReviewerError] = useState<string | null>(null);
+  const [processOwnerSavingId, setProcessOwnerSavingId] = useState<string | null>(null);
+  const [processOwnerError, setProcessOwnerError] = useState<string | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
 
   // Modals & expansion
@@ -209,6 +216,7 @@ export default function IndividualScorecardPage() {
     cardSignature.status !== "ReturnedForAmendments";
   const canEditAssignments = canEdit && !cardSignatureLocksEdits;
   const canEditMatrixReviewer = isElevated;
+  const canEditProcessOwner = isElevated;
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
@@ -317,6 +325,59 @@ export default function IndividualScorecardPage() {
     [fyId, loadBudget, selectedUserId]
   );
 
+  const saveProcessOwner = useCallback(
+    async (assignmentId: string, isProcessOwner: boolean) => {
+      setProcessOwnerSavingId(assignmentId);
+      setProcessOwnerError(null);
+      try {
+        await apiJson(`/api/kpis/assignments/individuals/${assignmentId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isProcessOwner })
+        });
+        if (selectedUserId && fyId) {
+          await loadBudget(selectedUserId, fyId);
+        }
+      } catch (e) {
+        setProcessOwnerError(e instanceof Error ? e.message : "Failed to update process owner");
+      } finally {
+        setProcessOwnerSavingId(null);
+      }
+    },
+    [fyId, loadBudget, selectedUserId]
+  );
+
+  const renderCascadeRoleCell = (row: IndividualAssignment, isChildRow = false) => {
+    if (!isChildRow && !isStandaloneKpiGroup([row])) {
+      return <span className="text-xs text-slate-400">—</span>;
+    }
+    const eligible = processOwnerEligible(row.aggregationMode, row.isStandardsKpi);
+    return (
+      <div className="space-y-1.5">
+        <CascadeLineIndicators
+          aggregationMode={row.aggregationMode}
+          isProcessOwner={row.isProcessOwner}
+          isStandardsKpi={row.isStandardsKpi}
+          technicalCommittee={row.technicalCommittee}
+        />
+        {eligible && canEditProcessOwner ? (
+          <label className="flex cursor-pointer items-start gap-1.5 text-[11px] leading-snug text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              checked={row.isProcessOwner}
+              disabled={processOwnerSavingId === row.id}
+              onChange={(e) => void saveProcessOwner(row.id, e.target.checked)}
+            />
+            <span>{row.isStandardsKpi ? "TC manager (process owner)" : "Process owner"}</span>
+          </label>
+        ) : eligible && row.isProcessOwner ? (
+          <span className="text-[11px] font-medium leading-snug text-amber-900">Official SSOT writer</span>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderMatrixReviewerCell = (row: IndividualAssignment, isChildRow = false) => {
     if (!isChildRow && !isStandaloneKpiGroup([row])) {
       return <span className="text-xs text-slate-400">—</span>;
@@ -342,7 +403,7 @@ export default function IndividualScorecardPage() {
 
     return (
       <select
-        className="w-full min-w-[10rem] rounded border border-slate-300 bg-white px-2 py-1 text-sm"
+        className="w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs"
         value={row.reviewingManagerUserId ?? ""}
         disabled={reviewerSavingId === row.id}
         onChange={(e) => {
@@ -715,7 +776,7 @@ export default function IndividualScorecardPage() {
         </div>
         <BalancedCardTabs active="individual" />
         <PlanPerformanceTabs level="individual" active="plan" />
-        <CascadeHelpCallout />
+        <CascadeHelpCallout variant="plan" />
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -831,6 +892,7 @@ export default function IndividualScorecardPage() {
         </div>
         {budgetError ? <p className="mt-2 text-sm text-rose-700">{budgetError}</p> : null}
         {reviewerError ? <p className="mt-2 text-sm text-rose-700">{reviewerError}</p> : null}
+        {processOwnerError ? <p className="mt-2 text-sm text-rose-700">{processOwnerError}</p> : null}
         {reportingManager ? (
           <p className="mt-2 text-sm text-slate-600">
             Line manager (default reviewer): <span className="font-medium">{reportingManager.name}</span>
@@ -891,20 +953,35 @@ export default function IndividualScorecardPage() {
                   ) : null}
                 </header>
                 <div className={`overflow-x-auto ${style.surface}`}>
-                  <table className="w-full min-w-[1240px] table-fixed break-words text-left text-sm">
+                  <table className="w-full min-w-[1180px] table-fixed break-words text-left text-sm">
+                    <colgroup>
+                      <col className="w-9" />
+                      <col className="w-12" />
+                      <col className="w-[12.5rem]" />
+                      <col className="w-[15.5rem]" />
+                      <col className="w-[8rem]" />
+                      <col className="w-[5.25rem]" />
+                      <col className="w-[6.75rem]" />
+                      <col className="w-[5.25rem]" />
+                      <col className="w-[6.75rem]" />
+                      <col className="w-[6.25rem]" />
+                      <col className="w-[6.5rem]" />
+                      <col className="w-[5rem]" />
+                    </colgroup>
                     <thead className={`${style.header}`}>
                       <tr>
-                        <th className="w-12 p-2 text-left align-top">No.</th>
-                        <th className="w-16 p-2 text-left align-top">SR No.</th>
-                        <th className="w-40 p-2 text-left align-top">Strategic Objective</th>
-                        <th className="p-2 text-left align-top">Specific objective / Initiative</th>
-                        <th className="w-28 p-2 text-left align-top">Department</th>
-                        <th className="w-24 p-2 text-left align-top">Measure</th>
-                        <th className="w-32 p-2 text-left align-top">Target Output</th>
-                        <th className="w-28 whitespace-nowrap p-2 text-left align-top">Weight</th>
-                        <th className="w-32 whitespace-nowrap p-2 text-left align-top">Responsibility</th>
-                        <th className="w-40 p-2 text-left align-top">Matrix reviewer</th>
-                        <th className="w-28 p-2 text-left align-top">Evidence</th>
+                        <th className="px-2 py-1.5 text-left align-top text-xs">No.</th>
+                        <th className="px-2 py-1.5 text-left align-top text-xs">SR No.</th>
+                        <th className="px-2 py-1.5 text-left align-top text-xs">Strategic Objective</th>
+                        <th className="px-2 py-1.5 text-left align-top text-xs">Specific objective / Initiative</th>
+                        <th className="px-2 py-1.5 text-left align-top text-xs">Department</th>
+                        <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Measure</th>
+                        <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Target Output</th>
+                        <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Weight</th>
+                        <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Responsibility</th>
+                        <th className="px-2 py-1.5 text-left align-top text-xs">Cascade role</th>
+                        <th className="px-2 py-1.5 text-left align-top text-xs">Matrix reviewer</th>
+                        <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Evidence</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -934,7 +1011,7 @@ export default function IndividualScorecardPage() {
                             <tr className="border-t border-white/60 bg-white/80 align-top">
                               <td className="p-2 font-semibold text-slate-900">{representative.no}</td>
                               <td className="p-2 text-slate-700">{representative.srNo || "—"}</td>
-                              <td className="p-2">
+                              <td className="break-words p-2">
                                 <button
                                   type="button"
                                   className="text-left text-indigo-700 underline hover:text-indigo-900"
@@ -943,10 +1020,10 @@ export default function IndividualScorecardPage() {
                                   {representative.strategicObjective || "Not specified"}
                                 </button>
                               </td>
-                              <td className="p-2 font-medium text-slate-900">
+                              <td className="break-words p-2 font-medium text-slate-900">
                                 {representative.specificObjective || representative.corporateTitle}
                               </td>
-                              <td className="p-2 text-slate-700">
+                              <td className="break-words p-2 text-slate-700">
                                 {representative.owningDepartment?.name ?? representative.department}
                               </td>
                               <td className="p-2 text-slate-700">{representative.measure}</td>
@@ -1010,7 +1087,7 @@ export default function IndividualScorecardPage() {
                                   `${parentWeight.toFixed(1)}%`
                                 )}
                               </td>
-                              <td className="p-2">
+                              <td className="p-2 text-xs">
                                 <button
                                   type="button"
                                   className="text-indigo-700 underline hover:text-indigo-900 disabled:cursor-not-allowed disabled:text-slate-400"
@@ -1022,7 +1099,8 @@ export default function IndividualScorecardPage() {
                                     : "—"}
                                 </button>
                               </td>
-                              <td className="p-2">{renderMatrixReviewerCell(representative)}</td>
+                              <td className="p-2 text-xs">{renderCascadeRoleCell(representative)}</td>
+                              <td className="p-2 text-xs">{renderMatrixReviewerCell(representative)}</td>
                               <td className="p-2">
                                 {standaloneGroup && representative.departmentKpiId ? (
                                   <button
@@ -1035,7 +1113,7 @@ export default function IndividualScorecardPage() {
                                       })
                                     }
                                   >
-                                    Open evidence
+                                    Open
                                   </button>
                                 ) : (
                                   <span className="text-xs text-slate-400">—</span>
@@ -1058,9 +1136,9 @@ export default function IndividualScorecardPage() {
                                   <td className="p-2 text-slate-400" />
                                   <td className="p-2 text-slate-400" />
                                   <td className="p-2 text-slate-400" />
-                                  <td className="p-2">
-                                    <div className="flex items-start gap-2 pl-6 text-slate-800">
-                                      <span aria-hidden="true" className="select-none text-slate-400">
+                                  <td className="break-words p-2">
+                                    <div className="flex items-start gap-2 pl-4 text-slate-800">
+                                      <span aria-hidden="true" className="select-none shrink-0 text-slate-400">
                                         ↳
                                       </span>
                                       <span>
@@ -1071,7 +1149,7 @@ export default function IndividualScorecardPage() {
                                       </span>
                                     </div>
                                   </td>
-                                  <td className="p-2 text-slate-700">
+                                  <td className="break-words p-2 text-slate-700">
                                     {row.initiative?.department?.name ?? row.department}
                                   </td>
                                   <td className="p-2 text-slate-700">{row.measure}</td>
@@ -1128,7 +1206,7 @@ export default function IndividualScorecardPage() {
                                       <span>{row.weight.toFixed(1)}%</span>
                                     )}
                                   </td>
-                                  <td className="p-2">
+                                  <td className="p-2 text-xs">
                                     <button
                                       type="button"
                                       className="text-indigo-700 underline hover:text-indigo-900 disabled:cursor-not-allowed disabled:text-slate-400"
@@ -1140,7 +1218,8 @@ export default function IndividualScorecardPage() {
                                         : "—"}
                                     </button>
                                   </td>
-                                  <td className="p-2">{renderMatrixReviewerCell(row, true)}</td>
+                                  <td className="p-2 text-xs">{renderCascadeRoleCell(row, true)}</td>
+                                  <td className="p-2 text-xs">{renderMatrixReviewerCell(row, true)}</td>
                                   <td className="p-2">
                                     {row.departmentKpiId ? (
                                       <button
@@ -1153,7 +1232,7 @@ export default function IndividualScorecardPage() {
                                           })
                                         }
                                       >
-                                        Open evidence
+                                        Open
                                       </button>
                                     ) : (
                                       <span className="text-xs text-slate-400">—</span>

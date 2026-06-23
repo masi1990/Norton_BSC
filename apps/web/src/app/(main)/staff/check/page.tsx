@@ -22,6 +22,7 @@ import {
 import { StatusBadge } from "@/components/StatusBadge";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadModeratedScorecardPdf } from "@/lib/scorecardPdfBuilder";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 
 type Me = { id: string; name: string; role: string };
 type Fy = { id: string; year: number; isActive?: boolean };
@@ -866,6 +867,7 @@ export default function StaffCheckPage() {
             </>
           )}
         </p>
+        <CascadeHelpCallout variant={isActView ? "act" : "check"} className="mt-3" />
       </section>
 
       {adoption?.adopted && adoption.decision ? (

@@ -2,7 +2,7 @@ import type {
   ActPerformanceDecisionStatus,
   ActPerformanceDecisionType,
   Prisma
-} from "@prisma/client";
+} from "#prisma";
 import { prisma } from "./prisma.js";
 import { normalizeRoleName } from "./auth.js";
 import { assertUserActiveForProcessing } from "./userAccount.js";

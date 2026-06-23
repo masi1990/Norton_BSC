@@ -1,5 +1,9 @@
-import { KpiAggregationMode, Measure, ScorecardStatus, type IndividualScorecardSelfAssessment, type Prisma } from "@prisma/client";
+import { KpiAggregationMode, Measure, ScorecardStatus, type IndividualScorecardSelfAssessment, type Prisma } from "#prisma";
 import { prisma } from "./prisma.js";
+import {
+  loadCanonicalFinancialMonths,
+  loadCanonicalFinancialMonthsForCorporateKpi
+} from "./financialKpi.js";
 import {
   calculateScorecard,
   deriveCumulativeKri,
@@ -104,6 +108,7 @@ export type RollupCorpKpiContext = {
   targetOutput: number;
   useCanonicalFinancialValues?: boolean;
   corporateKpiId?: string;
+  corporateKpiInitiativeId?: string | null;
 };
 
 export type RollupSource = "canonical" | "processOwner" | "decomposed" | "weighted";
@@ -219,10 +224,13 @@ export async function rollupDepartmentKpiMonths(
   signal: PerformanceSignal = "self"
 ): Promise<DepartmentKpiRollupResult> {
   if (corp.useCanonicalFinancialValues && corp.corporateKpiId) {
-    const fvs = await prisma.financialKPIValue.findMany({
-      where: { corporateKpiId: corp.corporateKpiId }
-    });
-    return { months: normalizeFinancialMonths(fvs), rollupSource: "canonical" };
+    const months = corp.corporateKpiInitiativeId
+      ? await loadCanonicalFinancialMonths({
+          corporateKpiId: corp.corporateKpiId,
+          corporateKpiInitiativeId: corp.corporateKpiInitiativeId
+        })
+      : await loadCanonicalFinancialMonthsForCorporateKpi(corp.corporateKpiId);
+    return { months, rollupSource: "canonical" };
   }
 
   const rows = await loadAssignmentRollupRows(departmentKpiId, fiscalYearId, signal);
@@ -412,6 +420,84 @@ export async function recalculateScorecardRow(
     }
     throw error;
   }
+}
+
+/**
+ * Copy official months from the process owner to all other assignees on a SharedOutcome line.
+ * Used when the TC manager / process owner updates monthly performance so co-assignees stay in sync.
+ */
+export async function syncSharedOutcomeMonthsToCoAssignees(input: {
+  departmentKpiId: string;
+  fiscalYearId: string;
+  months: number[];
+  measure: Measure;
+  sourceScorecardId: string;
+  client?: ScorecardDbClient;
+}): Promise<string[]> {
+  const db = input.client ?? prisma;
+  const assignments = await db.individualKPICascaded.findMany({
+    where: {
+      departmentKpiId: input.departmentKpiId,
+      fiscalYearId: input.fiscalYearId,
+      isActive: true
+    },
+    include: { scorecards: true }
+  });
+  const synced: string[] = [];
+  for (const assignment of assignments) {
+    const scorecard = assignment.scorecards[0];
+    if (!scorecard || scorecard.id === input.sourceScorecardId) continue;
+    if (scorecard.status === ScorecardStatus.Locked) continue;
+    const updated = await recalculateScorecardRow(
+      scorecard.id,
+      input.months,
+      input.measure,
+      scorecard.status,
+      { client: db }
+    );
+    synced.push(updated.id);
+  }
+  return synced;
+}
+
+/** Align one co-assignee row to the current process-owner months (e.g. after cascade). */
+export async function alignAssigneeToProcessOwnerMonths(input: {
+  departmentKpiId: string;
+  fiscalYearId: string;
+  assigneeScorecardId: string;
+  measure: Measure;
+  corp: { aggregationMode?: KpiAggregationMode; useCanonicalFinancialValues?: boolean };
+}): Promise<boolean> {
+  if (!isSharedOutcomeLine(input.corp) || input.corp.useCanonicalFinancialValues) {
+    return false;
+  }
+  const owner = await prisma.individualKPICascaded.findFirst({
+    where: {
+      departmentKpiId: input.departmentKpiId,
+      fiscalYearId: input.fiscalYearId,
+      isActive: true,
+      isProcessOwner: true
+    },
+    include: { scorecards: true }
+  });
+  const ownerScorecard = owner?.scorecards[0];
+  if (!ownerScorecard || ownerScorecard.id === input.assigneeScorecardId) {
+    return false;
+  }
+  const assignee = await prisma.individualScorecardSelfAssessment.findUnique({
+    where: { id: input.assigneeScorecardId }
+  });
+  if (!assignee || assignee.status === ScorecardStatus.Locked) {
+    return false;
+  }
+  await syncSharedOutcomeMonthsToCoAssignees({
+    departmentKpiId: input.departmentKpiId,
+    fiscalYearId: input.fiscalYearId,
+    months: scorecardToMonths(ownerScorecard),
+    measure: input.measure,
+    sourceScorecardId: ownerScorecard.id
+  });
+  return true;
 }
 
 /** Recalculate and persist moderated quarter/cumulative fields for one scorecard row. */

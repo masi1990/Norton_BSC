@@ -4,10 +4,14 @@ import {
   Measure,
   type IndividualScorecardSelfAssessment,
   type Prisma
-} from "@prisma/client";
+} from "#prisma";
 import { prisma } from "./prisma.js";
 import type { KriStatus } from "./calculation.js";
 import { corporateKpiAppliesToDepartment, listDepartmentIdsForAll, realInitiativesForCorporate } from "./kpiScope.js";
+import {
+  loadCanonicalFinancialMonths,
+  loadCanonicalFinancialMonthsForCorporateKpi
+} from "./financialKpi.js";
 import { ensureViewerScorecardForKpiLine } from "./scorecardEnsure.js";
 import {
   combineMonthSeries,
@@ -49,14 +53,18 @@ function selfEntryReadOnly(
 
 function standardsRowMeta(
   corp: {
+    aggregationMode: KpiAggregationMode;
     isStandardsKpi: boolean;
     standardsKpiKind: string | null;
     technicalCommittee: { id: string; code: string; name: string } | null;
   },
   assignment?: { isProcessOwner: boolean }
 ) {
-  if (!corp.isStandardsKpi) return {};
+  if (!corp.isStandardsKpi) {
+    return { aggregationMode: corp.aggregationMode };
+  }
   return {
+    aggregationMode: corp.aggregationMode,
     isStandardsKpi: true,
     standardsKpiKind: corp.standardsKpiKind,
     isProcessOwner: assignment?.isProcessOwner ?? false,
@@ -74,14 +82,16 @@ function corpRollupContext(
     targetOutput: number;
     useCanonicalFinancialValues: boolean;
   },
-  targetOutput = corp.targetOutput
+  targetOutput = corp.targetOutput,
+  corporateKpiInitiativeId?: string | null
 ): RollupCorpKpiContext {
   return {
     aggregationMode: corp.aggregationMode,
     measure: corp.measure,
     targetOutput,
     useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
-    corporateKpiId: corp.id
+    corporateKpiId: corp.id,
+    corporateKpiInitiativeId
   };
 }
 
@@ -156,6 +166,7 @@ export type ScorecardGridRowDto = {
   standardsKpiKind?: string | null;
   isProcessOwner?: boolean;
   technicalCommittee?: { id: string; code: string; name: string } | null;
+  aggregationMode?: KpiAggregationMode;
 };
 
 export type ScorecardGridResponse = {
@@ -347,12 +358,17 @@ async function rollupPerformance(input: {
   weight: number;
   useCanonicalFinancialValues?: boolean;
   corporateKpiId?: string;
+  corporateKpiInitiativeId?: string | null;
   aggregationMode?: KpiAggregationMode;
   signal?: PerformanceSignal;
 }): Promise<ScorecardPerformanceDto> {
   if (input.useCanonicalFinancialValues && input.corporateKpiId) {
-    const fvs = await prisma.financialKPIValue.findMany({ where: { corporateKpiId: input.corporateKpiId } });
-    const months = normalizeFinancialMonths(fvs);
+    const months = input.corporateKpiInitiativeId
+      ? await loadCanonicalFinancialMonths({
+          corporateKpiId: input.corporateKpiId,
+          corporateKpiInitiativeId: input.corporateKpiInitiativeId
+        })
+      : await loadCanonicalFinancialMonthsForCorporateKpi(input.corporateKpiId);
     const dto = buildPerformanceDto(months, input.measure, input.targetOutput, input.weight, null, null, null, true);
     dto.rollupSource = "canonical";
     return dto;
@@ -713,7 +729,7 @@ export async function loadDepartmentScorecardGrid(
         measure: corp.measure,
         targetOutput: initiative.targetOutput,
         weight: initiativeWeight,
-        corp: corpRollupContext(corp, initiative.targetOutput),
+        corp: corpRollupContext(corp, initiative.targetOutput, initiative.id),
         signal
       });
       if (perf) childPerformances.push(perf);
@@ -774,7 +790,7 @@ export async function loadDepartmentScorecardGrid(
             measure: corp.measure,
             targetOutput: initiative.targetOutput,
             weight: initiativeWeight,
-            corp: corpRollupContext(corp, initiative.targetOutput),
+            corp: corpRollupContext(corp, initiative.targetOutput, initiative.id),
             signal
           })
         : buildPerformanceDto(Array(12).fill(0), corp.measure, initiative.targetOutput, initiativeWeight);
@@ -835,6 +851,7 @@ export async function loadCorporateScorecardGrid(
         weight: initiativeWeight,
         useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
         corporateKpiId: corp.id,
+        corporateKpiInitiativeId: initiative.id,
         aggregationMode: corp.aggregationMode,
         signal
       });
@@ -887,6 +904,7 @@ export async function loadCorporateScorecardGrid(
         weight: initiativeWeight,
         useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
         corporateKpiId: corp.id,
+        corporateKpiInitiativeId: initiative.id,
         aggregationMode: corp.aggregationMode,
         signal
       });

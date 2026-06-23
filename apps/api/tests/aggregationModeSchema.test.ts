@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { KpiAggregationMode } from "@prisma/client";
+import { KpiAggregationMode } from "#prisma";
 import { prisma } from "../src/prisma.js";
 import { app } from "../src/app.js";
 import { resolveCorporateAggregationMode } from "../src/kpiAggregationMode.js";

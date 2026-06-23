@@ -13,6 +13,7 @@ import {
 } from "@/lib/kri";
 import { BalancedScorecardTabs } from "@/components/BalancedScorecardTabs";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { CascadeLineIndicators } from "@/components/CascadeIndicators";
 import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { StandardsEntryModal } from "@/components/StandardsEntryModal";
@@ -25,6 +26,7 @@ import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadStaffScorecardPdf } from "@/lib/scorecardPdfBuilder";
 import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
 import { StatusBadge } from "@/components/StatusBadge";
+import { processOwnerEligible } from "@/lib/cascadePresentation";
 import {
   flattenScorecardRowGroups,
   frozenCellStyle,
@@ -85,6 +87,8 @@ type ScorecardPerformance = {
   cumulativeWeighted: number;
   kri: { q1: KriStatus; q2: KriStatus; q3: KriStatus; q4: KriStatus; cumulative: KriStatus };
   readOnlyMonths?: boolean;
+  pendingProcessOwner?: boolean;
+  rollupSource?: string;
   version?: number;
 };
 
@@ -111,6 +115,7 @@ type ScorecardGridRow = {
   standardsKpiKind?: string | null;
   isProcessOwner?: boolean;
   technicalCommittee?: { id: string; code: string; name: string } | null;
+  aggregationMode?: string;
 };
 
 type ScorecardGridResponse = {
@@ -315,6 +320,8 @@ export default function StaffScorecardPage() {
   } | null>(null);
   const [expandedEvidenceRowKey, setExpandedEvidenceRowKey] = useState<string | null>(null);
   const [expandedReviewRowKey, setExpandedReviewRowKey] = useState<string | null>(null);
+  const [processOwnerSavingId, setProcessOwnerSavingId] = useState<string | null>(null);
+  const [processOwnerError, setProcessOwnerError] = useState<string | null>(null);
   const [evidencePreview, setEvidencePreview] = useState<
     Record<
       string,
@@ -357,6 +364,7 @@ export default function StaffScorecardPage() {
   const isElevated = roleHasAtLeast(me?.role, "Manager");
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
   const canEditMonths = activeTab === "individual" && viewingSelf;
+  const canEditProcessOwner = isElevated && activeTab === "individual";
   const { summary: notificationSummary, reload: reloadNotifications } = useNotificationSummary(fyId || undefined);
   const scorecardPrintRootId = "staff-scorecard-print-root";
 
@@ -607,6 +615,26 @@ export default function StaffScorecardPage() {
   const refreshGridSilently = useCallback(async () => {
     await loadGrid({ silent: true, preserveDirtyDrafts: true });
   }, [loadGrid]);
+
+  const saveProcessOwner = useCallback(
+    async (assignmentId: string, isProcessOwner: boolean) => {
+      setProcessOwnerSavingId(assignmentId);
+      setProcessOwnerError(null);
+      try {
+        await apiJson(`/api/kpis/assignments/individuals/${assignmentId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isProcessOwner })
+        });
+        await loadGrid({ silent: true, preserveDirtyDrafts: true });
+      } catch (e) {
+        setProcessOwnerError(e instanceof Error ? e.message : "Failed to update process owner");
+      } finally {
+        setProcessOwnerSavingId(null);
+      }
+    },
+    [loadGrid]
+  );
 
   const handleStandardsSaved = useCallback(() => {
     showCrudStatus({
@@ -1206,7 +1234,7 @@ export default function StaffScorecardPage() {
           <PlanPerformanceTabs level="individual" active="performance" className="mt-3" />
         ) : null}
         <BalancedScorecardTabs active={activeTab} onChange={setActiveTab} />
-        {activeTab === "individual" ? <CascadeHelpCallout /> : null}
+        {activeTab === "individual" ? <CascadeHelpCallout variant="do" /> : null}
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -1282,6 +1310,7 @@ export default function StaffScorecardPage() {
       </section>
 
       {gridError ? <p className="text-sm text-rose-700" role="alert">{gridError}</p> : null}
+      {processOwnerError ? <p className="text-sm text-rose-700" role="alert">{processOwnerError}</p> : null}
       {loadingGrid && !grid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
 
       {!loadingGrid && grid && grid.rows.length > 0 ? (
@@ -1486,8 +1515,38 @@ export default function StaffScorecardPage() {
                           </td>
                           {renderPerformanceCells(row)}
                           <td className="p-2">
-                            {hasStandardsLine || hasEvidenceLine || reviewScorecardId ? (
+                            {hasStandardsLine || hasEvidenceLine || reviewScorecardId || row.aggregationMode ? (
                               <div className="flex flex-col gap-1">
+                                {(row.aggregationMode || row.isStandardsKpi || row.performance?.readOnlyMonths) && activeTab === "individual" ? (
+                                  <CascadeLineIndicators
+                                    aggregationMode={row.aggregationMode}
+                                    isProcessOwner={row.isProcessOwner}
+                                    isStandardsKpi={row.isStandardsKpi}
+                                    technicalCommittee={row.technicalCommittee}
+                                    readOnlyMonths={row.performance?.readOnlyMonths}
+                                    pendingProcessOwner={row.performance?.pendingProcessOwner}
+                                    rollupSource={row.performance?.rollupSource}
+                                  />
+                                ) : null}
+                                {isChild &&
+                                row.assignmentId &&
+                                processOwnerEligible(row.aggregationMode, row.isStandardsKpi) &&
+                                canEditProcessOwner ? (
+                                  <label className="flex cursor-pointer items-start gap-1.5 text-[11px] leading-snug text-slate-700">
+                                    <input
+                                      type="checkbox"
+                                      className="mt-0.5 shrink-0"
+                                      checked={!!row.isProcessOwner}
+                                      disabled={processOwnerSavingId === row.assignmentId}
+                                      onChange={(e) =>
+                                        void saveProcessOwner(row.assignmentId!, e.target.checked)
+                                      }
+                                    />
+                                    <span>
+                                      {row.isStandardsKpi ? "TC manager (process owner)" : "Process owner"}
+                                    </span>
+                                  </label>
+                                ) : null}
                                 {hasStandardsLine ? (
                                   <button
                                     type="button"

@@ -1,16 +1,13 @@
-import { StandardsKpiKind, StandardsStage, type StandardsProjectProgress } from "@prisma/client";
+import { StandardsKpiKind, StandardsStage, type StandardsProjectProgress } from "#prisma";
 import { prisma } from "./prisma.js";
+import { buildStandardsMonthlyMatrixReport, type StandardsMonthlyMatrixReport } from "./standardsMonthlyMatrix.js";
+import { STANDARDS_STAGE_CATALOG, stageLabel } from "./standardsStageCatalog.js";
 
-const STAGE_FUNNEL: Array<{ stage: StandardsStage; label: string; index: number }> = [
-  { stage: StandardsStage.Preliminary, label: "0 — Preliminary", index: 0 },
-  { stage: StandardsStage.Proposal, label: "1 — Proposal", index: 1 },
-  { stage: StandardsStage.Preparatory, label: "2 — Preparatory", index: 2 },
-  { stage: StandardsStage.Committee, label: "3 — Committee", index: 3 },
-  { stage: StandardsStage.Enquiry, label: "4 — Enquiry", index: 4 },
-  { stage: StandardsStage.Ballot, label: "5 — Ballot", index: 5 },
-  { stage: StandardsStage.Approval, label: "6 — Approval", index: 6 },
-  { stage: StandardsStage.PublishedStandard, label: "7 — Published", index: 7 }
-];
+const STAGE_FUNNEL = STANDARDS_STAGE_CATALOG.map((row) => ({
+  stage: row.stage,
+  label: stageLabel(row.index, row.stageName),
+  index: row.index
+}));
 
 const AGING_THRESHOLD_DAYS = 90;
 
@@ -47,6 +44,7 @@ export type StandardsPipelineReport = {
     updatedAt: string;
     enteredByName: string;
   }>;
+  monthlyMatrix: StandardsMonthlyMatrixReport;
 };
 
 function isAging(project: Pick<StandardsProjectProgress, "updatedAt">, now = Date.now()) {
@@ -58,7 +56,7 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
   const fiscalYear = await prisma.fiscalYear.findUnique({ where: { id: fiscalYearId } });
   if (!fiscalYear) return null;
 
-  const [projects, deliverableKpis] = await Promise.all([
+  const [projects, deliverableKpis, stageEvents] = await Promise.all([
     prisma.standardsProjectProgress.findMany({
       where: { fiscalYearId },
       include: {
@@ -74,6 +72,10 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
         standardsKpiKind: StandardsKpiKind.SectorDeliverables
       },
       select: { targetOutput: true }
+    }),
+    prisma.standardsStageEvent.findMany({
+      where: { progress: { fiscalYearId } },
+      select: { toStage: true, changedAt: true }
     })
   ]);
 
@@ -146,6 +148,17 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
     (p) => p.proceduralStage !== StandardsStage.PublishedStandard && isAging(p)
   ).length;
 
+  const monthlyMatrix = buildStandardsMonthlyMatrixReport({
+    fiscalYear: {
+      year: fiscalYear.year,
+      startMonth: fiscalYear.startMonth,
+      endMonth: fiscalYear.endMonth
+    },
+    events: stageEvents,
+    projects,
+    kinds: [StandardsKpiKind.PipelineStatus, StandardsKpiKind.SectorDeliverables]
+  });
+
   return {
     fiscalYearId,
     fiscalYear: { id: fiscalYear.id, year: fiscalYear.year, isActive: fiscalYear.isActive },
@@ -185,7 +198,8 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
       technicalCommitteeCode: project.technicalCommittee?.code ?? null,
       updatedAt: project.updatedAt.toISOString(),
       enteredByName: project.enteredBy.name
-    }))
+    })),
+    monthlyMatrix
   };
 }
 

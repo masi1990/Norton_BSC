@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-type BalancedCardTab = "corporate" | "department" | "individual";
+export type BalancedCardTab = "corporate" | "department" | "individual";
 
 type BalancedCardTabsProps = {
   active: BalancedCardTab;
@@ -17,18 +17,21 @@ const tabs: Array<{ key: BalancedCardTab; label: string; href: string }> = [
 
 export function BalancedCardTabs({ active, className = "mt-3" }: BalancedCardTabsProps) {
   return (
-    <nav className={`${className} flex flex-wrap gap-2 border-b border-slate-200 pb-3`} aria-label="BSC levels">
+    <nav
+      className={`${className} grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1 sm:max-w-xl`}
+      aria-label="BSC levels"
+    >
       {tabs.map((tab) => {
         const isActive = tab.key === active;
         return (
           <Link
             key={tab.key}
             href={tab.href}
-            className={
+            className={`min-w-0 truncate rounded-md px-2 py-2 text-center text-sm font-medium transition ${
               isActive
-                ? "rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white"
-                : "rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-800"
-            }
+                ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            }`}
           >
             {tab.label}
           </Link>

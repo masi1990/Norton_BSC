@@ -13,6 +13,7 @@ import {
   signatureStatusTone
 } from "@/components/DigitalSignaturePad";
 import { ApprovalWorkflowSteps } from "@/components/IndividualCardSignatureSection";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 
 type Me = { id: string; name: string; role: string };
 type Fy = { id: string; year: number; isActive?: boolean };
@@ -199,9 +200,11 @@ export default function IndividualCardApprovalsPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h1 className="text-2xl font-semibold text-slate-900">Individual card approvals</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Review employee-signed individual BSC cards. Send cards back with comments when amendments are needed;
-          after the employee updates and re-signs, use close and approve to complete your review.
+          Review employee-signed individual BSC cards along the reporting-manager chain (set in Setup hub).
+          Send cards back with comments when amendments are needed; after the employee updates and re-signs, use
+          close and approve to complete your review.
         </p>
+        <CascadeHelpCallout variant="plan" className="mt-3" />
         <div className="mt-4">
           <ApprovalWorkflowSteps status={counts.myActions > 0 ? (role === "CEO" ? "ManagerApproved" : "EmployeeSigned") : "CeoApproved"} />
         </div>

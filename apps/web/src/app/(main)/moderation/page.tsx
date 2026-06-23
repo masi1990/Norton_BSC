@@ -2,6 +2,7 @@
 
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 import { apiJson, ApiRequestError } from "@/lib/api";
 import {
   type EvidenceArtifact,
@@ -1180,6 +1181,8 @@ export default function ModerationPortalPage() {
           unchanged.
         </p>
       </header>
+
+      <CascadeHelpCallout variant="check" className="mt-0" />
 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-end gap-4">

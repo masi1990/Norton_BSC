@@ -1,13 +1,19 @@
-import { KpiAggregationMode } from "@prisma/client";
+import { KpiAggregationMode } from "#prisma";
 import { prisma } from "./prisma.js";
 
 export function resolveCorporateAggregationMode(input: {
   aggregationMode?: KpiAggregationMode;
   useCanonicalFinancialValues?: boolean;
   isStandardsKpi?: boolean;
+  hasRealInitiatives?: boolean;
 }): KpiAggregationMode {
-  if (input.useCanonicalFinancialValues || input.isStandardsKpi) {
+  if (input.isStandardsKpi) {
     return KpiAggregationMode.SharedOutcome;
+  }
+  if (input.useCanonicalFinancialValues) {
+    return input.hasRealInitiatives
+      ? KpiAggregationMode.DecomposedSum
+      : KpiAggregationMode.SharedOutcome;
   }
   return input.aggregationMode ?? KpiAggregationMode.IndependentWeighted;
 }

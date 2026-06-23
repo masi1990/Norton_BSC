@@ -1,6 +1,7 @@
 "use client";
 
 import { NotificationsList } from "@/components/NotificationsPanel";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 
 export default function NotificationsPage() {
   return (
@@ -30,6 +31,7 @@ export default function NotificationsPage() {
             <p className="mt-1 text-xs text-emerald-800">Performance decisions submitted, adopted, or returned.</p>
           </div>
         </div>
+        <CascadeHelpCallout variant="check" className="mt-4" />
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

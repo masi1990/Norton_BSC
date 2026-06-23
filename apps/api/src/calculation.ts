@@ -1,4 +1,4 @@
-import { Measure } from "@prisma/client";
+import { Measure } from "#prisma";
 
 type QuarterResult = {
   total: number;

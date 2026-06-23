@@ -10,6 +10,8 @@ import {
   STAFF_SCORECARD_TIERS,
   tierLabel
 } from "@/lib/staffTierPolicy";
+import { TechnicalCommitteesPanel } from "@/components/TechnicalCommitteesPanel";
+import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 
 type StrategicPeriodRow = {
   id: string;
@@ -629,6 +631,9 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
           </section>
         ) : null}
       </div>
+
+      <TechnicalCommitteesPanel canManage={canManage} />
+      <CascadeHelpCallout variant="plan" className="mt-0" />
 
       {canManage && modal.kind === "users-list" ? (
         <ModalFrame

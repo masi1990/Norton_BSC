@@ -1,5 +1,6 @@
 generator client {
   provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
 }
 
 datasource db {
@@ -183,6 +184,7 @@ model User {
   managedTechnicalCommittees       TechnicalCommittee[]      @relation("TechnicalCommitteeManager")
   standardsProgressEntered         StandardsProjectProgress[] @relation("StandardsProgressEnteredBy")
   standardsStageEventsChanged      StandardsStageEvent[]     @relation("StandardsStageChangedBy")
+  standardsDocumentsUploaded       StandardsPublishedDocument[] @relation("StandardsDocumentUploadedBy")
 
   @@index([reportingManagerUserId])
 }
@@ -347,19 +349,22 @@ model CorporateKPI {
 }
 
 model CorporateKpiInitiative {
-  id             String       @id @default(cuid())
-  corporateKpiId String
-  title          String
-  details        String?
-  targetOutput   Float        @default(0)
-  departmentId   String?
-  sortOrder      Int          @default(0)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-  corporateKpi   CorporateKPI @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
-  department     Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  id                   String              @id @default(cuid())
+  corporateKpiId       String
+  title                String
+  details              String?
+  targetOutput         Float               @default(0)
+  departmentId         String?
+  technicalCommitteeId String?
+  sortOrder            Int                 @default(0)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  corporateKpi         CorporateKPI        @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  department           Department?         @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  technicalCommittee   TechnicalCommittee? @relation(fields: [technicalCommitteeId], references: [id], onDelete: SetNull)
   cascadedDepartmentKpis DepartmentKPICascaded[]
-  responsibleUsers CorporateKpiInitiativeResponsibleUser[]
+  responsibleUsers     CorporateKpiInitiativeResponsibleUser[]
+  financialValues      FinancialKPIValue[]
 }
 
 model CorporateKpiInitiativeResponsibleUser {
@@ -401,15 +406,17 @@ model CorporateKpiApplicableDepartment {
 }
 
 model FinancialKPIValue {
-  id             String        @id @default(cuid())
-  corporateKpiId String
-  month          Int
-  value          Float
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  corporateKpi   CorporateKPI  @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  id                       String                  @id @default(cuid())
+  corporateKpiId           String
+  corporateKpiInitiativeId String?
+  month                    Int
+  value                    Float
+  createdAt                DateTime                @default(now())
+  updatedAt                DateTime                @updatedAt
+  corporateKpi             CorporateKPI            @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
+  corporateKpiInitiative   CorporateKpiInitiative? @relation(fields: [corporateKpiInitiativeId], references: [id], onDelete: Cascade)
 
-  @@unique([corporateKpiId, month])
+  @@index([corporateKpiId, corporateKpiInitiativeId, month])
 }
 
 model TechnicalCommittee {
@@ -420,7 +427,8 @@ model TechnicalCommittee {
   tcManager       User?    @relation("TechnicalCommitteeManager", fields: [tcManagerUserId], references: [id], onDelete: SetNull)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
-  corporateKpis   CorporateKPI[]
+  corporateKpis     CorporateKPI[]
+  initiatives       CorporateKpiInitiative[]
   standardsProjects StandardsProjectProgress[]
 }
 
@@ -437,6 +445,8 @@ model StandardsProjectProgress {
   studyStatus          StandardsStudyStatus?
   proceduralStage      StandardsStage
   title                String?
+  titleEn              String?
+  titleFr              String?
   publishedAt          DateTime?
   enteredByUserId      String
   createdAt            DateTime              @default(now())
@@ -446,9 +456,29 @@ model StandardsProjectProgress {
   technicalCommittee   TechnicalCommittee?   @relation(fields: [technicalCommitteeId], references: [id], onDelete: SetNull)
   enteredBy            User                  @relation("StandardsProgressEnteredBy", fields: [enteredByUserId], references: [id], onDelete: Restrict)
   stageEvents          StandardsStageEvent[]
+  publishedDocuments   StandardsPublishedDocument[]
 
   @@unique([departmentKpiId, projectRef, fiscalYearId])
   @@index([departmentKpiId, fiscalYearId, proceduralStage])
+}
+
+/// Final published standard document (English or French) attached to a stage-7 project.
+model StandardsPublishedDocument {
+  id               String                   @id @default(cuid())
+  progressId       String
+  language         String
+  fileName         String
+  fileUrl          String
+  mimeType         String?
+  fileHash         String?
+  uploadedByUserId String
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  progress         StandardsProjectProgress @relation(fields: [progressId], references: [id], onDelete: Cascade)
+  uploadedBy       User                     @relation("StandardsDocumentUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([progressId, language])
+  @@index([progressId])
 }
 
 /// Audit trail when a standards project advances between procedural stages.

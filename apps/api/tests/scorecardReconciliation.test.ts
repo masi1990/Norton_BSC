@@ -1,6 +1,6 @@
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { StandardsKpiKind, StandardsStage } from "@prisma/client";
+import { StandardsKpiKind, StandardsStage } from "#prisma";
 import { prisma } from "../src/prisma.js";
 import { app } from "../src/app.js";
 import {

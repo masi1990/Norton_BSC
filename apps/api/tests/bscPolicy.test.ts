@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BalancedScorecardPerspective, KpiApplicabilityScope } from "@prisma/client";
+import { BalancedScorecardPerspective, KpiApplicabilityScope } from "#prisma";
 import { TIER_PERSPECTIVE_WEIGHTS, validatePerspectiveAssignmentWeights, WEIGHT_TOLERANCE } from "../src/staffTierPolicy.js";
 import { sumWeightsByPerspective, totalLineWeight } from "../src/scorecardWeights.js";
 import { resolveDepartmentsForCascade } from "../src/kpiScope.js";

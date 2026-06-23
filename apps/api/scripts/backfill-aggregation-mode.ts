@@ -2,7 +2,7 @@
  * Backfill aggregationMode for existing corporate KPIs (additive; safe to re-run).
  * Financial canonical lines → SharedOutcome; all others stay IndependentWeighted unless already set.
  */
-import { KpiAggregationMode } from "@prisma/client";
+import { KpiAggregationMode } from "#prisma";
 import { prisma } from "../src/prisma.js";
 
 async function main() {

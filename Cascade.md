@@ -1,8 +1,10 @@
 # BSC Cascade Model — Plan, Performance, and Matrix Organisation
 
-This document captures the agreed cascade design for Norton BSC: what we train users on, how roll-up must work, and the first implementation slice (`aggregationMode`, roll-up logic, manager scoped to direct reports).
+This document captures the agreed cascade design for Norton BSC: what we train users on, how roll-up must work, and implementation status (`aggregationMode`, roll-up logic, manager scope, **KPI stewards**).
 
 It complements `Notes.md` (end-to-end process) with **practical rules** for a matrix org where job descriptions overlap departments.
+
+**Latest plan (2026-06):** Managers and executives should **not** type monthly actuals on lines they only steward. Use **KPI stewards** at corporate + initiative level (existing `responsibleUsers`) with **auto-cascade**, plus a planned **steward roll-up view** on the Individual Card (§2.1, §6.6). Executors (including cross-department staff) enter data on the owning department line; stewards and CEOs consume roll-up.
 
 ---
 
@@ -17,9 +19,9 @@ Users need to see **two distinct flows**, not one.
 
 ### Training message
 
-1. **Plan (once per year / when strategy changes):** Cascade *targets and weights* downward.
-2. **Do (monthly):** Individuals capture performance at the bottom — the only place raw data is entered (with exceptions below).
-3. **Check:** After submission and moderation, performance *automatically rolls up* for supervisors and executives.
+1. **Plan (once per year / when strategy changes):** Cascade *targets and weights* downward. Set **KPI stewards** (parent + per initiative) and **executors** separately.
+2. **Do (monthly):** **Executors** and **process owners** capture performance at the bottom — the only places raw data is entered. **KPI stewards** and **CEO** consume roll-up (no re-typing).
+3. **Check:** After submission and moderation, performance *automatically rolls up* for stewards, supervisors, and executives.
 4. **Corporate scorecard** is the *result* of moderated roll-up (plus canonical facts), not a separate place to re-type numbers.
 
 ### Current system state
@@ -27,13 +29,18 @@ Users need to see **two distinct flows**, not one.
 | Capability | Status |
 |------------|--------|
 | Downward cascade tables (`CorporateKPI` → `DepartmentKPICascaded` → `IndividualKPICascaded`) | Implemented |
-| Upward roll-up in `scorecardGrid.ts` / `sharedKpiPerformance.ts` | Implemented (uses **self** months today; moderated roll-up is a gap) |
+| Upward roll-up in `scorecardGrid.ts` / `sharedKpiPerformance.ts` | Implemented — mode-aware via `aggregationMode`; official views should prefer **moderated** months (partial gap — §5) |
 | Corporate / Department **setup** UIs | Implemented |
-| Corporate / Department **performance** grids on main card pages | API exists (`/api/scorecards/grid?level=corporate\|department`); UI not wired on main cards |
+| Corporate / Department **performance** grids on main card pages | API exists (`/api/scorecards/grid?level=corporate\|department`); UI not fully wired on main cards |
 | Financial SSOT (`useCanonicalFinancialValues` + `FinancialKPIValue`) | Implemented |
-| `aggregationMode` (shared vs decomposed vs independent) | **Not yet implemented** — Migration A (§13.3) |
-| Standards development (TC SSOT, stages 0–7, modal in `/staff`) | **Planned** — Migrations C + §12 |
-| Optimistic locking on scorecard saves | **Not yet implemented** — Migration B (§14) |
+| `aggregationMode` (shared vs decomposed vs independent) | Implemented |
+| `reportingManagerUserId` + manager API scoped to direct reports | Implemented — `/api/manager/performance-overview` |
+| `reviewingManagerUserId` per assignment (matrix reviewer) | Implemented |
+| KPI **responsible users** at corporate + initiative level + auto-cascade | Implemented — `CorporateKpiResponsibleUser`, `CorporateKpiInitiativeResponsibleUser`, `ensureUserIndividualCascades` |
+| **KPI steward roll-up view** on Individual Card (managers/CEO read-only outcome) | **Planned** — §2.1, §6.6 |
+| **Process owner → co-assignee month sync** (`SharedOutcome`) | **Implemented** — standards register + PATCH months (§2.2) |
+| Standards development (TC SSOT, stages 0–7, modal in `/staff`) | Partially implemented — register + sync in progress (§10) |
+| Optimistic locking on scorecard saves | Implemented |
 
 ---
 
@@ -46,34 +53,126 @@ Users need to see **two distinct flows**, not one.
 - They may be **assigned KPIs** cascaded under **Dept B** because JDs overlap.
 - Department membership alone cannot define supervision or roll-up.
 
-### Three concepts (keep separate)
+### Four concepts (keep separate)
 
 | Concept | Purpose | Current field |
 |---------|---------|---------------|
 | **Home department** | Admin, staff tier, perspective weight policy | `User.departmentId` |
 | **KPI owning department** | Accountability for the *scorecard line* | `DepartmentKPICascaded.departmentId` |
-| **Performance reviewer** | Who checks evidence and signs off for *this person on this KPI* | **Not modeled** (gap) |
+| **KPI steward** | Outcome owner for a parent KPI or initiative; card shows **rolled-up** performance (no month typing) | `CorporateKpiResponsibleUser`, `CorporateKpiInitiativeResponsibleUser` (UI: “responsible users”) |
+| **People supervisor** | Reviews submissions, evidence, contribution, Act decisions | `User.reportingManagerUserId` |
+| **Matrix reviewer** (optional) | Per-assignment reviewer when different from line manager | `IndividualKPICascaded.reviewingManagerUserId` |
+| **Data entry owner** | Who may type official actuals on a shared line | `IndividualKPICascaded.isProcessOwner` (SharedOutcome) or executor assignment (DecomposedSum) |
 
 ### Supervision model (recommended)
 
 **Do not** define managers only by department tree.
 
-**Do** use:
+**Do** use four distinct roles (do not collapse into one “supervisor” field):
 
-1. **Reporting manager on the person** (`User.reportingManagerUserId`) — general supervision, card approval, Act decisions, manager workspace scope.
-2. **Optional reviewer per assignment** (`IndividualKPICascaded.reviewingManagerUserId`) — when the same person has different reviewers per KPI (matrix projects).
-3. **Process owner on the line** (`IndividualKPICascaded.isProcessOwner`) — who may enter the **official outcome** for shared KPIs (already exists).
+1. **People supervisor** (`User.reportingManagerUserId`) — general supervision, card approval, Act decisions, manager workspace scope. Follows **people**, not departments.
+2. **KPI steward** (`CorporateKpiResponsibleUser` / `CorporateKpiInitiativeResponsibleUser`) — accountable for the **KPI outcome** on their card. Many stewards per parent KPI; **different stewards per initiative** (e.g. one TC manager per initiative). Setting stewards at Plan **auto-cascades** individual assignment rows via `ensureUserIndividualCascades`.
+3. **Matrix reviewer** (`IndividualKPICascaded.reviewingManagerUserId`) — when the same person has different reviewers per KPI (matrix projects).
+4. **Process owner** (`IndividualKPICascaded.isProcessOwner`) — exactly one official writer per `SharedOutcome` line (often TC manager, not TD).
+
+**Executors** (staff who do the work, including cross-department) are assigned separately on the **owning department’s** cascade line. Home department does not define roll-up.
 
 ### What each role sees
 
-| Role | Primary view | Scope |
-|------|--------------|-------|
-| Employee | Individual Card / workspace | Own assignments (any owning department) |
-| Reporting manager | **Team performance** (extend `/manager`) | **Direct reports only**, all their KPI lines across departments |
-| Dept head / KPI owner | Department performance tab | **Official outcome** per KPI line owned by that department |
-| CEO / exec | Corporate performance + dashboard | Enterprise roll-up, variance, risk |
+| Role | Primary view | Scope | Types months? |
+|------|--------------|-------|---------------|
+| **Executor** (staff) | Individual Card | Own assignments (any owning department) | Yes (or contribution-only on shared lines) |
+| **People supervisor** | **Team performance** (`/manager`) | Direct reports only, all KPI lines across departments | No — validates people |
+| **KPI steward** (dept head, PC, TD) | Steward roll-up on Individual Card + dept performance tab | Initiatives / KPIs they steward | **No** — read-only rollup (planned §6.6) |
+| **Process owner** (TC manager) | Individual Card + standards modal | One SSOT line per shared KPI | Yes — official count |
+| **CEO / exec** | Corporate performance + dashboard | Enterprise roll-up | **No** on enterprise lines — consume corporate grid |
 
-**Rule:** Manager reviews **the person**. Owning department reports **the KPI outcome**.
+**Rules:**
+
+- People supervisor reviews **the person**.
+- Owning department reports **the KPI outcome**.
+- KPI steward **does not re-type** subordinate actuals; the system rolls up from executors on the owning department line.
+
+### 2.1 KPI stewards — auto-updating manager and CEO cards (agreed plan)
+
+**User need:** Managers and executives (e.g. Reuben as TD, programme coordinators, CEO) want **monthly performance on their card to update automatically** from staff below them — including staff in **other departments** — without working the Individual Card like a data-entry form.
+
+**What already works:**
+
+| Mechanism | Behaviour |
+|-----------|-----------|
+| Steward at **parent KPI** | `CorporateKpiResponsibleUser` → on save, `syncCorporateKpiResponsibleUsers` → `cascadeResponsibleUsers` → materializes `IndividualKPICascaded` + scorecard row |
+| Steward at **initiative** | `CorporateKpiInitiativeResponsibleUser` → same cascade; user gets **only initiatives they steward** |
+| Multiple stewards | Many-to-many on parent KPI and per initiative |
+| Cross-department executors | Assigned on `DepartmentKPICascaded` for **owning department**; `resolveDepartmentIdForUserCascade` uses owning dept when executor’s home dept is out of scope |
+| Department / corporate grids | `rollupDepartmentKpiMonths` — true auto roll-up from all assignees on the line |
+| People supervision | `/api/manager/performance-overview` — direct reports across all depts (`crossDept` flag) |
+
+**Gap (to build):** Individual Card today reads **the steward’s own** `IndividualScorecardSelfAssessment` months for most rows. Stewards see assignment rows but still experience the card as a workbook. Department grid already shows correct roll-up; Individual Card does not yet bind steward rows to that roll-up.
+
+**Target behaviour — steward display mode:**
+
+```
+IF user is CorporateKpiResponsibleUser OR InitiativeResponsibleUser for this line
+   AND NOT isProcessOwner (SharedOutcome)
+   AND NOT a DecomposedSum executor slice they must enter
+THEN Individual Card performance = rollupDepartmentKpiMonths (read-only)
+     UI label: "Steward view — updates from team"
+ELSE existing self-entry / process-owner / executor rules
+```
+
+| Card row type | Monthly entry? | Performance source |
+|---------------|----------------|-------------------|
+| Executor | Yes (or contribution on shared lines) | Own scorecard |
+| Process owner | Yes — SSOT | Own entry → sync to co-assignees |
+| **KPI steward** | **No** | **Department line roll-up** (all assignees on owning dept line) |
+| CEO on enterprise lines | **No** | **Corporate grid roll-up** |
+
+**Setup recipe (Plan phase):**
+
+1. Corporate KPI: set `aggregationMode`, `owningDepartmentId`, add **responsible users** (= KPI stewards).
+2. Each initiative: add **responsible users** (= initiative stewards; may differ per initiative).
+3. Separately cascade **executors** (any home department) onto the owning department `departmentKpiId`.
+4. Set `reportingManagerUserId` on executors for people supervision.
+5. For `SharedOutcome`: designate exactly one `isProcessOwner` per line (often TC manager via `designateStandardsProcessOwnerForAssignment`).
+
+**Anti-patterns:**
+
+| Do not | Why |
+|--------|-----|
+| Make every manager an executor **and** sum their months into a `SharedOutcome` parent | Double-counts |
+| Multiple `isProcessOwner` on one shared line | Breaks SSOT |
+| CEO manually carrying every KPI line with typed months | Demo-only; operating model is corporate roll-up + steward lines for owned slices |
+
+#### Worked example — Reuben (TD) with cross-department executors
+
+| Person | Home dept | Role on i(b) TC 53 line |
+|--------|-----------|-------------------------|
+| Reuben | Standards | KPI steward (enterprise / dept view) — **no month typing** |
+| Nadine | Standards | Initiative steward (programme slice) |
+| Grace | Conformity Assessment | Process owner (TC manager) — SSOT entry |
+| Emmanuel | Conformity Assessment | Executor — pipeline detail + contribution |
+
+Flow: Emmanuel enters stage events → Grace holds official TC count → Standards dept line roll-up updates → Reuben’s **steward row** and Standards **department tab** update automatically. Reuben’s **manager workspace** shows Emmanuel’s people signal (submission, contribution) via `reportingManagerUserId`.
+
+### 2.2 Process owner month sync to co-assignees (TC manager → team)
+
+On every `SharedOutcome` line there is **one official monthly series**. Co-assignees must see the same outcome on their Individual Card **without typing it**.
+
+| Entry path | Who writes | Co-assignee sync |
+|------------|------------|------------------|
+| **Standards register** (`PUT /api/standards/tc-lines/:id/progress`) | TC manager / process owner | `syncScorecardsFromRegister` writes months to **all** assignees on the line |
+| **Monthly grid** (`PATCH /api/scorecards/:id/months`) | Process owner only | `syncSharedOutcomeMonthsToCoAssignees` copies owner months to other assignees in the same transaction |
+| **New assignee cascaded** | — | `alignAssigneeToProcessOwnerMonths` (non-standards) or `syncDepartmentLineScorecardsFromStandardsRegister` (standards) |
+| **Canonical financial** | Finance SSOT | Read-time override from `FinancialKPIValue` — no manual sync |
+
+**Rules:**
+
+1. Non–process-owners on `SharedOutcome` lines: month fields **read-only**; values come from sync above.
+2. Exactly one `isProcessOwner` per line (TC manager auto-designated on standards initiatives via `designateStandardsProcessOwnerForAssignment`).
+3. Co-assignees differentiate via **contribution / collaboration** scoring and manager review — not by entering a different official count.
+
+**Code:** `apps/api/src/sharedKpiPerformance.ts` (`syncSharedOutcomeMonthsToCoAssignees`), `apps/api/src/standardsSync.ts` (`syncScorecardsFromRegister`), `apps/api/src/scorecardPatch.ts` (`syncCoAssignees` on process-owner PATCH).
 
 ### How team performance updates manager performance accurately
 
@@ -97,13 +196,15 @@ This is accurate in a matrix org because supervision follows **people**, not dep
 
 #### Manager's own scorecard accuracy (team outcomes on the manager's card)
 
-When a manager is **also assigned** KPIs (common for TC managers, dept heads, project leads), team performance flows into **their** scorecard only through the correct `aggregationMode`:
+When a manager is **also a KPI steward or assignee** (common for TC managers, dept heads, PCs), team performance flows into **their** card as follows:
 
-| Manager's KPI type | How team work affects manager's number |
-|--------------------|----------------------------------------|
-| `SharedOutcome` — manager is **process owner / TC manager** | Official actual comes from **one SSOT entry** by the manager (or canonical table). Team members see read-only synced values. Team delivery is reflected because the manager owns the authoritative count. |
-| `DecomposedSum` — manager owns a **slice** | Manager's actual is their partition only; parent line sums all slices (including the manager's). |
-| `IndependentWeighted` — manager has **personal target** | Manager's score is their own achievement %, not an average of the team's raw numbers. |
+| Manager's relationship to the line | How team work appears on their card |
+|------------------------------------|-------------------------------------|
+| **KPI steward** (responsible user, not process owner) | **Read-only roll-up** from department line — all executors on owning dept assignment (§2.1, §6.6) |
+| `SharedOutcome` — **process owner** / TC manager | Official actual from **one SSOT entry**; team sees read-only synced values |
+| `DecomposedSum` — owns a **slice** | Their partition only; parent line sums all slices |
+| `IndependentWeighted` — **personal target** | Their own achievement %, not team average |
+| **People supervisor only** (not steward) | Team health in `/manager` — **not** merged into personal KPI months |
 
 **What does *not* happen (by design):** averaging or summing every team member's entry into the manager's personal line for a shared organisational KPI. That would double-count and misstate both the manager and corporate roll-up.
 
@@ -127,6 +228,8 @@ TC manager / process owner (Do)
 |---------|----------------|
 | `aggregationMode` set correctly at corporate setup | Prevents sum/average errors on shared Number KPIs |
 | Exactly one process owner / TC manager per shared line | One writer for SSOT |
+| KPI stewards set at parent + initiative (`responsibleUsers`) | Auto-cascade + steward roll-up scope (§2.1) |
+| Executors cascaded on **owning department** line (any home dept) | Cross-dept work feeds correct dept roll-up |
 | Moderated months for official roll-up | Bosses see calibrated numbers, not drafts |
 | `reportingManagerUserId` on every active employee | Manager scope is complete |
 | Separate **outcome** vs **contribution** on shared lines | Manager rates people fairly while corporate number stays single |
@@ -157,7 +260,7 @@ TC manager / process owner (Do)
    - **Process owner** moderated months (`isProcessOwner = true`)
    - Department-approved SSOT entry on the department KPI line (future)
 3. **Non-owners** on the same line:
-   - Read-only outcome display, **or**
+   - Read-only outcome display synced from process owner (§2.2), **or**
    - Contribution / collaboration score only (manager review, moderation)
 4. Roll-up to department and corporate uses the SSOT / process-owner value only.
 
@@ -220,13 +323,17 @@ This prevents confusing "team result" with "individual accountability."
 
 ### Current gap
 
-`rollupIndividualMonths` / `rollupIndividualMonthsForDepartmentKpi` use `scorecardToMonths` (self values) and `combineMonthSeries` (sum Number, avg Percentage across **all** assignees). This must be replaced with mode-aware roll-up and moderated months for official views.
+- Official department/corporate views should consistently use **moderated** months for roll-up (some paths still fall back to self).
+- **KPI steward rows** on Individual Card do not yet bind to `rollupDepartmentKpiMonths` — stewards may see empty or stale personal months instead of live team roll-up (§6.6).
+- UI still labels stewards as “responsible users / owners” without distinguishing **steward** vs **executor** vs **process owner**.
 
 ---
 
 ## 6. Implementation — first slice (recommended)
 
-### 6.1 Schema changes (Prisma)
+> **Status:** §6.1–6.3 largely **implemented**. §6.6 (KPI steward roll-up on Individual Card) is the **next priority** for manager/CEO auto-update UX.
+
+### 6.1 Schema changes (Prisma) — implemented
 
 ```prisma
 enum KpiAggregationMode {
@@ -261,7 +368,7 @@ model IndividualKPICascaded {
 - Existing financial KPIs with `useCanonicalFinancialValues = true` → treat as `SharedOutcome`.
 - Existing multi-assignee Number KPIs without canonical flag → review manually; default `IndependentWeighted` until classified.
 
-### 6.2 Roll-up logic (`sharedKpiPerformance.ts` / `scorecardGrid.ts`)
+### 6.2 Roll-up logic (`sharedKpiPerformance.ts` / `scorecardGrid.ts`) — implemented
 
 Add `rollupDepartmentKpiMonths(departmentKpiId, fiscalYearId, corpKpi)`:
 
@@ -275,10 +382,10 @@ Add `performanceSignal` to grid API: `self` | `moderated` (default `moderated` f
 
 **Enforcement at data entry:**
 
-- `SharedOutcome` + not process owner → month fields read-only on individual grid.
-- `SharedOutcome` + process owner → editable; optional sync to read-only display for co-assignees.
+- `SharedOutcome` + not process owner → month fields read-only on individual grid; months synced from owner (§2.2).
+- `SharedOutcome` + process owner → editable; PATCH syncs months to all co-assignees on the line.
 
-### 6.3 Manager scoped to direct reports
+### 6.3 Manager scoped to direct reports — implemented
 
 **API:** `/api/manager/performance-overview`
 
@@ -306,43 +413,105 @@ On Corporate KPI form (`CorporateKpiForm.tsx`):
 - `IndependentWeighted` → weighted achievement matches manual calculation.
 - Manager API returns only direct reports' scorecards.
 - Cross-dept assignee visible to reporting manager in Dept A.
+- **Steward roll-up:** responsible user on initiative sees `rollupDepartmentKpiMonths` on Individual Card, read-only, updates when executor submits.
+- **Steward cascade:** adding initiative responsible user materializes assignment without manual cascade API call.
+- **Process owner sync:** PATCH months by process owner updates all co-assignees on SharedOutcome line.
+- **Standards PUT:** TC manager register update syncs owner and member scorecards to same months.
+
+### 6.6 KPI steward roll-up on Individual Card (planned — next slice)
+
+**Goal:** Managers, PCs, TD, and CEO see **monthly performance auto-update** on their Individual Card for lines they steward — without typing months — including when executors sit in other departments.
+
+**API (`scorecardGrid.ts` → `loadIndividualScorecardGrid`):**
+
+For each assignment row, resolve steward status:
+
+```ts
+// Pseudocode — implement in scorecardGrid.ts
+const isSteward =
+  corp.responsibleUsers.includes(userId) ||
+  initiative.responsibleUsers.includes(userId);
+
+const isExecutorEntry =
+  isProcessOwner ||
+  (aggregationMode === DecomposedSum && hasPersonalSlice) ||
+  aggregationMode === IndependentWeighted;
+
+if (isSteward && !isExecutorEntry && !isProcessOwner) {
+  performance = await performanceFromDepartmentKpiLine({
+    departmentKpiId,
+    fiscalYearId,
+    corp,
+    signal: officialSignal // moderated when available
+  });
+  readOnlyMonths = true;
+  rollupSource = "steward";
+}
+```
+
+**UI (`individual-scorecard/page.tsx`):**
+
+- Badge: **Steward view** — performance rolls up from team on owning department line.
+- Hide month editors for steward rows; show link to department performance / executor drill-down.
+- Rename setup copy: “Responsible users” → **KPI stewards** (parent + initiative pickers in `CorporateCardKpisClient.tsx`).
+- Distinguish **Add KPI steward** vs **Cascade executors** in Plan workflow help text.
+
+**Corporate setup (`app.ts`):**
+
+- Already implemented: `syncCorporateKpiResponsibleUsers`, `syncCorporateKpiInitiativeResponsibleUsers`, `ensureUserIndividualCascades`.
+- Optional enhancement: when steward added, set assignment `weight` from initiative weight policy (today default `0` until admin sets).
+
+**CEO rule:** Do not require CEO to carry every corporate line with manual months. CEO card shows steward roll-up for personally owned slices; enterprise totals come from **corporate performance grid**.
+
+**Acceptance criteria:**
+
+1. Reuben (steward, not process owner) on i(b): card shows TC roll-up total, months read-only, updates when Grace/executors post data.
+2. Nadine (initiative steward on TC 53 only): card shows roll-up for TC 53 initiative only, not other TCs.
+3. Emmanuel (executor, Conformity Assessment home dept, Standards owning line): enters data; does not update Reuben’s months by summing into steward row incorrectly.
+4. Cross-dept executor on owning dept line included in steward roll-up.
 
 ---
 
 ## 7. Phased roadmap
 
-| Phase | Deliverable | User outcome |
-|-------|-------------|--------------|
-| **1** | This doc + training slides; rename UI "Plan" vs "Performance" | Users understand two cascades |
-| **2** | `aggregationMode` + mode-aware roll-up + process-owner enforcement | Accurate corporate numbers |
-| **3** | `reportingManagerUserId` + manager API scope | Managers supervise people, not departments |
-| **4** | Performance tabs on Corporate / Department cards | Bosses see roll-up without hidden `/staff` tabs |
-| **5** | Moderated-only official roll-up + dashboard drill-down | Single source of truth for Check/Act |
-| **6** | Optional `reviewingManagerUserId` per assignment | Full matrix flexibility |
-| **7** | Standards: `StandardsEntryModal` in `/staff` + SSOT migrations (§12–15) | TC managers update in My workspace; members synced read-only |
+| Phase | Deliverable | User outcome | Status |
+|-------|-------------|--------------|--------|
+| **1** | This doc + training slides; rename UI "Plan" vs "Performance" | Users understand two cascades | In progress |
+| **2** | `aggregationMode` + mode-aware roll-up + process-owner enforcement | Accurate corporate numbers | **Done** |
+| **3** | `reportingManagerUserId` + manager API scope | Managers supervise people, not departments | **Done** |
+| **4** | Performance tabs on Corporate / Department cards | Bosses see roll-up without hidden `/staff` tabs | Partial |
+| **5** | Moderated-only official roll-up + dashboard drill-down | Single source of truth for Check/Act | Partial |
+| **6** | `reviewingManagerUserId` per assignment | Full matrix flexibility | **Done** |
+| **7** | Standards: `StandardsEntryModal` + TC SSOT register (§10) | TC managers enter SSOT; all assignees synced read-only (§2.2) | In progress |
+| **8** | **KPI steward roll-up on Individual Card** (§6.6) | Managers/CEO card auto-updates from team; no month typing for stewards | **Planned — next** |
+| **9** | Steward vs executor UX in Plan setup | Clear “KPI steward” vs “cascade executors”; multi-steward per initiative | **Planned** |
 
 ---
 
 ## 8. Quick reference — decision tree at KPI setup
 
 ```
-How many people share this KPI line?
+Who is involved on this KPI line?
 │
-├─ One person
-│   └─ IndependentWeighted (default) — normal individual scorecard
+├─ KPI stewards (outcome owners — card shows roll-up, no month typing)
+│   └─ Set CorporateKpiResponsibleUser (parent) and/or
+│       CorporateKpiInitiativeResponsibleUser (per initiative)
+│       → auto-cascade assignment rows (§2.1)
 │
-└─ Multiple people
+├─ Executors (do the work — may be other departments)
+│   └─ Cascade individuals on OWNING department DepartmentKPICascaded
+│       Set reportingManagerUserId for people supervision
+│
+└─ How do executor actuals roll up?
     │
-    ├─ Do they all report the SAME organisational number?
-    │   └─ YES → SharedOutcome
-    │       ├─ Financial? → useCanonicalFinancialValues = true
-    │       └─ Operational? → designate isProcessOwner
+    ├─ Same organisational number for all?
+    │   └─ SharedOutcome + one isProcessOwner (TC manager / SSOT)
     │
-    ├─ Does each person own a SLICE that must add to the parent target?
-    │   └─ YES → DecomposedSum (validate target partition)
+    ├─ Partitioned slices that must sum to parent?
+    │   └─ DecomposedSum (validate target partition)
     │
-    └─ Does each person have their OWN target on the same theme?
-        └─ YES → IndependentWeighted
+    └─ Separate personal targets on same theme?
+        └─ IndependentWeighted
 ```
 
 ---
@@ -352,12 +521,16 @@ How many people share this KPI line?
 | Area | Path |
 |------|------|
 | Process design | `Notes.md` |
-| Roll-up today | `apps/api/src/sharedKpiPerformance.ts`, `apps/api/src/scorecardGrid.ts` |
+| Roll-up | `apps/api/src/sharedKpiPerformance.ts`, `apps/api/src/scorecardGrid.ts` |
 | Shared KPI policy | `apps/api/src/staffTierPolicy.ts`, `apps/api/src/sharedKpiReporting.ts` |
-| Corporate KPI schema | `apps/api/prisma/schema.prisma` → `CorporateKPI` |
+| Corporate KPI schema | `apps/api/prisma/schema.prisma` → `CorporateKPI`, `CorporateKpiResponsibleUser`, `CorporateKpiInitiativeResponsibleUser` |
+| KPI steward auto-cascade | `apps/api/src/app.ts` → `syncCorporateKpiResponsibleUsers`, `ensureUserIndividualCascades`, `resolveDepartmentIdForUserCascade` |
 | Manager workspace | `apps/api/src/app.ts` → `/api/manager/performance-overview` |
 | Grid API | `apps/api/src/app.ts` → `/api/scorecards/grid` |
-| Standards sync (planned) | `Notes.md` §8 — `standards_project_progress`, TC sync |
+| Steward setup UI | `apps/web/src/app/(main)/corporate-scorecard/kpis/CorporateCardKpisClient.tsx` → `ResponsibleUsersEditor` |
+| Individual Card (steward view planned) | `apps/web/src/app/(main)/individual-scorecard/page.tsx` |
+| Standards TC steward | `apps/api/src/standardsKpi.ts` → `enrichInitiativeResponsibleUserIds`, `designateStandardsProcessOwnerForAssignment` |
+| Process owner → co-assignee sync | `apps/api/src/sharedKpiPerformance.ts` → `syncSharedOutcomeMonthsToCoAssignees`, `apps/api/src/scorecardPatch.ts`, `apps/api/src/standardsSync.ts` |
 | **PDF export (vector)** | `apps/web/src/lib/scorecardPdfGenerator.ts`, `scorecardPdfBuilder.ts` |
 
 ---
@@ -588,7 +761,7 @@ When a project publishes: stage **6 → 7** ⇒ leaves TC **i(b)** total, joins 
 | Challenge | What goes wrong manually | SSOT fix |
 |-----------|--------------------------|----------|
 | **Multiple reporters** | TC members or PC/TCC/ICT each type a number on their card | **One writer per scope** (`isProcessOwner` on programme line or TC); others read-only + contribution |
-| **Enterprise vs programme double entry** | Nadine types 119; Reuben re-types agriculture total | Programme lines = **filtered roll-up** from same register; TD never re-keys |
+| **Enterprise vs programme double entry** | Nadine types 119; Reuben re-types agriculture total | Programme lines = **filtered roll-up** from same register; TD is **KPI steward** with read-only roll-up (§2.1, §6.6) — never re-keys |
 | **Two KPIs, same work** | Same standard counted in i(b) and i. | Stage transition rule: publish removes from pipeline, adds to sector on i. |
 | **Initiative sums ≠ parent** | 354 vs 778; 874 vs 763 | Partition validation at Plan; FY slice wizard; block save if out of tolerance |
 | **Sector vs TC overlap** | Agriculture TC vs Agriculture sector line confusion | `TechnicalCommittee` entity linked to sector initiative; projects tagged once |
@@ -605,7 +778,7 @@ StandardsProjectProgress  ← ONE register per standard project (tcId + stage 0�
     │
     ├── Clementine (PC) → Manage standards modal per TC 53/54/55/03/04
     ├── Nadine (PC) → modal filtered to her TC / programme set
-    ├── Reuben (TD) → enterprise totals = Σ all TC i(b) and Σ all TC i(a)
+    ├── Reuben (TD) → enterprise totals = Σ all TC i(b) and Σ all TC i(a)  [steward roll-up — no manual entry]
     │
     ├──► i(b) per TC = COUNT(stage 0–6)     [IP1-1, IP1-2, …]
     ├──► i(a) per TC = COUNT(stage 7)       [published — derived, no duty-list row]
