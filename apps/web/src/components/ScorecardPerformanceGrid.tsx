@@ -9,6 +9,8 @@ import {
 } from "@/lib/scorecardTableLayout";
 import { ScorecardKpiPager } from "@/components/ScorecardKpiPager";
 import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
+import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
+import { downloadRollupScorecardPdf, type PerformanceTab as PdfPerformanceTab } from "@/lib/scorecardPdfBuilder";
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
 type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
@@ -51,6 +53,8 @@ type ScorecardGridRow = {
   rowType: "parent" | "child";
   no: number;
   srNo?: string | null;
+  strategicObjective?: string | null;
+  specificObjective?: string | null;
   kpiTitle: string;
   initiativeTitle: string | null;
   department: string;
@@ -74,6 +78,9 @@ export type ScorecardPerformanceGridProps = {
   level: ScorecardPerformanceGridLevel;
   fiscalYearId: string;
   departmentId?: string;
+  fiscalYearLabel?: string;
+  departmentName?: string;
+  strategicPeriodLabel?: string;
 };
 
 const PERSPECTIVE_ORDER: readonly Perspective[] = [
@@ -331,7 +338,10 @@ function KpiGroupTable({
 export function ScorecardPerformanceGrid({
   level,
   fiscalYearId,
-  departmentId
+  departmentId,
+  fiscalYearLabel,
+  departmentName,
+  strategicPeriodLabel
 }: ScorecardPerformanceGridProps) {
   const [performanceTab, setPerformanceTab] = useState<PerformanceTab>("Q1");
   const [grid, setGrid] = useState<ScorecardGridResponse | null>(null);
@@ -411,6 +421,39 @@ export function ScorecardPerformanceGrid({
     return totals;
   }, [grid?.rows, performanceTab]);
 
+  const activeTabLabel = PERFORMANCE_TABS.find((tab) => tab.key === performanceTab)?.label ?? performanceTab;
+  const levelTitle = level === "corporate" ? "Corporate performance roll-up" : "Department performance roll-up";
+
+  const handleExportPdf = useCallback(() => {
+    if (!grid || grid.rows.length === 0) return;
+    const scopeLabel = level === "corporate" ? "Corporate" : (departmentName ?? "Department");
+    downloadRollupScorecardPdf({
+      fileName: `${scopeLabel.replace(/\s+/g, "-")}-performance-FY${fiscalYearLabel?.replace(/\D/g, "") ?? fiscalYearId}`,
+      metadata: {
+        title: levelTitle,
+        subtitle: grid.performanceSignal === "moderated" ? "Official moderated roll-up" : undefined,
+        quarter: activeTabLabel,
+        userName: scopeLabel,
+        department: level === "department" ? (departmentName ?? "—") : "Organisation",
+        strategicPeriod: strategicPeriodLabel ?? "—",
+        fiscalYear: fiscalYearLabel ?? "—"
+      },
+      groupedByPerspective,
+      performanceTab: performanceTab as PdfPerformanceTab
+    });
+  }, [
+    activeTabLabel,
+    departmentName,
+    fiscalYearId,
+    fiscalYearLabel,
+    grid,
+    groupedByPerspective,
+    level,
+    levelTitle,
+    performanceTab,
+    strategicPeriodLabel
+  ]);
+
   if (level === "department" && !departmentId) {
     return <p className="text-sm text-slate-600">Select a department to view performance roll-up.</p>;
   }
@@ -421,7 +464,8 @@ export function ScorecardPerformanceGrid({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
         {PERFORMANCE_TABS.map((tab) => (
           <button
             key={tab.key}
@@ -437,6 +481,10 @@ export function ScorecardPerformanceGrid({
             {tab.hint ? <span className="ml-1 text-xs opacity-80">({tab.hint})</span> : null}
           </button>
         ))}
+        </div>
+        {grid && grid.rows.length > 0 ? (
+          <ScorecardPdfExportButton onExport={handleExportPdf} documentTitle={`Export ${levelTitle} PDF`} />
+        ) : null}
       </div>
 
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}

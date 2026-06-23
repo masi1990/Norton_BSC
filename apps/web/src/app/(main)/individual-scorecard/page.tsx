@@ -54,6 +54,9 @@ type IndividualAssignment = {
   weight: number;
   targetOutput: number;
   isProcessOwner: boolean;
+  reviewingManagerUserId?: string | null;
+  reviewingManager?: { id: string; name: string } | null;
+  aggregationMode?: string;
   perspective: Perspective;
   measure: "Number" | "Percentage" | "Currency";
   department: string;
@@ -83,6 +86,8 @@ type WeightBudget = {
     email: string;
     role: string | null;
     staffScorecardTier: "TopManagement" | "Middle" | "Normal";
+    reportingManagerUserId?: string | null;
+    reportingManager?: { id: string; name: string } | null;
   };
   currentPerspectiveSums: Record<string, number>;
   targetPerspectiveWeights: Record<string, number>;
@@ -179,6 +184,8 @@ export default function IndividualScorecardPage() {
   const [savedBaseline, setSavedBaseline] = useState<Record<string, { weight: string; targetOutput: string }>>({});
   const [savingRedistribution, setSavingRedistribution] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [reviewerSavingId, setReviewerSavingId] = useState<string | null>(null);
+  const [reviewerError, setReviewerError] = useState<string | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
 
   // Modals & expansion
@@ -201,6 +208,7 @@ export default function IndividualScorecardPage() {
     cardSignature.status !== "PendingEmployee" &&
     cardSignature.status !== "ReturnedForAmendments";
   const canEditAssignments = canEdit && !cardSignatureLocksEdits;
+  const canEditMatrixReviewer = isElevated;
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
@@ -279,6 +287,79 @@ export default function IndividualScorecardPage() {
       void loadBudget(selectedUserId, fyId);
     });
   }, [selectedUserId, fyId, loadBudget]);
+
+  const reportingManager = budget?.targetUser?.reportingManager ?? null;
+  const reviewerOptions = useMemo(
+    () =>
+      users.filter((user) => roleHasAtLeast(user.role ?? undefined, "Manager") && user.id !== selectedUserId),
+    [users, selectedUserId]
+  );
+
+  const saveMatrixReviewer = useCallback(
+    async (assignmentId: string, reviewingManagerUserId: string | null) => {
+      setReviewerSavingId(assignmentId);
+      setReviewerError(null);
+      try {
+        await apiJson(`/api/kpis/assignments/individuals/${assignmentId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reviewingManagerUserId })
+        });
+        if (selectedUserId && fyId) {
+          await loadBudget(selectedUserId, fyId);
+        }
+      } catch (e) {
+        setReviewerError(e instanceof Error ? e.message : "Failed to update matrix reviewer");
+      } finally {
+        setReviewerSavingId(null);
+      }
+    },
+    [fyId, loadBudget, selectedUserId]
+  );
+
+  const renderMatrixReviewerCell = (row: IndividualAssignment, isChildRow = false) => {
+    if (!isChildRow && !isStandaloneKpiGroup([row])) {
+      return <span className="text-xs text-slate-400">—</span>;
+    }
+
+    const override = row.reviewingManager;
+    const defaultLabel = reportingManager?.name ?? "Line manager";
+
+    if (!canEditMatrixReviewer) {
+      return (
+        <div className="text-sm text-slate-700">
+          {override ? (
+            <>
+              <span>{override.name}</span>
+              <span className="mt-0.5 block text-xs font-medium text-violet-800">Matrix override</span>
+            </>
+          ) : (
+            <span>{defaultLabel}</span>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <select
+        className="w-full min-w-[10rem] rounded border border-slate-300 bg-white px-2 py-1 text-sm"
+        value={row.reviewingManagerUserId ?? ""}
+        disabled={reviewerSavingId === row.id}
+        onChange={(e) => {
+          const next = e.target.value;
+          void saveMatrixReviewer(row.id, next ? next : null);
+        }}
+      >
+        <option value="">Default ({defaultLabel})</option>
+        {reviewerOptions.map((user) => (
+          <option key={user.id} value={user.id}>
+            {user.name}
+            {user.department?.name ? ` · ${user.department.name}` : ""}
+          </option>
+        ))}
+      </select>
+    );
+  };
 
   const assignmentsByPerspective = useMemo(() => {
     const grouped = new Map<Perspective, IndividualAssignment[]>();
@@ -749,6 +830,15 @@ export default function IndividualScorecardPage() {
           ) : null}
         </div>
         {budgetError ? <p className="mt-2 text-sm text-rose-700">{budgetError}</p> : null}
+        {reviewerError ? <p className="mt-2 text-sm text-rose-700">{reviewerError}</p> : null}
+        {reportingManager ? (
+          <p className="mt-2 text-sm text-slate-600">
+            Line manager (default reviewer): <span className="font-medium">{reportingManager.name}</span>
+            {canEditMatrixReviewer
+              ? " — use Matrix reviewer column to override per KPI line."
+              : null}
+          </p>
+        ) : null}
         {!budget || budget.assignments.length === 0 ? (
           <p className="mt-2 text-sm text-slate-600">No KPI assignments for this user in the selected fiscal year.</p>
         ) : null}
@@ -801,7 +891,7 @@ export default function IndividualScorecardPage() {
                   ) : null}
                 </header>
                 <div className={`overflow-x-auto ${style.surface}`}>
-                  <table className="w-full min-w-[1100px] table-fixed break-words text-left text-sm">
+                  <table className="w-full min-w-[1240px] table-fixed break-words text-left text-sm">
                     <thead className={`${style.header}`}>
                       <tr>
                         <th className="w-12 p-2 text-left align-top">No.</th>
@@ -813,6 +903,7 @@ export default function IndividualScorecardPage() {
                         <th className="w-32 p-2 text-left align-top">Target Output</th>
                         <th className="w-28 whitespace-nowrap p-2 text-left align-top">Weight</th>
                         <th className="w-32 whitespace-nowrap p-2 text-left align-top">Responsibility</th>
+                        <th className="w-40 p-2 text-left align-top">Matrix reviewer</th>
                         <th className="w-28 p-2 text-left align-top">Evidence</th>
                       </tr>
                     </thead>
@@ -931,6 +1022,7 @@ export default function IndividualScorecardPage() {
                                     : "—"}
                                 </button>
                               </td>
+                              <td className="p-2">{renderMatrixReviewerCell(representative)}</td>
                               <td className="p-2">
                                 {standaloneGroup && representative.departmentKpiId ? (
                                   <button
@@ -1048,6 +1140,7 @@ export default function IndividualScorecardPage() {
                                         : "—"}
                                     </button>
                                   </td>
+                                  <td className="p-2">{renderMatrixReviewerCell(row, true)}</td>
                                   <td className="p-2">
                                     {row.departmentKpiId ? (
                                       <button

@@ -4,8 +4,11 @@ import { prisma } from "./prisma.js";
 export function resolveCorporateAggregationMode(input: {
   aggregationMode?: KpiAggregationMode;
   useCanonicalFinancialValues?: boolean;
+  isStandardsKpi?: boolean;
 }): KpiAggregationMode {
-  if (input.useCanonicalFinancialValues) return KpiAggregationMode.SharedOutcome;
+  if (input.useCanonicalFinancialValues || input.isStandardsKpi) {
+    return KpiAggregationMode.SharedOutcome;
+  }
   return input.aggregationMode ?? KpiAggregationMode.IndependentWeighted;
 }
 

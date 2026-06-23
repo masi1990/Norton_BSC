@@ -47,6 +47,25 @@ function selfEntryReadOnly(
   return false;
 }
 
+function standardsRowMeta(
+  corp: {
+    isStandardsKpi: boolean;
+    standardsKpiKind: string | null;
+    technicalCommittee: { id: string; code: string; name: string } | null;
+  },
+  assignment?: { isProcessOwner: boolean }
+) {
+  if (!corp.isStandardsKpi) return {};
+  return {
+    isStandardsKpi: true,
+    standardsKpiKind: corp.standardsKpiKind,
+    isProcessOwner: assignment?.isProcessOwner ?? false,
+    technicalCommittee: corp.technicalCommittee
+      ? { id: corp.technicalCommittee.id, code: corp.technicalCommittee.code, name: corp.technicalCommittee.name }
+      : null
+  };
+}
+
 function corpRollupContext(
   corp: {
     id: string;
@@ -107,6 +126,7 @@ export type ScorecardPerformanceDto = {
   readOnlyMonths?: boolean;
   pendingProcessOwner?: boolean;
   rollupSource?: string;
+  version?: number;
 };
 
 export type IndividualGridPerformanceView = "self" | "moderated" | "moderation" | "check";
@@ -132,6 +152,10 @@ export type ScorecardGridRowDto = {
   performance: ScorecardPerformanceDto | null;
   /** Self-evaluated performance shown alongside moderated values in the moderation portal. */
   selfPerformance?: ScorecardPerformanceDto | null;
+  isStandardsKpi?: boolean;
+  standardsKpiKind?: string | null;
+  isProcessOwner?: boolean;
+  technicalCommittee?: { id: string; code: string; name: string } | null;
 };
 
 export type ScorecardGridResponse = {
@@ -172,7 +196,8 @@ const buildPerformanceDto = (
   scorecardId: string | null = null,
   departmentKpiId: string | null = null,
   status: string | null = null,
-  readOnlyMonths = false
+  readOnlyMonths = false,
+  version?: number
 ): ScorecardPerformanceDto => {
   const metrics = computeScorecardMetrics(months, measure, targetOutput, weight);
   return {
@@ -181,7 +206,8 @@ const buildPerformanceDto = (
     status,
     ...monthsToRecord(months),
     ...metrics,
-    readOnlyMonths
+    readOnlyMonths,
+    ...(version != null ? { version } : {})
   };
 };
 
@@ -280,7 +306,8 @@ async function performanceFromIndividualScorecard(input: {
     input.scorecard.id,
     input.departmentKpiId,
     input.scorecard.status,
-    input.readOnlyMonths ?? false
+    input.readOnlyMonths ?? false,
+    input.scorecard.version
   );
 }
 
@@ -387,7 +414,12 @@ export async function loadIndividualScorecardGrid(
       scorecards: true,
       departmentKpi: {
         include: {
-          corporateKpi: { include: { initiatives: { orderBy: { sortOrder: "asc" } } } },
+          corporateKpi: {
+            include: {
+              initiatives: { orderBy: { sortOrder: "asc" } },
+              technicalCommittee: true
+            }
+          },
           department: true,
           initiative: true
         }
@@ -515,7 +547,8 @@ export async function loadIndividualScorecardGrid(
       initiativeTitle: null,
       assignmentId: standaloneAssignment?.id ?? null,
       performance: parentPerformance,
-      selfPerformance: parentSelfPerformance
+      selfPerformance: parentSelfPerformance,
+      ...standardsRowMeta(corp, standaloneAssignment ?? undefined)
     });
 
     if (isStandaloneKpi) {
@@ -595,7 +628,8 @@ export async function loadIndividualScorecardGrid(
         initiativeTitle: initiative?.title ?? null,
         assignmentId: assignment.id,
         performance,
-        selfPerformance
+        selfPerformance,
+        ...standardsRowMeta(corp, assignment)
       });
     }
   }

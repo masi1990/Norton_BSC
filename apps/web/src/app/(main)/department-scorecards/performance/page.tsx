@@ -110,6 +110,12 @@ export default function DepartmentCardPerformancePage() {
           level="department"
           fiscalYearId={fiscalYearId}
           departmentId={departmentId}
+          departmentName={departments.find((dept) => dept.id === departmentId)?.name}
+          fiscalYearLabel={
+            fiscalYears.find((fy) => fy.id === fiscalYearId)
+              ? `FY ${fiscalYears.find((fy) => fy.id === fiscalYearId)!.year}`
+              : undefined
+          }
         />
       ) : null}
     </div>

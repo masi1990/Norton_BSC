@@ -7,8 +7,8 @@ describe("staff tier perspective validation", () => {
   it("passes for Normal tier when sums match policy", () => {
     const sums: Record<BalancedScorecardPerspective, number> = {
       Financial: 0,
-      Customer: 20,
-      InternalProcess: 70,
+      Customer: 15,
+      InternalProcess: 75,
       LearningAndGrowth: 10
     };
     const v = validatePerspectiveAssignmentWeights(sums, 100, "Normal");
@@ -18,8 +18,8 @@ describe("staff tier perspective validation", () => {
   it("fails when a perspective is off (within tolerance check)", () => {
     const sums: Record<BalancedScorecardPerspective, number> = {
       Financial: 5,
-      Customer: 20,
-      InternalProcess: 65,
+      Customer: 15,
+      InternalProcess: 70,
       LearningAndGrowth: 10
     };
     const v = validatePerspectiveAssignmentWeights(sums, 100, "Normal");
@@ -31,8 +31,8 @@ describe("staff tier perspective validation", () => {
     const t = TIER_PERSPECTIVE_WEIGHTS.TopManagement.Financial;
     const sums: Record<BalancedScorecardPerspective, number> = {
       Financial: t + WEIGHT_TOLERANCE * 0.5,
-      Customer: 20,
-      InternalProcess: 55,
+      Customer: 15,
+      InternalProcess: 60,
       LearningAndGrowth: 10
     };
     const v = validatePerspectiveAssignmentWeights(sums, 100, "TopManagement");

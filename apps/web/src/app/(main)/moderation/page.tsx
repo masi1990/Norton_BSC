@@ -2,7 +2,7 @@
 
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { apiJson } from "@/lib/api";
+import { apiJson, ApiRequestError } from "@/lib/api";
 import {
   type EvidenceArtifact,
   type NarrativeEntry
@@ -40,6 +40,7 @@ type PerformanceMetrics = {
 
 type ModerationItem = {
   scorecardId: string;
+  version: number;
   status: string;
   userId: string;
   userName: string;
@@ -344,13 +345,15 @@ function ModerationPerformanceTable({
   view,
   draftMonths,
   onDraftChange,
-  canEdit
+  canEdit,
+  inputsDisabled = false
 }: {
   item: ModerationItem;
   view: PerformanceView;
   draftMonths: string[];
   onDraftChange: (monthIndex: number, value: string) => void;
   canEdit: boolean;
+  inputsDisabled?: boolean;
 }) {
   const quarters: QuarterKey[] = view === "cumulative" ? ["Q1", "Q2", "Q3", "Q4"] : [view];
   const diffAchieve =
@@ -438,7 +441,8 @@ function ModerationPerformanceTable({
                     <input
                       type="number"
                       step="any"
-                      className="w-16 rounded border border-amber-300 bg-white px-1 py-0.5"
+                      disabled={inputsDisabled}
+                      className="w-16 rounded border border-amber-300 bg-white px-1 py-0.5 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60"
                       value={draftMonths[idx] ?? "0"}
                       onChange={(e) => onDraftChange(idx, e.target.value)}
                       aria-label={`Moderated month ${idx + 1}`}
@@ -488,10 +492,16 @@ function ModerationDetail({
   );
   const [sameAsSelf, setSameAsSelf] = useState(false);
   const [saving, setSaving] = useState(false);
+  const saveInFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [finalizeOpen, setFinalizeOpen] = useState(false);
   const [rationale, setRationale] = useState("");
+  const versionRef = useRef(item.version);
+
+  useEffect(() => {
+    versionRef.current = item.version;
+  }, [item.version]);
 
   const canEdit = canEditModeration(item);
   const canApprove = canApproveModeration(item);
@@ -502,12 +512,13 @@ function ModerationDetail({
   }, [item.scorecardId, item.moderated.months]);
 
   const save = async (options?: { copyFromSelf?: boolean }) => {
-    if (!canEdit) return;
+    if (!canEdit || saving || saveInFlightRef.current) return;
+    saveInFlightRef.current = true;
     setSaving(true);
     setError(null);
     setMessage(null);
     try {
-      const body: Record<string, number | boolean> = {};
+      const body: Record<string, number | boolean> = { version: versionRef.current };
       if (options?.copyFromSelf) {
         body.copyFromSelf = true;
       } else {
@@ -515,15 +526,21 @@ function ModerationDetail({
           body[MONTH_KEYS[idx]!] = Number(value || 0);
         });
       }
-      await apiJson(`/api/moderation/${item.scorecardId}/months`, {
+      const updated = await apiJson<{ version: number }>(`/api/moderation/${item.scorecardId}/months`, {
         method: "PATCH",
         body: JSON.stringify(body)
       });
+      versionRef.current = updated.version;
       setMessage(options?.copyFromSelf ? "Moderated values copied from self-evaluation and saved." : "Moderated performance saved.");
       onSaved();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Save failed");
+      if (e instanceof ApiRequestError && e.code === "VERSION_CONFLICT") {
+        setError("This scorecard was updated elsewhere. Reload moderation data and try again.");
+      } else {
+        setError(e instanceof Error ? e.message : "Save failed");
+      }
     } finally {
+      saveInFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -594,6 +611,7 @@ function ModerationDetail({
               });
             }}
             canEdit={canEdit}
+            inputsDisabled={saving}
           />
         </div>
       </section>
@@ -604,6 +622,7 @@ function ModerationDetail({
             <input
               type="checkbox"
               checked={sameAsSelf}
+              disabled={saving}
               onChange={(e) => {
                 const checked = e.target.checked;
                 setSameAsSelf(checked);
@@ -618,13 +637,13 @@ function ModerationDetail({
             type="button"
             disabled={saving}
             onClick={() => void save(sameAsSelf ? { copyFromSelf: true } : undefined)}
-            className="rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-900 disabled:opacity-50"
+            className="rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-900 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {saving ? "Saving…" : "Save moderated"}
           </button>
           <button
             type="button"
-            disabled={!canApprove}
+            disabled={!canApprove || saving}
             className="text-sm font-medium text-amber-900 underline disabled:cursor-not-allowed disabled:opacity-40"
             onClick={() => setFinalizeOpen(true)}
           >
@@ -1086,7 +1105,7 @@ export default function ModerationPortalPage() {
   }, []);
 
   const runBulkCopyFromSelf = async () => {
-    if (selectedIds.size === 0) return;
+    if (selectedIds.size === 0 || bulkWorking) return;
     setBulkWorking(true);
     setBulkMessage(null);
     setErr(null);
@@ -1115,7 +1134,7 @@ export default function ModerationPortalPage() {
 
   const runBulkApprove = async (e: FormEvent) => {
     e.preventDefault();
-    if (selectedIds.size === 0) return;
+    if (selectedIds.size === 0 || bulkWorking) return;
     setBulkWorking(true);
     setBulkMessage(null);
     setErr(null);

@@ -20,6 +20,8 @@ import {
   type ScorecardRowGroup
 } from "@/lib/scorecardTableLayout";
 import { StatusBadge } from "@/components/StatusBadge";
+import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
+import { downloadModeratedScorecardPdf } from "@/lib/scorecardPdfBuilder";
 
 type Me = { id: string; name: string; role: string };
 type Fy = { id: string; year: number; isActive?: boolean };
@@ -753,6 +755,41 @@ export default function StaffCheckPage() {
     adoption?.user?.name ?? selectedUser?.name ?? (viewingSelf ? me?.name : "Employee") ?? "Employee";
   const showScorecardGrid = !isActView || adoption?.adopted;
 
+  const activeTabLabel = PERFORMANCE_TABS.find((tab) => tab.key === performanceTab)?.label ?? performanceTab;
+  const selectedFy = fys.find((fy) => fy.id === fyId);
+  const printDepartment =
+    adoption?.user?.department ??
+    selectedUser?.department?.name ??
+    grid?.rows.find((row) => row.department)?.department ??
+    "—";
+
+  const handleExportPdf = useCallback(() => {
+    if (!grid || grid.rows.length === 0) return;
+    downloadModeratedScorecardPdf({
+      fileName: `moderated-scorecard-${displayName.replace(/\s+/g, "-")}-FY${selectedFy?.year ?? ""}`,
+      metadata: {
+        title: isActView ? "CEO-adopted scorecard" : "Individual moderated scorecard",
+        subtitle: isActView ? "Act — adopted official record" : "Moderated official record",
+        quarter: activeTabLabel,
+        userName: displayName,
+        department: printDepartment,
+        strategicPeriod: "—",
+        fiscalYear: selectedFy ? `FY ${selectedFy.year}` : "—"
+      },
+      groupedByPerspective,
+      performanceTab
+    });
+  }, [
+    activeTabLabel,
+    displayName,
+    grid,
+    groupedByPerspective,
+    isActView,
+    performanceTab,
+    printDepartment,
+    selectedFy?.year
+  ]);
+
   if (loading) {
     return <p className="text-sm text-slate-600">Loading individual moderated scorecard…</p>;
   }
@@ -945,7 +982,15 @@ export default function StaffCheckPage() {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Performance view</h2>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <h2 className="text-lg font-semibold text-slate-900">Performance view</h2>
+          {showScorecardGrid && grid && grid.rows.length > 0 ? (
+            <ScorecardPdfExportButton
+              onExport={handleExportPdf}
+              documentTitle="Export moderated scorecard PDF"
+            />
+          ) : null}
+        </div>
         <div className="mt-3 flex flex-wrap gap-2">
           {PERFORMANCE_TABS.map((tab) => (
             <button

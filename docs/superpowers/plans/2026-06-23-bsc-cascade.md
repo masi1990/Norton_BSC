@@ -23,10 +23,12 @@
 | 2 | Mode-aware roll-up | ✅ Done | `0a38236` |
 | 3 | Manager scope | ✅ Done | `34361ed` |
 | 4 | Corp/dept performance tabs | ✅ Done | `917ae6c` |
-| 5 | Moderated official roll-up | ✅ Done | `8cfaa34` |
-| 6 | Matrix reviewer | ⏳ Pending | — |
-| 7 | Migration B — concurrency | ⏳ Pending | — |
-| 8–12 | Standards, pipeline, PDF, hardening | ⏳ Pending | — |
+| 5 | Moderated official roll-up | ✅ Done | `95e044e` |
+| 6 | Matrix reviewer | ✅ Done | — |
+| 7 | Migration B — concurrency | ✅ Done | — |
+| 8 | Standards schema (Migration C) | ✅ Done | — |
+| 9 | Standards entry modal + PUT | ✅ Done | — |
+| 10–12 | Pipeline, PDF, hardening | ⏳ Pending | — |
 
 ---
 
@@ -202,33 +204,97 @@ Add:
 
 ---
 
-## Phase 6 — Matrix reviewer
+## Phase 6 — Matrix reviewer ✅
 
 **Outcome:** Per-assignment reviewer override in UI.
 
-**Files:** `individual-scorecard/page.tsx`, manager page badges
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted).
+
+**Files:** `individual-scorecard/page.tsx`, `apps/api/src/app.ts`, manager page badges (Phase 3)
+
+- [x] `GET /api/users/:id/scorecard-weight-budget` — `targetUser.reportingManager`, assignment `reviewingManager` / `aggregationMode`
+- [x] `PATCH /api/kpis/assignments/individuals/:id` — `reviewingManagerUserId` with validation; response includes `reviewingManager`
+- [x] Individual scorecard: Matrix reviewer column (elevated roles), line-manager help text, error banner
+- [x] Tests: `apps/api/tests/matrixReviewer.test.ts`
 
 ---
 
-## Phase 7 — Migration B: optimistic locking
+## Phase 7 — Migration B: optimistic locking ✅
 
-**Schema:** `IndividualScorecardSelfAssessment.version`
+**Outcome:** Concurrent month saves cannot silently overwrite each other.
 
-**API:** PATCH months requires version; 409 on conflict
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted).
 
-**UI:** `staff/page.tsx` conflict toast + reload
+**Schema:** `apps/api/prisma/migrations/20260623130000_cascade_migration_b/` — `IndividualScorecardSelfAssessment.version` (default 1)
+
+**API:**
+- `GET /api/scorecards/grid` — individual rows include `performance.version`
+- `PATCH /api/scorecards/:id/months` — requires `version` in body or `If-Match: W/"{version}"`; **409** `VERSION_CONFLICT` when stale
+- `recalculateScorecardRow` increments version; server-side recalcs without client version still bump version
+
+**UI:** `staff/page.tsx` — sends version on save; on conflict reloads grid + error toast (`ApiRequestError`)
+
+**Tests:** `apps/api/tests/optimisticLock.test.ts` (5 tests)
 
 ---
 
-## Phases 8–12 (summary)
+## Phase 8 — Migration C: standards SSOT schema ✅
+
+**Outcome:** Data model for Technical Committees and the standards project register.
+
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted).
+
+**Schema:** `apps/api/prisma/migrations/20260623140000_cascade_migration_c/`
+
+| Model / enum | Purpose |
+|--------------|---------|
+| `TechnicalCommittee` | TC code, name, optional `tcManagerUserId` |
+| `StandardsProjectProgress` | SSOT row per standard/NWIP on a department KPI line |
+| `StandardsStageEvent` | Audit when a project advances stages |
+| `StandardsStage` (0–7) | ARSO procedural pipeline |
+| `StandardsKpiKind` | `SectorDeliverables` (i.) vs `PipelineStatus` (i(b)) |
+| `CorporateKPI` | `isStandardsKpi`, `standardsKpiKind`, `technicalCommitteeId`, `parentCorporateKpiId`, `programmeScope` |
+
+**API:**
+- `GET/POST/PATCH /api/ref/technical-committees`
+- Corporate KPI create/patch accepts standards fields; `isStandardsKpi` → `SharedOutcome`
+- `apps/api/src/standardsKpi.ts` — validation + stage/kind helpers
+
+**Tests:** `apps/api/tests/standardsSchema.test.ts` (7 tests)
+
+**Deferred to Phase 9:** `StandardsEntryModal`, transactional PUT, scorecard month sync from register. ✅ Done — see Phase 9.
+
+---
+
+## Phase 9 — Standards entry modal + transactional PUT ✅
+
+**Outcome:** TC managers update the standards register from `/staff`; months sync to all assignees in one transaction.
+
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted).
+
+**API:**
+- `GET /api/standards/tc-lines/:departmentKpiId/progress?fiscalYearId=`
+- `PUT /api/standards/tc-lines/:departmentKpiId/progress` — upsert register, derive months, sync scorecards (process owner only)
+- `apps/api/src/standardsSync.ts` — `deriveStandardsMonths`, `saveStandardsTcLineProgress`
+
+**UI:**
+- `StandardsEntryModal.tsx` — pipeline/deliverable project register
+- `staff/page.tsx` — “Manage standards” / “View standards” on standards KPI rows; grid exposes `isStandardsKpi`, `isProcessOwner`, `technicalCommittee`
+
+**Tests:** `apps/api/tests/standardsSync.test.ts` (4 tests)
+
+**Deferred to Phase 10:** `StandardsProgressUpdated` notifications, `/standards/pipeline` dashboard.
+
+---
+
+## Phases 9–12 (summary)
 
 | Phase | Deliverable |
 |-------|-------------|
-| 8 | `TechnicalCommittee`, `StandardsProjectProgress` schema |
 | 9 | `StandardsEntryModal` in `/staff` + transactional PUT |
-| 10 | Standards pipeline dashboard + notifications |
-| 11 | PDF exports (corp/dept/moderated/standards) |
-| 12 | Indexes, reconciliation job, Migration D cleanup |
+| 10 | Standards pipeline dashboard + notifications ✅ |
+| 11 | PDF exports (corp/dept/moderated/standards) ✅ |
+| 12 | Indexes, reconciliation job, Migration D cleanup ✅ |
 
 See `Cascade.md` §10–18 for standards, concurrency, and PDF detail.
 
@@ -242,10 +308,10 @@ See `Cascade.md` §10–18 for standards, concurrency, and PDF detail.
 | 2 | SharedOutcome without owner | 2 | Warn + block official roll-up ✅ |
 | 3 | CEO/SystemAdmin scope | 3 | Org-wide toggle |
 | 4 | 40/40/20 contribution | 5+ | Defer |
-| 5 | Standards snapshot vs cumulative | 8 | Period-end snapshot |
-| 6 | i(b) targets | 8 | Tracking-only first |
-| 7 | TC manager field | 8 | `TechnicalCommittee.tcManagerUserId` |
-| 8 | Version conflict UX | 7 | Auto-reload |
+| 5 | Standards snapshot vs cumulative | 8 | Period-end snapshot ✅ (schema; sync in Phase 9) |
+| 6 | i(b) targets | 8 | Tracking-only first ✅ |
+| 7 | TC manager field | 8 | `TechnicalCommittee.tcManagerUserId` ✅ |
+| 8 | Version conflict UX | 7 | Auto-reload ✅ |
 | 9 | Denormalized months | 12 | Keep as cache |
 | 10 | PDF margins | 11 | 8mm until print proof |
 
@@ -265,4 +331,4 @@ See `Cascade.md` §10–18 for standards, concurrency, and PDF detail.
 
 ---
 
-*Last updated: 2026-06-23 — Phases 0–5 complete on `feat/cascade-phase-1-migration-a` (Phase 5 uncommitted). Next: Phase 6 matrix reviewer UI.*
+*Last updated: 2026-06-23 — Phases 0–12 complete. Added integrity hardening: row locks, CHECK constraints, moderation versioning.*

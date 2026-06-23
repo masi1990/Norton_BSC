@@ -158,7 +158,7 @@ describe("inactive employee scorecard processing freeze", () => {
       .patch(`/api/scorecards/${scorecard.id}/months`)
       .set("x-user-id", employee.body.id)
       .set("x-user-role", "Employee")
-      .send({ month1: 10, month2: 10, month3: 10 });
+      .send({ version: 1, month1: 10, month2: 10, month3: 10 });
     expect(submitted.status).toBe(200);
     expect(submitted.body.status).toBe("Submitted");
 
@@ -230,7 +230,7 @@ describe("inactive employee scorecard processing freeze", () => {
       .patch(`/api/scorecards/${scorecard.id}/months`)
       .set("x-user-id", employee.body.id)
       .set("x-user-role", "Employee")
-      .send({ month1: 1 });
+      .send({ version: 1, month1: 1 });
     expect(inactiveWriteDenied.status).toBe(403);
 
     const inactiveReadAllowed = await request(app)

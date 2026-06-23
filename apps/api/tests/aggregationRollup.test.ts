@@ -374,7 +374,7 @@ describe("shared outcome month PATCH enforcement", () => {
     const denied = await request(app)
       .patch(`/api/scorecards/${scorecardId}/months`)
       .set({ "x-user-id": user.body.id, "x-user-role": "Employee" })
-      .send({ month1: 99 });
+      .send({ version: 1, month1: 99 });
     expect(denied.status).toBe(403);
   });
 });

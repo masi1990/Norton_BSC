@@ -53,6 +53,12 @@ export const PORTAL_NAV: readonly PortalNavItem[] = [
     roles: ["Manager", "CEO", "SystemAdmin"]
   },
   { href: "/dashboard", label: "Performance dashboard", step: 7, roles: ["Manager", "CEO", "SystemAdmin"] },
+  {
+    href: "/standards/pipeline",
+    label: "Standards pipeline",
+    step: 7,
+    roles: ["Manager", "CEO", "SystemAdmin", "Employee"]
+  },
   { href: "/staff", label: "Individual workspace", step: 8, roles: ["Employee", "SystemAdmin"] },
   { href: "/staff/check", label: "Individual moderated scorecard", step: 8, roles: ["Employee", "Manager", "CEO", "SystemAdmin"] },
   { href: "/staff/act", label: "CEO-adopted scorecard (Act)", step: 11, roles: ALL },

@@ -81,7 +81,15 @@ export default function CorporateCardPerformancePage() {
       </section>
 
       {fiscalYearId ? (
-        <ScorecardPerformanceGrid level="corporate" fiscalYearId={fiscalYearId} />
+        <ScorecardPerformanceGrid
+          level="corporate"
+          fiscalYearId={fiscalYearId}
+          fiscalYearLabel={
+            fiscalYears.find((fy) => fy.id === fiscalYearId)
+              ? `FY ${fiscalYears.find((fy) => fy.id === fiscalYearId)!.year}`
+              : undefined
+          }
+        />
       ) : null}
     </div>
   );

@@ -20,6 +20,29 @@ const MODERATED_MONTH_FIELDS = [
 export type MonthField = (typeof MONTH_FIELDS)[number];
 export type ModeratedMonthField = (typeof MODERATED_MONTH_FIELDS)[number];
 
+export class ScorecardVersionConflictError extends Error {
+  readonly code = "VERSION_CONFLICT" as const;
+
+  constructor() {
+    super("This scorecard was updated elsewhere. Reload to see the latest values.");
+    this.name = "ScorecardVersionConflictError";
+  }
+}
+
+export class ScorecardLockedError extends Error {
+  readonly code = "SCORECARD_LOCKED" as const;
+
+  constructor() {
+    super("Locked scorecards cannot be edited");
+    this.name = "ScorecardLockedError";
+  }
+}
+
+const isPrismaRecordNotFound = (error: unknown): boolean =>
+  error instanceof Error &&
+  "code" in error &&
+  (error as { code?: string }).code === "P2025";
+
 export const scorecardToMonths = (sc: IndividualScorecardSelfAssessment): number[] =>
   MONTH_FIELDS.map((key) => Number(sc[key] ?? 0));
 
@@ -332,18 +355,32 @@ export const computeScorecardMetrics = (
   };
 };
 
+type ScorecardDbClient = Pick<typeof prisma, "individualScorecardSelfAssessment">;
+
 /** Recalculate and persist quarter/cumulative fields for one scorecard row. */
 export async function recalculateScorecardRow(
   scorecardId: string,
   months: number[],
   measure: Measure,
-  currentStatus: ScorecardStatus
+  currentStatus: ScorecardStatus,
+  options?: {
+    expectedVersion?: number;
+    client?: ScorecardDbClient;
+    narrative?: string | null;
+  }
 ): Promise<IndividualScorecardSelfAssessment> {
-  const existing = await prisma.individualScorecardSelfAssessment.findUnique({
+  const db = options?.client ?? prisma;
+  const existing = await db.individualScorecardSelfAssessment.findUnique({
     where: { id: scorecardId }
   });
   if (!existing) {
     throw new Error(`Scorecard not found: ${scorecardId}`);
+  }
+  if (existing.status === ScorecardStatus.Locked) {
+    throw new ScorecardLockedError();
+  }
+  if (options?.expectedVersion !== undefined && existing.version !== options.expectedVersion) {
+    throw new ScorecardVersionConflictError();
   }
   const metrics = computeScorecardMetrics(
     months,
@@ -354,14 +391,27 @@ export async function recalculateScorecardRow(
   const { kri: _kri, ...persistedMetrics } = metrics;
   const transition = assertTransitionAllowed(currentStatus, "Submitted");
   const nextStatus = transition.allowed ? "Submitted" : currentStatus;
-  return prisma.individualScorecardSelfAssessment.update({
-    where: { id: scorecardId },
-    data: {
-      ...monthsToUpdateData(months),
-      ...persistedMetrics,
-      status: nextStatus
+  const where =
+    options?.expectedVersion !== undefined
+      ? { id: scorecardId, version: options.expectedVersion }
+      : { id: scorecardId };
+  try {
+    return await db.individualScorecardSelfAssessment.update({
+      where,
+      data: {
+        ...monthsToUpdateData(months),
+        ...persistedMetrics,
+        status: nextStatus,
+        ...(options?.narrative !== undefined ? { narrative: options.narrative } : {}),
+        version: { increment: 1 }
+      }
+    });
+  } catch (error) {
+    if (options?.expectedVersion !== undefined && isPrismaRecordNotFound(error)) {
+      throw new ScorecardVersionConflictError();
     }
-  });
+    throw error;
+  }
 }
 
 /** Recalculate and persist moderated quarter/cumulative fields for one scorecard row. */
@@ -369,13 +419,26 @@ export async function recalculateModeratedScorecardRow(
   scorecardId: string,
   months: number[],
   measure: Measure,
-  currentStatus: ScorecardStatus
+  currentStatus: ScorecardStatus,
+  options?: {
+    expectedVersion?: number;
+    client?: ScorecardDbClient;
+    moderatedWeight?: number;
+    moderatedById?: string;
+  }
 ): Promise<IndividualScorecardSelfAssessment> {
-  const existing = await prisma.individualScorecardSelfAssessment.findUnique({
+  const db = options?.client ?? prisma;
+  const existing = await db.individualScorecardSelfAssessment.findUnique({
     where: { id: scorecardId }
   });
   if (!existing) {
     throw new Error(`Scorecard not found: ${scorecardId}`);
+  }
+  if (existing.status === ScorecardStatus.Locked) {
+    throw new ScorecardLockedError();
+  }
+  if (options?.expectedVersion !== undefined && existing.version !== options.expectedVersion) {
+    throw new ScorecardVersionConflictError();
   }
   const effectiveWeight = effectiveModeratedWeight(existing);
   const metrics = computeScorecardMetrics(months, measure, existing.targetOutput, effectiveWeight);
@@ -400,14 +463,28 @@ export async function recalculateModeratedScorecardRow(
   );
   const transition = assertTransitionAllowed(currentStatus, "Moderated");
   const nextStatus = transition.allowed ? "Moderated" : currentStatus;
-  return prisma.individualScorecardSelfAssessment.update({
-    where: { id: scorecardId },
-    data: {
-      ...moderatedMonthsToUpdateData(months),
-      ...moderatedMetrics,
-      status: nextStatus
+  const where =
+    options?.expectedVersion !== undefined
+      ? { id: scorecardId, version: options.expectedVersion }
+      : { id: scorecardId };
+  try {
+    return await db.individualScorecardSelfAssessment.update({
+      where,
+      data: {
+        ...moderatedMonthsToUpdateData(months),
+        ...moderatedMetrics,
+        status: nextStatus,
+        ...(options?.moderatedWeight !== undefined ? { moderatedWeight: options.moderatedWeight } : {}),
+        ...(options?.moderatedById ? { moderatedById: options.moderatedById, moderatedAt: new Date() } : {}),
+        version: { increment: 1 }
+      }
+    });
+  } catch (error) {
+    if (options?.expectedVersion !== undefined && isPrismaRecordNotFound(error)) {
+      throw new ScorecardVersionConflictError();
     }
-  });
+    throw error;
+  }
 }
 
 /** Roll up individual staff months for one department KPI line (mode-aware). */

@@ -65,6 +65,36 @@ enum KpiAggregationMode {
   IndependentWeighted
 }
 
+enum StandardsStage {
+  Preliminary
+  Proposal
+  Preparatory
+  Committee
+  Enquiry
+  Ballot
+  Approval
+  PublishedStandard
+}
+
+enum StandardsKpiKind {
+  SectorDeliverables
+  PipelineStatus
+}
+
+enum StandardsStudyStatus {
+  UnderStudy
+  InStudy
+}
+
+enum FundingPartner {
+  PTB
+  UNIDO
+  AfDB
+  SAF
+  Internal
+  Other
+}
+
 enum PreliminaryReviewStatus {
   Open
   Closed
@@ -87,6 +117,7 @@ enum AppNotificationType {
   ActPerformanceManagerSubmitted
   ActPerformanceCeoApproved
   ActPerformanceReturnedForAmendments
+  StandardsProgressUpdated
 }
 
 enum ActPerformanceDecisionType {
@@ -149,6 +180,11 @@ model User {
   managerActPerformanceDecisions   ActPerformanceDecision[] @relation("ActPerformanceManager")
   ceoActPerformanceDecisions       ActPerformanceDecision[] @relation("ActPerformanceCeo")
   amendmentActPerformanceDecisions ActPerformanceDecision[] @relation("ActPerformanceAmendmentRequester")
+  managedTechnicalCommittees       TechnicalCommittee[]      @relation("TechnicalCommitteeManager")
+  standardsProgressEntered         StandardsProjectProgress[] @relation("StandardsProgressEnteredBy")
+  standardsStageEventsChanged      StandardsStageEvent[]     @relation("StandardsStageChangedBy")
+
+  @@index([reportingManagerUserId])
 }
 
 model Department {
@@ -183,6 +219,7 @@ model FiscalYear {
   strategicKpis        StrategicKPI[]
   individualCardSignatures IndividualCardSignature[]
   actPerformanceDecisions  ActPerformanceDecision[]
+  standardsProjectProgress StandardsProjectProgress[]
 }
 
 model StrategicPeriod {
@@ -291,6 +328,14 @@ model CorporateKPI {
   applicableDepartments         CorporateKpiApplicableDepartment[]
   useCanonicalFinancialValues  Boolean                 @default(false)
   aggregationMode              KpiAggregationMode      @default(IndependentWeighted)
+  isStandardsKpi               Boolean                 @default(false)
+  standardsKpiKind             StandardsKpiKind?
+  technicalCommitteeId         String?
+  technicalCommittee           TechnicalCommittee?     @relation(fields: [technicalCommitteeId], references: [id], onDelete: SetNull)
+  parentCorporateKpiId         String?
+  parentCorporateKpi           CorporateKPI?           @relation("CorporateKpiProgramme", fields: [parentCorporateKpiId], references: [id], onDelete: SetNull)
+  programmeChildKpis           CorporateKPI[]          @relation("CorporateKpiProgramme")
+  programmeScope               String?
   financialValues               FinancialKPIValue[]
   createdAt                     DateTime               @default(now())
   updatedAt                     DateTime               @updatedAt
@@ -367,6 +412,60 @@ model FinancialKPIValue {
   @@unique([corporateKpiId, month])
 }
 
+model TechnicalCommittee {
+  id              String   @id @default(cuid())
+  code            String   @unique
+  name            String
+  tcManagerUserId String?
+  tcManager       User?    @relation("TechnicalCommitteeManager", fields: [tcManagerUserId], references: [id], onDelete: SetNull)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  corporateKpis   CorporateKPI[]
+  standardsProjects StandardsProjectProgress[]
+}
+
+/// SSOT register for one standard / NWIP project on a department KPI line (TC pipeline).
+model StandardsProjectProgress {
+  id                   String                @id @default(cuid())
+  projectRef           String
+  fiscalYearId         String
+  departmentKpiId      String
+  technicalCommitteeId String?
+  sectorId             String?
+  fundingPartner       FundingPartner?
+  documentType         String
+  studyStatus          StandardsStudyStatus?
+  proceduralStage      StandardsStage
+  title                String?
+  publishedAt          DateTime?
+  enteredByUserId      String
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  fiscalYear           FiscalYear            @relation(fields: [fiscalYearId], references: [id], onDelete: Restrict)
+  departmentKpi        DepartmentKPICascaded @relation(fields: [departmentKpiId], references: [id], onDelete: Cascade)
+  technicalCommittee   TechnicalCommittee?   @relation(fields: [technicalCommitteeId], references: [id], onDelete: SetNull)
+  enteredBy            User                  @relation("StandardsProgressEnteredBy", fields: [enteredByUserId], references: [id], onDelete: Restrict)
+  stageEvents          StandardsStageEvent[]
+
+  @@unique([departmentKpiId, projectRef, fiscalYearId])
+  @@index([departmentKpiId, fiscalYearId, proceduralStage])
+}
+
+/// Audit trail when a standards project advances between procedural stages.
+model StandardsStageEvent {
+  id              String                   @id @default(cuid())
+  progressId      String
+  fromStage       StandardsStage?
+  toStage         StandardsStage
+  changedByUserId String
+  changedAt       DateTime                 @default(now())
+  note            String?
+  progress        StandardsProjectProgress @relation(fields: [progressId], references: [id], onDelete: Cascade)
+  changedBy       User                     @relation("StandardsStageChangedBy", fields: [changedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([progressId])
+}
+
 model DepartmentKPICascaded {
   id             String                 @id @default(cuid())
   corporateKpiId String
@@ -379,6 +478,7 @@ model DepartmentKPICascaded {
   department     Department             @relation(fields: [departmentId], references: [id])
   initiative     CorporateKpiInitiative @relation(fields: [corporateKpiInitiativeId], references: [id], onDelete: Cascade)
   individualKpis IndividualKPICascaded[]
+  standardsProjectProgress StandardsProjectProgress[]
 
   @@unique([corporateKpiId, departmentId, corporateKpiInitiativeId])
 }
@@ -402,12 +502,16 @@ model IndividualKPICascaded {
   scorecards        IndividualScorecardSelfAssessment[]
 
   @@unique([departmentKpiId, userId, fiscalYearId])
+  @@index([departmentKpiId, fiscalYearId, isActive])
+  @@index([userId, fiscalYearId, isActive])
 }
 
 model IndividualScorecardSelfAssessment {
   id                    String         @id @default(cuid())
   individualKpiId       String         @unique
+  /// Snapshot of assignment target at scorecard init / Draft-phase cascade updates (see scorecardSnapshotSync)
   targetOutput          Float
+  /// Snapshot of assignment weight at scorecard init / Draft-phase cascade updates
   weight                Float
   status                ScorecardStatus @default(Draft)
   narrative             String?
@@ -468,12 +572,15 @@ model IndividualScorecardSelfAssessment {
   moderatedCumulativeWeighted Float    @default(0)
   moderatedById             String?
   moderatedAt               DateTime?
+  version                   Int            @default(1)
   updatedAt             DateTime       @updatedAt
   individualKpi         IndividualKPICascaded @relation(fields: [individualKpiId], references: [id])
   moderatedBy           User?          @relation("ScorecardModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
   evidenceArtifacts     EvidenceArtifact[]
   evidenceNarrative     EvidenceNarrative?
   preliminaryReviews    PreliminaryReview[]
+
+  @@index([status])
 }
 
 /// Optional manager feedback / calibration note on an individual scorecard (Check phase).

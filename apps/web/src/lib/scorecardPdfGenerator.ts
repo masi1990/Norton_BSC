@@ -141,14 +141,25 @@ const drawMetadataBlock = (doc: jsPDF, metadata: ScorecardPrintMetadata, startY:
   const marginX = 10;
   const blockWidth = pageWidth - marginX * 2;
 
+  const blockHeight = metadata.subtitle ? 26 : 22;
+
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(marginX, startY, blockWidth, 22, 2, 2, "FD");
+  doc.roundedRect(marginX, startY, blockWidth, blockHeight, 2, 2, "FD");
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(12);
   doc.setTextColor(15, 23, 42);
   doc.text(metadata.title ?? "Scorecard", marginX + 4, startY + 6);
+
+  let metaStartY = startY + 12;
+  if (metadata.subtitle) {
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(8.5);
+    doc.setTextColor(79, 70, 229);
+    doc.text(metadata.subtitle, marginX + 4, metaStartY);
+    metaStartY += 4.5;
+  }
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
@@ -167,10 +178,10 @@ const drawMetadataBlock = (doc: jsPDF, metadata: ScorecardPrintMetadata, startY:
   metaLines.forEach((line, index) => {
     const col = index % 3;
     const row = Math.floor(index / 3);
-    doc.text(line, marginX + 4 + col * colWidth, startY + 12 + row * 4.5);
+    doc.text(line, marginX + 4 + col * colWidth, metaStartY + row * 4.5);
   });
 
-  return startY + 26;
+  return startY + blockHeight + 4;
 };
 
 const signatureImageFormat = (dataUrl: string): "PNG" | "JPEG" =>

@@ -20,7 +20,7 @@ const MONTH_KEYS = [
 ] as const;
 
 type MonthKey = (typeof MONTH_KEYS)[number];
-type PerformanceTab = "Q1" | "Q2" | "Q3" | "Q4" | "all" | "cumulative";
+export type PerformanceTab = "Q1" | "Q2" | "Q3" | "Q4" | "all" | "cumulative";
 
 type StaffPerformance = {
   month1: number;
@@ -402,5 +402,197 @@ export function downloadIndividualCardPdf(input: {
     metadata: input.metadata,
     sections: compactPdfSections(sections),
     weightSummary
+  });
+}
+
+export type RollupPdfGridRow = {
+  rowType: "parent" | "child";
+  no: number;
+  srNo?: string | null;
+  strategicObjective?: string | null;
+  specificObjective?: string | null;
+  kpiTitle: string;
+  initiativeTitle: string | null;
+  department: string;
+  measure: string;
+  targetOutput: number;
+  weight: number;
+  perspective: Perspective;
+  performance: StaffPerformance | null;
+};
+
+const mapRollupRowToStaffRow = (row: RollupPdfGridRow): StaffGridRow => ({
+  rowType: row.rowType,
+  no: row.no,
+  srNo: row.srNo ?? null,
+  strategicObjective: row.strategicObjective ?? null,
+  specificObjective: row.specificObjective ?? null,
+  department: row.department,
+  measure: row.measure,
+  targetOutput: row.targetOutput,
+  weight: row.weight,
+  perspective: row.perspective,
+  kpiTitle: row.kpiTitle,
+  initiativeTitle: row.initiativeTitle,
+  performance: row.performance
+});
+
+const mapRollupGroupedRows = (grouped: Map<Perspective, RollupPdfGridRow[]>) => {
+  const mapped = new Map<Perspective, StaffGridRow[]>();
+  for (const perspective of PERSPECTIVE_ORDER) {
+    mapped.set(perspective, (grouped.get(perspective) ?? []).map(mapRollupRowToStaffRow));
+  }
+  return mapped;
+};
+
+export function downloadRollupScorecardPdf(input: {
+  fileName: string;
+  metadata: ScorecardPrintMetadata;
+  groupedByPerspective: Map<Perspective, RollupPdfGridRow[]>;
+  performanceTab: PerformanceTab;
+}) {
+  downloadStaffScorecardPdf({
+    fileName: input.fileName,
+    metadata: input.metadata,
+    groupedByPerspective: mapRollupGroupedRows(input.groupedByPerspective),
+    performanceTab: input.performanceTab
+  });
+}
+
+export function downloadModeratedScorecardPdf(input: {
+  fileName: string;
+  metadata: ScorecardPrintMetadata;
+  groupedByPerspective: Map<Perspective, RollupPdfGridRow[]>;
+  performanceTab: PerformanceTab;
+}) {
+  downloadRollupScorecardPdf({
+    ...input,
+    metadata: {
+      ...input.metadata,
+      title: input.metadata.title ?? "Individual moderated scorecard",
+      subtitle: input.metadata.subtitle ?? "Moderated official record"
+    }
+  });
+}
+
+const STANDARDS_STAGE_LABEL: Record<string, string> = {
+  Preliminary: "0 — Preliminary",
+  Proposal: "1 — Proposal",
+  Preparatory: "2 — Preparatory",
+  Committee: "3 — Committee",
+  Enquiry: "4 — Enquiry",
+  Ballot: "5 — Ballot",
+  Approval: "6 — Approval",
+  PublishedStandard: "7 — Published"
+};
+
+export type StandardsPipelinePdfReport = {
+  fiscalYear: { year: number };
+  summary: {
+    totalProjects: number;
+    pipelineCount: number;
+    publishedCount: number;
+    publishedTarget: number;
+    publishedProgressPct: number;
+    agingCount: number;
+  };
+  funnel: Array<{ label: string; count: number }>;
+  byTechnicalCommittee: Array<{
+    code: string;
+    name: string;
+    pipelineCount: number;
+    publishedCount: number;
+    projectCount: number;
+    lastUpdatedAt: string | null;
+    lastUpdatedBy: string | null;
+  }>;
+  recentActivity: Array<{
+    projectRef: string;
+    title: string | null;
+    documentType: string;
+    proceduralStage: string;
+    technicalCommitteeCode: string | null;
+    enteredByName: string;
+    updatedAt: string;
+  }>;
+};
+
+const fmtPipelineDate = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+export function buildStandardsPipelinePdfSections(report: StandardsPipelinePdfReport): PdfTableSection[] {
+  const summaryRows: PdfTableSection["rows"] = [
+    { cells: ["In pipeline (stages 0–6)", String(report.summary.pipelineCount)] },
+    { cells: ["Published (stage 7)", String(report.summary.publishedCount)] },
+    {
+      cells: [
+        "FY published progress",
+        `${report.summary.publishedCount} / ${report.summary.publishedTarget} (${report.summary.publishedProgressPct.toFixed(0)}%)`
+      ]
+    },
+    { cells: ["Aging (>90 days)", String(report.summary.agingCount)] },
+    { cells: ["Total projects", String(report.summary.totalProjects)] }
+  ];
+
+  const funnelRows = report.funnel.map((row) => ({ cells: [row.label, String(row.count)] }));
+
+  const tcRows = report.byTechnicalCommittee.map((row) => ({
+    cells: [
+      row.code,
+      row.name,
+      String(row.pipelineCount),
+      String(row.publishedCount),
+      String(row.projectCount),
+      row.lastUpdatedAt
+        ? `${fmtPipelineDate(row.lastUpdatedAt)}${row.lastUpdatedBy ? ` · ${row.lastUpdatedBy}` : ""}`
+        : "—"
+    ]
+  }));
+
+  const projectRows = report.recentActivity.map((row) => ({
+    cells: [
+      row.projectRef,
+      row.title?.trim() || "—",
+      row.documentType,
+      STANDARDS_STAGE_LABEL[row.proceduralStage] ?? row.proceduralStage,
+      row.technicalCommitteeCode ?? "—",
+      row.enteredByName,
+      fmtPipelineDate(row.updatedAt)
+    ]
+  }));
+
+  return [
+    {
+      title: "FY summary",
+      headers: ["Metric", "Value"],
+      rows: summaryRows
+    },
+    {
+      title: "Stage funnel",
+      headers: ["Stage", "Count"],
+      rows: funnelRows
+    },
+    {
+      title: "By technical committee",
+      headers: ["TC", "Name", "Pipeline", "Published", "Projects", "Last updated"],
+      rows: tcRows
+    },
+    {
+      title: "Standards project register",
+      headers: ["Ref", "Title", "Doc type", "Stage", "TC", "Updated by", "Updated"],
+      rows: projectRows
+    }
+  ];
+}
+
+export function downloadStandardsPipelinePdf(input: {
+  fileName: string;
+  metadata: ScorecardPrintMetadata;
+  report: StandardsPipelinePdfReport;
+}) {
+  downloadScorecardPdf({
+    fileName: input.fileName,
+    metadata: input.metadata,
+    sections: buildStandardsPipelinePdfSections(input.report)
   });
 }

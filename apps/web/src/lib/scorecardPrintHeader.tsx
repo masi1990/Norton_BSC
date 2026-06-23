@@ -4,6 +4,8 @@ import { formatSignatureDate } from "@/components/DigitalSignaturePad";
 
 export type ScorecardPrintMetadata = {
   title?: string;
+  /** e.g. "Moderated official record" — shown under the title on PDF exports */
+  subtitle?: string;
   quarter?: string;
   userName?: string;
   department?: string;

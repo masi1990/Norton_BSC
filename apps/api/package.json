@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "predev": "prisma generate",
     "build": "tsc -p tsconfig.json",
+    "prebuild": "prisma generate",
     "start": "node dist/server.js",
     "bootstrap-admin": "tsx src/bootstrap-admin.ts",
     "db:reset-app-data": "tsx src/reset-app-data.ts",

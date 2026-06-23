@@ -48,6 +48,7 @@ const NAV_META: Record<
   "/individual-scorecard": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
   "/individual-card-approvals": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
   "/dashboard": { icon: "dashboard", group: "Check" },
+  "/standards/pipeline": { icon: "dashboard", group: "Check" },
   "/executive": { icon: "executive", group: "Act" },
   "/setup": { icon: "setup", group: "Plan" },
   "/staff": { icon: "staff", group: "Do", lens: "Individual" },

@@ -1,0 +1,355 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { apiJson } from "@/lib/api";
+import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
+import { downloadStandardsPipelinePdf } from "@/lib/scorecardPdfBuilder";
+
+type StandardsStage =
+  | "Preliminary"
+  | "Proposal"
+  | "Preparatory"
+  | "Committee"
+  | "Enquiry"
+  | "Ballot"
+  | "Approval"
+  | "PublishedStandard";
+
+type PipelineReport = {
+  fiscalYearId: string;
+  fiscalYear: { id: string; year: number; isActive: boolean };
+  summary: {
+    totalProjects: number;
+    pipelineCount: number;
+    publishedCount: number;
+    publishedTarget: number;
+    publishedProgressPct: number;
+    agingCount: number;
+  };
+  funnel: Array<{ stage: StandardsStage; label: string; index: number; count: number }>;
+  byTechnicalCommittee: Array<{
+    technicalCommitteeId: string | null;
+    code: string;
+    name: string;
+    pipelineCount: number;
+    publishedCount: number;
+    projectCount: number;
+    lastUpdatedAt: string | null;
+    lastUpdatedBy: string | null;
+  }>;
+  byDocumentType: Array<{ documentType: string; pipelineCount: number; publishedCount: number }>;
+  recentActivity: Array<{
+    id: string;
+    projectRef: string;
+    title: string | null;
+    documentType: string;
+    proceduralStage: StandardsStage;
+    technicalCommitteeCode: string | null;
+    updatedAt: string;
+    enteredByName: string;
+  }>;
+};
+
+type ActiveContext = {
+  fiscalYear: { id: string; year: number } | null;
+};
+
+const STAGE_SHORT: Record<StandardsStage, string> = {
+  Preliminary: "0",
+  Proposal: "1",
+  Preparatory: "2",
+  Committee: "3",
+  Enquiry: "4",
+  Ballot: "5",
+  Approval: "6",
+  PublishedStandard: "7"
+};
+
+const fmtDate = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export default function StandardsPipelinePage() {
+  const [fiscalYearId, setFiscalYearId] = useState<string | null>(null);
+  const [report, setReport] = useState<PipelineReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadReport = useCallback(async (fyId: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiJson<PipelineReport>(`/api/reports/standards-pipeline?fiscalYearId=${fyId}`);
+      setReport(data);
+    } catch (err) {
+      setReport(null);
+      setError(err instanceof Error ? err.message : "Failed to load standards pipeline report");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    apiJson<ActiveContext>("/api/ref/active-context")
+      .then((ctx) => {
+        if (ctx.fiscalYear?.id) {
+          setFiscalYearId(ctx.fiscalYear.id);
+          return loadReport(ctx.fiscalYear.id);
+        }
+        setError("No active fiscal year — set one in Setup hub");
+        setLoading(false);
+      })
+      .catch(() => {
+        setError("Failed to load active fiscal year");
+        setLoading(false);
+      });
+  }, [loadReport]);
+
+  const handleExportPdf = useCallback(() => {
+    if (!report) return;
+    downloadStandardsPipelinePdf({
+      fileName: `standards-pipeline-FY${report.fiscalYear.year}`,
+      metadata: {
+        title: "Standards pipeline report",
+        quarter: "Full fiscal year",
+        userName: "Organisation",
+        department: "Standards development",
+        strategicPeriod: "—",
+        fiscalYear: `FY ${report.fiscalYear.year}`
+      },
+      report
+    });
+  }, [report]);
+
+  const maxFunnel = Math.max(1, ...(report?.funnel.map((row) => row.count) ?? [1]));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Standards pipeline</h1>
+          <p className="mt-1 max-w-2xl text-sm text-slate-600">
+            Executive and TC oversight of standards development — stage funnel, committee totals, deliverable mix,
+            and FY published progress against corporate targets.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {report ? (
+            <ScorecardPdfExportButton
+              onExport={handleExportPdf}
+              documentTitle="Export standards pipeline PDF"
+            />
+          ) : null}
+          <Link
+            href="/staff"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+          >
+            Individual workspace
+          </Link>
+          <Link
+            href="/dashboard"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+          >
+            Performance dashboard
+          </Link>
+        </div>
+      </div>
+
+      {report ? (
+        <p className="text-sm text-slate-600">
+          Fiscal year <span className="font-semibold text-slate-900">FY {report.fiscalYear.year}</span>
+          {report.fiscalYear.isActive ? (
+            <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
+              Active
+            </span>
+          ) : null}
+        </p>
+      ) : null}
+
+      {error ? (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      ) : null}
+
+      {loading ? (
+        <p className="text-sm text-slate-500">Loading pipeline report…</p>
+      ) : report ? (
+        <>
+          <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: "In pipeline", value: report.summary.pipelineCount, sub: "Stages 0–6" },
+              { label: "Published (FY)", value: report.summary.publishedCount, sub: "Stage 7" },
+              {
+                label: "FY target progress",
+                value: `${report.summary.publishedProgressPct.toFixed(0)}%`,
+                sub: `${report.summary.publishedCount} / ${report.summary.publishedTarget} target`
+              },
+              { label: "Aging (>90d)", value: report.summary.agingCount, sub: "Non-published projects" }
+            ].map((card) => (
+              <div
+                key={card.label}
+                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+              >
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{card.label}</p>
+                <p className="mt-2 text-3xl font-semibold text-slate-900">{card.value}</p>
+                <p className="mt-1 text-xs text-slate-500">{card.sub}</p>
+              </div>
+            ))}
+          </section>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h2 className="text-sm font-semibold text-slate-900">Stage funnel</h2>
+              <p className="mt-1 text-xs text-slate-500">Count per procedural stage (0–7)</p>
+              <ul className="mt-4 space-y-3">
+                {report.funnel.map((row) => (
+                  <li key={row.stage} className="flex items-center gap-3">
+                    <span className="w-36 shrink-0 text-xs text-slate-600">{row.label}</span>
+                    <div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className={`h-full rounded-full ${
+                          row.stage === "PublishedStandard" ? "bg-emerald-500" : "bg-indigo-500"
+                        }`}
+                        style={{ width: `${(row.count / maxFunnel) * 100}%` }}
+                      />
+                    </div>
+                    <span className="w-8 text-right text-sm font-medium text-slate-900">{row.count}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h2 className="text-sm font-semibold text-slate-900">By document type</h2>
+              <p className="mt-1 text-xs text-slate-500">Pipeline vs published per deliverable type</p>
+              <div className="mt-4 overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+                      <th className="pb-2 pr-4 font-medium">Type</th>
+                      <th className="pb-2 pr-4 font-medium">Pipeline</th>
+                      <th className="pb-2 font-medium">Published</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.byDocumentType.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="py-4 text-slate-500">
+                          No standards projects recorded this FY.
+                        </td>
+                      </tr>
+                    ) : (
+                      report.byDocumentType.map((row) => (
+                        <tr key={row.documentType} className="border-b border-slate-100">
+                          <td className="py-2 pr-4 font-medium text-slate-800">{row.documentType}</td>
+                          <td className="py-2 pr-4 text-slate-700">{row.pipelineCount}</td>
+                          <td className="py-2 text-slate-700">{row.publishedCount}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="text-sm font-semibold text-slate-900">By technical committee</h2>
+            <p className="mt-1 text-xs text-slate-500">Pipeline and published totals with last SSOT update</p>
+            <div className="mt-4 overflow-x-auto">
+              <table className="min-w-full text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+                    <th className="pb-2 pr-4 font-medium">TC</th>
+                    <th className="pb-2 pr-4 font-medium">Name</th>
+                    <th className="pb-2 pr-4 font-medium">Pipeline</th>
+                    <th className="pb-2 pr-4 font-medium">Published</th>
+                    <th className="pb-2 pr-4 font-medium">Projects</th>
+                    <th className="pb-2 font-medium">Last updated</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.byTechnicalCommittee.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-4 text-slate-500">
+                        No committee assignments yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    report.byTechnicalCommittee.map((row) => (
+                      <tr key={row.code} className="border-b border-slate-100">
+                        <td className="py-2 pr-4 font-mono text-xs font-semibold text-indigo-800">{row.code}</td>
+                        <td className="py-2 pr-4 text-slate-800">{row.name}</td>
+                        <td className="py-2 pr-4 text-slate-700">{row.pipelineCount}</td>
+                        <td className="py-2 pr-4 text-slate-700">{row.publishedCount}</td>
+                        <td className="py-2 pr-4 text-slate-700">{row.projectCount}</td>
+                        <td className="py-2 text-xs text-slate-600">
+                          {row.lastUpdatedAt ? (
+                            <>
+                              {fmtDate(row.lastUpdatedAt)}
+                              {row.lastUpdatedBy ? ` · ${row.lastUpdatedBy}` : ""}
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="text-sm font-semibold text-slate-900">Recent activity</h2>
+            <p className="mt-1 text-xs text-slate-500">Latest standards register updates (SSOT)</p>
+            <div className="mt-4 overflow-x-auto">
+              <table className="min-w-full text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+                    <th className="pb-2 pr-4 font-medium">Ref</th>
+                    <th className="pb-2 pr-4 font-medium">Title</th>
+                    <th className="pb-2 pr-4 font-medium">Type</th>
+                    <th className="pb-2 pr-4 font-medium">Stage</th>
+                    <th className="pb-2 pr-4 font-medium">TC</th>
+                    <th className="pb-2 pr-4 font-medium">Updated by</th>
+                    <th className="pb-2 font-medium">When</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.recentActivity.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-4 text-slate-500">
+                        No recent updates.
+                      </td>
+                    </tr>
+                  ) : (
+                    report.recentActivity.map((row) => (
+                      <tr key={row.id} className="border-b border-slate-100">
+                        <td className="py-2 pr-4 font-mono text-xs text-slate-800">{row.projectRef}</td>
+                        <td className="py-2 pr-4 text-slate-800">{row.title ?? "—"}</td>
+                        <td className="py-2 pr-4 text-slate-700">{row.documentType}</td>
+                        <td className="py-2 pr-4 text-slate-700">
+                          {STAGE_SHORT[row.proceduralStage]} — {row.proceduralStage}
+                        </td>
+                        <td className="py-2 pr-4 font-mono text-xs text-slate-600">
+                          {row.technicalCommitteeCode ?? "—"}
+                        </td>
+                        <td className="py-2 pr-4 text-slate-700">{row.enteredByName}</td>
+                        <td className="py-2 text-xs text-slate-600">{fmtDate(row.updatedAt)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : null}
+
+      {fiscalYearId && !loading && !report && !error ? (
+        <p className="text-sm text-slate-500">No pipeline data for the selected fiscal year.</p>
+      ) : null}
+    </div>
+  );
+}

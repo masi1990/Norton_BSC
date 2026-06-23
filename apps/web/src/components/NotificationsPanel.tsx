@@ -20,7 +20,8 @@ export type AppNotificationType =
   | "ScorecardApproved"
   | "ActPerformanceManagerSubmitted"
   | "ActPerformanceCeoApproved"
-  | "ActPerformanceReturnedForAmendments";
+  | "ActPerformanceReturnedForAmendments"
+  | "StandardsProgressUpdated";
 
 export type AppNotification = {
   id: string;
@@ -60,7 +61,8 @@ const TYPE_LABEL: Record<AppNotificationType, string> = {
   ScorecardApproved: "KPI approved",
   ActPerformanceManagerSubmitted: "Decision awaiting CEO",
   ActPerformanceCeoApproved: "Performance adopted",
-  ActPerformanceReturnedForAmendments: "Decision returned"
+  ActPerformanceReturnedForAmendments: "Decision returned",
+  StandardsProgressUpdated: "Standards synced"
 };
 
 const STAGE_LABEL: Record<NotificationStage, string> = {
@@ -93,7 +95,8 @@ const TYPE_STYLE: Record<AppNotificationType, string> = {
   ScorecardApproved: "bg-green-100 text-green-900",
   ActPerformanceManagerSubmitted: "bg-amber-100 text-amber-900",
   ActPerformanceCeoApproved: "bg-emerald-100 text-emerald-900",
-  ActPerformanceReturnedForAmendments: "bg-orange-100 text-orange-900"
+  ActPerformanceReturnedForAmendments: "bg-orange-100 text-orange-900",
+  StandardsProgressUpdated: "bg-sky-100 text-sky-900"
 };
 
 const CARD_SIGNATURE_TYPES = new Set<AppNotificationType>([
@@ -140,6 +143,9 @@ function notificationActionLink(item: AppNotification): { href: string; label: s
       return { href: "/staff/check", label: "View moderated scorecard" };
     }
     return { href: "/staff", label: "View scorecard" };
+  }
+  if (item.departmentKpiId && item.type === "StandardsProgressUpdated") {
+    return { href: "/staff", label: "View synced scorecard" };
   }
   if (item.reviewId || item.scorecardId) {
     return { href: "/staff", label: "View scorecard" };

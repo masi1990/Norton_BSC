@@ -72,6 +72,7 @@ describe("MVP flow", () => {
       .patch(`/api/scorecards/${scorecard.id}/months`)
       .set({ "x-user-id": user.body.id, "x-user-role": "Employee" })
       .send({
+        version: 1,
         month1: 10,
         month2: 15,
         month3: 5,

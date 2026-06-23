@@ -2,7 +2,7 @@ import "express-async-errors";
 import path from "node:path";
 import express, { type Request } from "express";
 import cors from "cors";
-import { KpiApplicabilityScope, KpiAggregationMode, Measure, Prisma, ScorecardStatus, StaffScorecardTier, type IndividualScorecardSelfAssessment } from "@prisma/client";
+import { KpiApplicabilityScope, KpiAggregationMode, Measure, Prisma, ScorecardStatus, StaffScorecardTier, StandardsKpiKind, StandardsStage, StandardsStudyStatus, FundingPartner, type IndividualScorecardSelfAssessment } from "@prisma/client";
 import { ZodError, z } from "zod";
 import { prisma } from "./prisma.js";
 import {
@@ -32,6 +32,26 @@ import {
   validateReportingManagerAssignment,
   validateReviewingManagerAssignment
 } from "./kpiAggregationMode.js";
+import {
+  validateStandardsKpiConfig,
+  validateTechnicalCommitteeManager
+} from "./standardsKpi.js";
+import {
+  assertStandardsLineEditor,
+  loadStandardsTcLineContext,
+  saveStandardsTcLineProgress
+} from "./standardsSync.js";
+import { buildStandardsPipelineReport, canViewStandardsPipeline } from "./standardsPipelineReport.js";
+import {
+  repairStandardsSsotDrift,
+  runScorecardSsotReconciliation
+} from "./scorecardReconciliation.js";
+import { syncAssignmentSnapshotsToScorecards } from "./scorecardSnapshotSync.js";
+import {
+  buildModeratedMonthsFromPatch,
+  patchModeratedScorecardMonths,
+  patchSelfScorecardMonths
+} from "./scorecardPatch.js";
 import {
   isSharedOutcomeLine,
   validateTargetPartition
@@ -83,7 +103,8 @@ import {
   monthsToUpdateData,
   officialScorecardSnapshot,
   recalculateScorecardRow,
-  recalculateModeratedScorecardRow,
+  ScorecardLockedError,
+  ScorecardVersionConflictError,
   scorecardToModeratedMonths,
   scorecardToMonths,
   type PerformanceSignal
@@ -123,7 +144,8 @@ import {
   notifyReviewCreated,
   notifyReviewStatusChanged,
   notifyReviewUpdated,
-  notifyScorecardStatusTransition
+  notifyScorecardStatusTransition,
+  notifyStandardsProgressUpdated
 } from "./notifications.js";
 import {
   listIndividualCardSignaturesForReview,
@@ -408,6 +430,11 @@ const corporateKpiInputSchema = kpiSchema.extend({
   responsibleUserIds: z.array(z.string().min(1)).optional().default([]),
   useCanonicalFinancialValues: z.boolean().optional(),
   aggregationMode: z.nativeEnum(KpiAggregationMode).optional(),
+  isStandardsKpi: z.boolean().optional(),
+  standardsKpiKind: z.nativeEnum(StandardsKpiKind).optional(),
+  technicalCommitteeId: z.union([z.string().min(1), z.null()]).optional(),
+  parentCorporateKpiId: z.union([z.string().min(1), z.null()]).optional(),
+  programmeScope: z.union([z.string().min(1), z.null()]).optional(),
   /** When true (default), create/update department scorecard rows for all departments in scope */
   autoExpandDepartments: z.boolean().optional().default(true),
   /** If set, also create a strategy-hierarchy strategic KPI row linked to this corporate line */
@@ -431,6 +458,32 @@ const corporateKpiRiskSchema = z.object({
   title: z.string().min(1),
   details: z.string().optional(),
   sortOrder: z.number().int().optional()
+});
+
+const technicalCommitteeSchema = z.object({
+  code: z.string().min(1),
+  name: z.string().min(1),
+  tcManagerUserId: z.union([z.string().min(1), z.null()]).optional()
+});
+
+const technicalCommitteePatchSchema = technicalCommitteeSchema.partial();
+
+const standardsProgressProjectSchema = z.object({
+  projectRef: z.string().min(1),
+  documentType: z.string().min(1),
+  proceduralStage: z.nativeEnum(StandardsStage),
+  title: z.string().optional().nullable(),
+  technicalCommitteeId: z.union([z.string().min(1), z.null()]).optional(),
+  sectorId: z.union([z.string().min(1), z.null()]).optional(),
+  fundingPartner: z.nativeEnum(FundingPartner).optional().nullable(),
+  studyStatus: z.nativeEnum(StandardsStudyStatus).optional().nullable(),
+  publishedAt: z.string().datetime().optional().nullable(),
+  delete: z.boolean().optional()
+});
+
+const standardsProgressPutSchema = z.object({
+  fiscalYearId: z.string().min(1),
+  projects: z.array(standardsProgressProjectSchema)
 });
 
 const syncCorporateKpiApplicableDepartments = async (
@@ -684,6 +737,8 @@ const rollupCorporateKpiWeightFromInitiatives = async (corporateKpiId: string) =
 const corporateKpiInclude = {
   fiscalYear: true,
   owningDepartment: true,
+  technicalCommittee: { include: { tcManager: { select: { id: true, name: true, email: true } } } },
+  parentCorporateKpi: { select: { id: true, title: true, specificObjective: true } },
   applicableDepartments: { include: { department: true } },
   responsibleUsers: { include: { user: { select: { id: true, name: true, email: true } } } },
   initiatives: {
@@ -1392,7 +1447,10 @@ app.get(
     const query = z
       .object({ fiscalYearId: z.string().min(1) })
       .parse(req.query);
-    const targetUser = await prisma.user.findUnique({ where: { id: req.params.id } });
+    const targetUser = await prisma.user.findUnique({
+      where: { id: req.params.id },
+      include: { reportingManager: { select: { id: true, name: true } } }
+    });
     if (!targetUser) {
       res.status(404).json({ error: "User not found" });
       return;
@@ -1405,6 +1463,7 @@ app.get(
     const rows = await prisma.individualKPICascaded.findMany({
       where: { userId: targetUser.id, fiscalYearId: query.fiscalYearId, isActive: true },
       include: {
+        reviewingManager: { select: { id: true, name: true } },
         departmentKpi: {
           include: {
             corporateKpi: {
@@ -1459,7 +1518,11 @@ app.get(
         name: targetUser.name,
         email: targetUser.email,
         role: targetUserRole ? normalizeRoleName(targetUserRole.name) : null,
-        staffScorecardTier: targetUser.staffScorecardTier
+        staffScorecardTier: targetUser.staffScorecardTier,
+        reportingManagerUserId: targetUser.reportingManagerUserId,
+        reportingManager: targetUser.reportingManager
+          ? { id: targetUser.reportingManager.id, name: targetUser.reportingManager.name }
+          : null
       },
       staffScorecardTier: targetUser.staffScorecardTier,
       targetPerspectiveWeights: targetMap,
@@ -1475,6 +1538,11 @@ app.get(
           weight: r.weight,
           targetOutput: r.targetOutput,
           isProcessOwner: r.isProcessOwner,
+          reviewingManagerUserId: r.reviewingManagerUserId,
+          reviewingManager: r.reviewingManager
+            ? { id: r.reviewingManager.id, name: r.reviewingManager.name }
+            : null,
+          aggregationMode: corp.aggregationMode,
           perspective: corp.perspective,
           measure: corp.measure,
           department: r.departmentKpi.department.name,
@@ -1578,18 +1646,24 @@ app.put(
             targetOutput: nextTarget
           }
         });
-        await tx.individualScorecardSelfAssessment.upsert({
-          where: { individualKpiId: item.id },
-          create: {
-            individualKpiId: item.id,
-            weight: item.weight,
-            targetOutput: nextTarget
-          },
-          update: {
-            weight: item.weight,
-            targetOutput: nextTarget
-          }
+        const existingScorecard = await tx.individualScorecardSelfAssessment.findUnique({
+          where: { individualKpiId: item.id }
         });
+        if (!existingScorecard) {
+          await tx.individualScorecardSelfAssessment.create({
+            data: {
+              individualKpiId: item.id,
+              weight: item.weight,
+              targetOutput: nextTarget
+            }
+          });
+        } else {
+          await syncAssignmentSnapshotsToScorecards(tx, {
+            individualKpiIds: [item.id],
+            weight: item.weight,
+            targetOutput: nextTarget
+          });
+        }
       }
     });
 
@@ -2065,6 +2139,84 @@ app.get(
   res.json(rows);
   }
 );
+
+app.get(
+  "/api/ref/technical-committees",
+  requireUser,
+  requireRole([...STANDARD_APP_ROLES]),
+  async (_req, res) => {
+    const rows = await prisma.technicalCommittee.findMany({
+      orderBy: { code: "asc" },
+      include: { tcManager: { select: { id: true, name: true, email: true } } }
+    });
+    res.json(rows);
+  }
+);
+
+app.post("/api/ref/technical-committees", requireManagerPlus, async (req, res) => {
+  const data = technicalCommitteeSchema.parse(req.body);
+  const managerCheck = await validateTechnicalCommitteeManager(data.tcManagerUserId);
+  if (!managerCheck.ok) {
+    res.status(400).json({ error: managerCheck.error });
+    return;
+  }
+  const created = await prisma.technicalCommittee.create({
+    data: {
+      code: data.code.trim(),
+      name: data.name.trim(),
+      tcManagerUserId: data.tcManagerUserId ?? null
+    },
+    include: { tcManager: { select: { id: true, name: true, email: true } } }
+  });
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "create",
+    entityType: "TechnicalCommittee",
+    entityId: created.id,
+    after: created,
+    source: req.path
+  });
+  res.status(201).json(created);
+});
+
+app.patch("/api/ref/technical-committees/:id", requireManagerPlus, async (req, res) => {
+  const data = technicalCommitteePatchSchema.parse(req.body);
+  const before = await prisma.technicalCommittee.findUnique({ where: { id: req.params.id } });
+  if (!before) {
+    res.status(404).json({ error: "Technical committee not found" });
+    return;
+  }
+  if (data.tcManagerUserId !== undefined) {
+    const managerCheck = await validateTechnicalCommitteeManager(data.tcManagerUserId);
+    if (!managerCheck.ok) {
+      res.status(400).json({ error: managerCheck.error });
+      return;
+    }
+  }
+  const updated = await prisma.technicalCommittee.update({
+    where: { id: before.id },
+    data: {
+      ...(data.code !== undefined ? { code: data.code.trim() } : {}),
+      ...(data.name !== undefined ? { name: data.name.trim() } : {}),
+      ...(data.tcManagerUserId !== undefined ? { tcManagerUserId: data.tcManagerUserId } : {})
+    },
+    include: { tcManager: { select: { id: true, name: true, email: true } } }
+  });
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "update",
+    entityType: "TechnicalCommittee",
+    entityId: updated.id,
+    before,
+    after: updated,
+    source: req.path
+  });
+  res.json(updated);
+});
 
 app.get(
   "/api/ref/fiscal-years",
@@ -3072,6 +3224,17 @@ app.post("/api/kpis/corporate", requireManagerPlus, async (req, res) => {
       return;
     }
   }
+  const isStandardsKpi = rest.isStandardsKpi ?? false;
+  const standardsCheck = await validateStandardsKpiConfig({
+    isStandardsKpi,
+    standardsKpiKind: rest.standardsKpiKind ?? null,
+    technicalCommitteeId: rest.technicalCommitteeId ?? null,
+    parentCorporateKpiId: rest.parentCorporateKpiId ?? null
+  });
+  if (!standardsCheck.ok) {
+    res.status(400).json({ error: standardsCheck.error });
+    return;
+  }
   const data: Parameters<typeof prisma.corporateKPI.create>[0]["data"] = {
     title: rest.title,
     srNo: rest.srNo?.trim() || null,
@@ -3084,9 +3247,15 @@ app.post("/api/kpis/corporate", requireManagerPlus, async (req, res) => {
     fiscalYearId: rest.fiscalYearId,
     applicabilityScope: scope,
     useCanonicalFinancialValues: rest.useCanonicalFinancialValues ?? false,
+    isStandardsKpi,
+    standardsKpiKind: isStandardsKpi ? (rest.standardsKpiKind ?? null) : null,
+    technicalCommitteeId: rest.technicalCommitteeId ?? null,
+    parentCorporateKpiId: rest.parentCorporateKpiId ?? null,
+    programmeScope: rest.programmeScope ?? null,
     aggregationMode: resolveCorporateAggregationMode({
       aggregationMode: rest.aggregationMode,
-      useCanonicalFinancialValues: rest.useCanonicalFinancialValues ?? false
+      useCanonicalFinancialValues: rest.useCanonicalFinancialValues ?? false,
+      isStandardsKpi
     }),
     owningDepartmentId: rest.owningDepartmentId === null ? null : rest.owningDepartmentId
   };
@@ -3604,12 +3773,40 @@ app.patch("/api/kpis/corporate/:id", requireManagerPlus, async (req, res) => {
         k !== "responsibleUserIds"
     )
   ) as Record<string, unknown>;
-  if (payload.useCanonicalFinancialValues !== undefined || payload.aggregationMode !== undefined) {
+  const nextIsStandardsKpi = (payload.isStandardsKpi ?? before.isStandardsKpi) as boolean;
+  const standardsCheck = await validateStandardsKpiConfig({
+    isStandardsKpi: nextIsStandardsKpi,
+    standardsKpiKind:
+      payload.standardsKpiKind !== undefined
+        ? payload.standardsKpiKind
+        : before.standardsKpiKind,
+    technicalCommitteeId:
+      payload.technicalCommitteeId !== undefined
+        ? payload.technicalCommitteeId
+        : before.technicalCommitteeId,
+    parentCorporateKpiId:
+      payload.parentCorporateKpiId !== undefined
+        ? payload.parentCorporateKpiId
+        : before.parentCorporateKpiId
+  });
+  if (!standardsCheck.ok) {
+    res.status(400).json({ error: standardsCheck.error });
+    return;
+  }
+  if (
+    payload.useCanonicalFinancialValues !== undefined ||
+    payload.aggregationMode !== undefined ||
+    payload.isStandardsKpi !== undefined
+  ) {
     data.aggregationMode = resolveCorporateAggregationMode({
       aggregationMode: (payload.aggregationMode ?? before.aggregationMode) as KpiAggregationMode,
       useCanonicalFinancialValues:
-        payload.useCanonicalFinancialValues ?? before.useCanonicalFinancialValues
+        payload.useCanonicalFinancialValues ?? before.useCanonicalFinancialValues,
+      isStandardsKpi: nextIsStandardsKpi
     });
+  }
+  if (payload.isStandardsKpi === false) {
+    data.standardsKpiKind = null;
   }
   if (Object.keys(data).length > 0) {
     try {
@@ -3940,9 +4137,10 @@ app.post(
           });
           scorecardsTouched += 1;
         } else {
-          await prisma.individualScorecardSelfAssessment.update({
-            where: { id: existingScorecard.id },
-            data: { targetOutput: assignment.targetOutput, weight: assignment.weight }
+          await syncAssignmentSnapshotsToScorecards(prisma, {
+            individualKpiIds: [assignment.id],
+            targetOutput: assignment.targetOutput,
+            weight: assignment.weight
           });
           scorecardsTouched += 1;
         }
@@ -4010,22 +4208,29 @@ app.patch(
     const nextWeight = body.weight ?? before.weight;
     const nextTarget = body.targetOutput ?? before.targetOutput;
     const nextProcess = body.isProcessOwner ?? before.isProcessOwner;
-    const lineRows = [
-      ...others.map((r) => ({
-        perspective: r.departmentKpi.corporateKpi.perspective,
-        weight: r.weight
-      })),
-      {
-        perspective: before.departmentKpi.corporateKpi.perspective,
-        weight: nextWeight
+    const reviewerOnlyPatch =
+      body.reviewingManagerUserId !== undefined &&
+      body.weight === undefined &&
+      body.targetOutput === undefined &&
+      body.isProcessOwner === undefined;
+    if (!reviewerOnlyPatch) {
+      const lineRows = [
+        ...others.map((r) => ({
+          perspective: r.departmentKpi.corporateKpi.perspective,
+          weight: r.weight
+        })),
+        {
+          perspective: before.departmentKpi.corporateKpi.perspective,
+          weight: nextWeight
+        }
+      ];
+      const sums = sumWeightsByPerspective(lineRows);
+      const total = lineRows.reduce((s, r) => s + r.weight, 0);
+      const validation = validatePerspectiveAssignmentWeights(sums, total, before.user.staffScorecardTier);
+      if (!validation.ok) {
+        res.status(400).json({ error: "Perspective weight policy not met", details: validation.errors });
+        return;
       }
-    ];
-    const sums = sumWeightsByPerspective(lineRows);
-    const total = lineRows.reduce((s, r) => s + r.weight, 0);
-    const validation = validatePerspectiveAssignmentWeights(sums, total, before.user.staffScorecardTier);
-    if (!validation.ok) {
-      res.status(400).json({ error: "Perspective weight policy not met", details: validation.errors });
-      return;
     }
     if (body.reviewingManagerUserId !== undefined) {
       const reviewerCheck = await validateReviewingManagerAssignment(body.reviewingManagerUserId);
@@ -4079,11 +4284,16 @@ app.patch(
         ...(body.reviewingManagerUserId !== undefined
           ? { reviewingManagerUserId: body.reviewingManagerUserId }
           : {})
+      },
+      include: {
+        reviewingManager: { select: { id: true, name: true } },
+        user: { select: { id: true, name: true, reportingManagerUserId: true } }
       }
     });
-    await prisma.individualScorecardSelfAssessment.updateMany({
-      where: { individualKpiId: before.id },
-      data: { weight: nextWeight, targetOutput: nextTarget }
+    await syncAssignmentSnapshotsToScorecards(prisma, {
+      individualKpiIds: [before.id],
+      weight: nextWeight,
+      targetOutput: nextTarget
     });
     await writeAudit({
       prisma,
@@ -4106,6 +4316,7 @@ app.patch(
   async (req, res) => {
   const parsed = z
     .object({
+      version: z.number().int().positive().optional(),
       month1: z.number().optional(),
       month2: z.number().optional(),
       month3: z.number().optional(),
@@ -4121,6 +4332,17 @@ app.patch(
       narrative: z.string().optional()
     })
     .parse(req.body);
+  const ifMatch = req.header("if-match");
+  let versionFromHeader: number | undefined;
+  if (ifMatch) {
+    const match = /^W\/"(\d+)"$/.exec(ifMatch.trim());
+    if (match) versionFromHeader = Number(match[1]);
+  }
+  const clientVersion = parsed.version ?? versionFromHeader;
+  if (clientVersion === undefined) {
+    res.status(400).json({ error: "version is required (body.version or If-Match: W/\"{version}\")" });
+    return;
+  }
   const before = await prisma.individualScorecardSelfAssessment.findUnique({
     where: { id: req.params.id },
     include: { individualKpi: { include: { departmentKpi: { include: { corporateKpi: true } } } } }
@@ -4134,7 +4356,7 @@ app.patch(
     return;
   }
   if (before.status === "Locked") {
-    res.status(409).json({ error: "Locked scorecards cannot be edited" });
+    res.status(409).json({ error: "Locked scorecards cannot be edited", code: "SCORECARD_LOCKED" });
     return;
   }
   const corp = before.individualKpi.departmentKpi.corporateKpi;
@@ -4148,34 +4370,46 @@ app.patch(
     });
     return;
   }
-  let data = { ...parsed } as Record<string, number | string | undefined>;
+  const monthPatches = Object.fromEntries(
+    ([
+      "month1", "month2", "month3", "month4", "month5", "month6",
+      "month7", "month8", "month9", "month10", "month11", "month12"
+    ] as const).map((key) => [key, parsed[key]])
+  ) as Record<string, number | undefined>;
+  let financialOverrides: Record<string, number> | undefined;
   if (corp.useCanonicalFinancialValues) {
+    financialOverrides = {};
     const fvs = await prisma.financialKPIValue.findMany({
       where: { corporateKpiId: corp.id }
     });
     for (const fv of normalizeFinancialMonths(fvs)) {
-      const key = `month${fv.month}` as const;
-      data[key] = fv.value;
+      financialOverrides[`month${fv.month}`] = fv.value;
     }
   }
-  const mergedMonths = scorecardToMonths(before);
-  for (const key of [
-    "month1", "month2", "month3", "month4", "month5", "month6",
-    "month7", "month8", "month9", "month10", "month11", "month12"
-  ] as const) {
-    if (typeof data[key] === "number") {
-      mergedMonths[Number(key.replace("month", "")) - 1] = data[key] as number;
+  const measure = corp.measure;
+
+  let calculated;
+  try {
+    calculated = await patchSelfScorecardMonths({
+      scorecardId: req.params.id,
+      clientVersion,
+      monthPatches,
+      financialOverrides,
+      narrative: parsed.narrative,
+      measure,
+      currentStatus: before.status
+    });
+  } catch (error) {
+    if (error instanceof ScorecardVersionConflictError) {
+      res.status(409).json({ error: error.message, code: error.code });
+      return;
     }
+    if (error instanceof ScorecardLockedError) {
+      res.status(409).json({ error: error.message, code: error.code });
+      return;
+    }
+    throw error;
   }
-
-  const measure = before.individualKpi.departmentKpi.corporateKpi.measure;
-
-  const calculated = await recalculateScorecardRow(
-    req.params.id,
-    mergedMonths,
-    measure,
-    before.status
-  );
   await writeAudit({
     prisma,
     actorId: req.user?.id,
@@ -4195,6 +4429,115 @@ app.patch(
   );
   res.json(calculated);
 });
+
+app.get(
+  "/api/standards/tc-lines/:departmentKpiId/progress",
+  requireUser,
+  requireRole([...STANDARD_APP_ROLES]),
+  async (req, res) => {
+    const query = z.object({ fiscalYearId: z.string().min(1) }).parse(req.query);
+    const ctx = await loadStandardsTcLineContext(req.params.departmentKpiId, query.fiscalYearId);
+    if (!ctx.ok) {
+      res.status(ctx.status).json({ error: ctx.error });
+      return;
+    }
+    const onLine = ctx.assignments.some((row) => row.userId === req.user!.id);
+    const elevated = req.user!.role === "SystemAdmin" || req.user!.role === "CEO";
+    if (!onLine && !elevated) {
+      res.status(403).json({ error: "You are not assigned to this KPI line" });
+      return;
+    }
+    const ownerAssignment = ctx.assignments.find((row) => row.isProcessOwner);
+    const canEdit =
+      elevated ||
+      ctx.assignments.some((row) => row.userId === req.user!.id && row.isProcessOwner);
+    const lastProject = ctx.projects[0];
+    res.json({
+      departmentKpiId: req.params.departmentKpiId,
+      fiscalYearId: query.fiscalYearId,
+      kpiTitle: ctx.kpiTitle,
+      targetOutput: ownerAssignment?.targetOutput ?? ctx.departmentKpi.targetOutput,
+      isStandardsKpi: true,
+      standardsKpiKind: ctx.corp.standardsKpiKind,
+      aggregationMode: ctx.corp.aggregationMode,
+      technicalCommittee: ctx.corp.technicalCommittee
+        ? {
+            id: ctx.corp.technicalCommittee.id,
+            code: ctx.corp.technicalCommittee.code,
+            name: ctx.corp.technicalCommittee.name
+          }
+        : null,
+      canEdit,
+      assigneeCount: ctx.assignments.length,
+      lastUpdatedAt: lastProject?.updatedAt ?? null,
+      lastUpdatedBy: lastProject?.enteredBy ?? null,
+      projects: ctx.projects
+    });
+  }
+);
+
+app.put(
+  "/api/standards/tc-lines/:departmentKpiId/progress",
+  requireUser,
+  requireRole([...STANDARD_APP_ROLES]),
+  async (req, res) => {
+    const body = standardsProgressPutSchema.parse(req.body);
+    const editor = await assertStandardsLineEditor(
+      req.params.departmentKpiId,
+      body.fiscalYearId,
+      req.user!.id,
+      req.user!.role
+    );
+    if (!editor.ok) {
+      res.status(editor.status).json({ error: editor.error });
+      return;
+    }
+    const result = await saveStandardsTcLineProgress({
+      departmentKpiId: req.params.departmentKpiId,
+      fiscalYearId: body.fiscalYearId,
+      enteredByUserId: req.user!.id,
+      projects: body.projects
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await writeAudit({
+      prisma,
+      actorId: req.user?.id,
+      actorRole: req.user?.role,
+      action: "upsert",
+      entityType: "StandardsProjectProgress",
+      entityId: req.params.departmentKpiId,
+      after: {
+        fiscalYearId: body.fiscalYearId,
+        projectCount: result.projects.length,
+        syncedScorecardIds: result.syncedScorecardIds
+      },
+      source: req.path
+    });
+    const lineCtx = await loadStandardsTcLineContext(req.params.departmentKpiId, body.fiscalYearId);
+    if (lineCtx.ok) {
+      await notifyStandardsProgressUpdated({
+        departmentKpiId: req.params.departmentKpiId,
+        fiscalYearId: body.fiscalYearId,
+        actorId: req.user!.id,
+        kpiTitle: lineCtx.kpiTitle,
+        assigneeCount: result.assigneeCount
+      });
+    }
+    res.json({
+      departmentKpiId: req.params.departmentKpiId,
+      fiscalYearId: body.fiscalYearId,
+      syncedScorecardIds: result.syncedScorecardIds,
+      months: result.months,
+      assigneeCount: result.assigneeCount,
+      lastUpdatedAt: result.lastUpdatedAt,
+      lastUpdatedBy: result.lastUpdatedBy,
+      projects: result.projects
+    });
+  }
+);
 
 app.get(
   "/api/scorecards/grid",
@@ -5070,6 +5413,7 @@ app.patch(
   async (req, res) => {
     const parsed = z
       .object({
+        version: z.number().int().positive().optional(),
         month1: z.number().optional(),
         month2: z.number().optional(),
         month3: z.number().optional(),
@@ -5086,6 +5430,17 @@ app.patch(
         copyFromSelf: z.boolean().optional()
       })
       .parse(req.body);
+    const ifMatch = req.header("if-match");
+    let versionFromHeader: number | undefined;
+    if (ifMatch) {
+      const match = /^W\/"(\d+)"$/.exec(ifMatch.trim());
+      if (match) versionFromHeader = Number(match[1]);
+    }
+    const clientVersion = parsed.version ?? versionFromHeader;
+    if (clientVersion === undefined) {
+      res.status(400).json({ error: "version is required (body.version or If-Match: W/\"{version}\")" });
+      return;
+    }
     const before = await prisma.individualScorecardSelfAssessment.findUnique({
       where: { id: req.params.scorecardId },
       include: {
@@ -5107,40 +5462,31 @@ app.patch(
       return;
     }
     const measure = before.individualKpi.departmentKpi.corporateKpi.measure;
-    let mergedMonths: number[];
-    if (parsed.copyFromSelf) {
-      mergedMonths = scorecardToMonths(before);
-    } else {
-      mergedMonths = scorecardToModeratedMonths(before, { fallbackToSelf: true });
-      for (const key of [
-        "month1", "month2", "month3", "month4", "month5", "month6",
-        "month7", "month8", "month9", "month10", "month11", "month12"
-      ] as const) {
-        if (typeof parsed[key] === "number") {
-          mergedMonths[Number(key.replace("month", "")) - 1] = parsed[key] as number;
-        }
+    const mergedMonths = buildModeratedMonthsFromPatch(before, parsed);
+    let calculated;
+    try {
+      calculated = await patchModeratedScorecardMonths({
+        scorecardId: req.params.scorecardId,
+        clientVersion,
+        mergedMonths,
+        measure,
+        currentStatus: before.status,
+        moderatedWeight: parsed.moderatedWeight,
+        moderatedById: req.user!.id
+      });
+    } catch (error) {
+      if (error instanceof ScorecardVersionConflictError) {
+        res.status(409).json({ error: error.message, code: error.code });
+        return;
       }
+      if (error instanceof ScorecardLockedError) {
+        res.status(409).json({ error: error.message, code: error.code });
+        return;
+      }
+      throw error;
     }
-    const calculated = await recalculateModeratedScorecardRow(
-      req.params.scorecardId,
-      mergedMonths,
-      measure,
-      before.status
-    );
-    const updateData: {
-      moderatedWeight?: number;
-      moderatedById: string;
-      moderatedAt: Date;
-    } = {
-      moderatedById: req.user!.id,
-      moderatedAt: new Date()
-    };
-    if (typeof parsed.moderatedWeight === "number") {
-      updateData.moderatedWeight = parsed.moderatedWeight;
-    }
-    const updated = await prisma.individualScorecardSelfAssessment.update({
+    const updated = await prisma.individualScorecardSelfAssessment.findUniqueOrThrow({
       where: { id: calculated.id },
-      data: updateData,
       include: { moderatedBy: true }
     });
     await writeAudit({
@@ -5199,15 +5545,25 @@ app.post(
         const mergedMonths = payload.copyFromSelf
           ? scorecardToMonths(before)
           : scorecardToModeratedMonths(before, { fallbackToSelf: true });
-        const calculated = await recalculateModeratedScorecardRow(
-          scorecardId,
-          mergedMonths,
-          measure,
-          before.status
-        );
-        const updated = await prisma.individualScorecardSelfAssessment.update({
+        let calculated;
+        try {
+          calculated = await patchModeratedScorecardMonths({
+            scorecardId,
+            clientVersion: before.version,
+            mergedMonths,
+            measure,
+            currentStatus: before.status,
+            moderatedById: req.user!.id
+          });
+        } catch (error) {
+          if (error instanceof ScorecardVersionConflictError) {
+            results.push({ scorecardId, ok: false, error: error.message });
+            continue;
+          }
+          throw error;
+        }
+        const updated = await prisma.individualScorecardSelfAssessment.findUniqueOrThrow({
           where: { id: calculated.id },
-          data: { moderatedById: req.user!.id, moderatedAt: new Date() },
           include: { moderatedBy: true }
         });
         await writeAudit({
@@ -5430,6 +5786,7 @@ app.get("/api/moderation/performance-overview", requireManagerPlus, async (req, 
 
       return {
         scorecardId: row.id,
+        version: row.version,
         status: row.status,
         userId: row.individualKpi.userId,
         userName: row.individualKpi.user.name,
@@ -6176,6 +6533,17 @@ app.get("/api/reports/performance-dashboard", requireUser, requireExecutiveView,
             isActive: true,
             ...(query.departmentId ? { departmentKpi: { departmentId: query.departmentId } } : {})
           }
+        },
+        include: {
+          individualKpi: {
+            include: {
+              departmentKpi: {
+                include: {
+                  corporateKpi: { select: { measure: true } }
+                }
+              }
+            }
+          }
         }
       });
       const moderated = rows.filter((row) => MODERATED_STATUSES.includes(row.status));
@@ -6853,6 +7221,55 @@ app.get("/api/reports/strategy-dashboard", requireUser, requireExecutiveView, as
       }))
       .sort((a, b) => b.scorecards - a.scorecards || a.department.localeCompare(b.department))
   });
+});
+
+app.get("/api/reports/standards-pipeline", requireUser, requireRole([...STANDARD_APP_ROLES]), async (req, res) => {
+  const query = z.object({ fiscalYearId: z.string().min(1) }).parse(req.query);
+  const allowed = await canViewStandardsPipeline(req.user!.id, req.user!.role);
+  if (!allowed) {
+    res.status(403).json({ error: "You do not have access to the standards pipeline report" });
+    return;
+  }
+  const report = await buildStandardsPipelineReport(query.fiscalYearId);
+  if (!report) {
+    res.status(404).json({ error: "Fiscal year not found" });
+    return;
+  }
+  res.json(report);
+});
+
+app.get("/api/admin/reconciliation/scorecard-ssot", requireUser, requireExecutiveView, async (req, res) => {
+  const query = z.object({ fiscalYearId: z.string().min(1) }).parse(req.query);
+  const report = await runScorecardSsotReconciliation(query.fiscalYearId);
+  if (!report) {
+    res.status(404).json({ error: "Fiscal year not found" });
+    return;
+  }
+  res.json(report);
+});
+
+app.post("/api/admin/reconciliation/scorecard-ssot/repair", requireUser, requireExecutiveView, async (req, res) => {
+  const body = z
+    .object({
+      fiscalYearId: z.string().min(1),
+      departmentKpiIds: z.array(z.string().min(1)).optional()
+    })
+    .parse(req.body);
+  const result = await repairStandardsSsotDrift({
+    fiscalYearId: body.fiscalYearId,
+    departmentKpiIds: body.departmentKpiIds
+  });
+  await writeAudit({
+    prisma,
+    actorId: req.user?.id,
+    actorRole: req.user?.role,
+    action: "repair",
+    entityType: "ScorecardSsotReconciliation",
+    entityId: body.fiscalYearId,
+    after: result,
+    source: req.path
+  });
+  res.json(result);
 });
 
 app.get("/api/reports/variance", requireUser, requireExecutiveView, async (_req, res) => {

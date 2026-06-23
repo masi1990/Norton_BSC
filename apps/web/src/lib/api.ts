@@ -24,6 +24,18 @@ export const authHeaders = (): HeadersInit => {
   return headers;
 };
 
+export class ApiRequestError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 export async function apiBlob(path: string): Promise<Blob> {
   const res = await fetch(apiUrl(path), { headers: authHeaders() });
   if (res.status === 401) {
@@ -77,7 +89,7 @@ export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<
         msg = msg === "Validation failed" ? detailText : `${msg} (${detailText})`;
       }
     }
-    throw new Error(msg);
+    throw new ApiRequestError(msg, res.status, (body as { code?: string }).code);
   }
   if (res.status === 204) {
     return undefined as T;

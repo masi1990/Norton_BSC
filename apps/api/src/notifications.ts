@@ -40,7 +40,8 @@ export const NOTIFICATION_STAGE_BY_TYPE: Record<AppNotificationType, Notificatio
   ScorecardApproved: "check",
   ActPerformanceManagerSubmitted: "act",
   ActPerformanceCeoApproved: "act",
-  ActPerformanceReturnedForAmendments: "act"
+  ActPerformanceReturnedForAmendments: "act",
+  StandardsProgressUpdated: "do"
 };
 
 type ReviewContext = {
@@ -482,6 +483,39 @@ export const notifyActPerformanceReturnedForAmendments = async (
     message: `${actorName} returned the ${ctx.decisionLabel} recommendation for ${ctx.employeeName} (${fyLabel}). Comments: ${comments}`,
     actPerformanceDecisionId: ctx.decisionId,
     actorId
+  });
+};
+
+export const notifyStandardsProgressUpdated = async (input: {
+  departmentKpiId: string;
+  fiscalYearId: string;
+  actorId: string;
+  kpiTitle: string;
+  assigneeCount: number;
+}) => {
+  const actor = await prisma.user.findUnique({
+    where: { id: input.actorId },
+    select: { name: true }
+  });
+  const actorName = actor?.name ?? "TC manager";
+  const assignments = await prisma.individualKPICascaded.findMany({
+    where: {
+      departmentKpiId: input.departmentKpiId,
+      fiscalYearId: input.fiscalYearId,
+      isActive: true
+    },
+    select: { userId: true, isProcessOwner: true }
+  });
+  const recipientIds = assignments
+    .filter((row) => row.userId !== input.actorId && !row.isProcessOwner)
+    .map((row) => row.userId);
+  if (recipientIds.length === 0) return;
+  await notifyMany(recipientIds, {
+    type: "StandardsProgressUpdated",
+    title: "Standards progress synced",
+    message: `${actorName} updated the standards register for "${input.kpiTitle}". Your scorecard months were synced (${input.assigneeCount} assignee${input.assigneeCount === 1 ? "" : "s"} on this line).`,
+    departmentKpiId: input.departmentKpiId,
+    actorId: input.actorId
   });
 };
 
