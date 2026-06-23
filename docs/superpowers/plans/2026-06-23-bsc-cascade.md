@@ -1,0 +1,249 @@
+# BSC Cascade Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Implement the two-cascade Norton BSC model (Plan downward, moderated Performance upward) with matrix-org supervision, mode-aware roll-up, standards SSOT, and safe concurrent saves — per `Cascade.md`.
+
+**Architecture:** Schema-first migrations (A→E), pure roll-up logic, API scope, then UI. Standards and concurrency build on `aggregationMode` + `isProcessOwner` patterns used for `FinancialKPIValue`.
+
+**Tech stack:** Prisma/PostgreSQL, Express (`apps/api`), Next.js (`apps/web`), Vitest/supertest.
+
+**Branch:** `feat/cascade-phase-1-migration-a` (Phase 0 on `main`; Phases 1+ on this branch until merge).
+
+**Related specs:** `Cascade.md`, `Notes.md`, `implementationPlan.md`
+
+---
+
+## Progress summary
+
+| Phase | Name | Status | Commit |
+|-------|------|--------|--------|
+| 0 | Plan vs Performance UI | ✅ Done | `d6d30b4` on `main` |
+| 1 | Migration A — foundations | ✅ Done | `321996d` |
+| 2 | Mode-aware roll-up | ✅ Done | — (uncommitted) |
+| 3 | Manager scope | ⏳ Pending | — |
+| 4 | Corp/dept performance tabs | ⏳ Pending | — |
+| 5 | Moderated official roll-up | ⏳ Pending | — |
+| 6 | Matrix reviewer | ⏳ Pending | — |
+| 7 | Migration B — concurrency | ⏳ Pending | — |
+| 8–12 | Standards, pipeline, PDF, hardening | ⏳ Pending | — |
+
+---
+
+## Guiding principles
+
+1. **One phase = one shippable outcome** — validate before the next phase.
+2. **Backend truth before UI polish** — roll-up correctness before dashboards.
+3. **Additive migrations only** — nullable columns, backfills; never `prisma migrate reset` on dev DB.
+4. **Decision gates** — resolve open items at the phase that needs them (see §Open decisions).
+5. **Test with unique fixtures** — upserts / active FY from dev DB; `TEST_WIPE_DB=1` only for isolated runs.
+
+---
+
+## Phase 0 — Training & UI clarity ✅
+
+**Outcome:** Users see Plan vs Performance before behaviour changes.
+
+**Files:**
+- `apps/web/src/components/PlanPerformanceTabs.tsx`
+- `apps/web/src/components/CascadeHelpCallout.tsx`
+- `apps/web/src/app/(main)/corporate-scorecard/performance/page.tsx` (stub)
+- `apps/web/src/app/(main)/department-scorecards/performance/page.tsx` (stub)
+- Plan pages: `CorporateCardKpisClient.tsx`, `department-scorecards/page.tsx`, `individual-scorecard/page.tsx`, `staff/page.tsx`
+
+**Done when:** Nav and headers say Plan vs Performance; no API/schema changes.
+
+---
+
+## Phase 1 — Migration A ✅
+
+**Outcome:** Data model supports archetypes and people-based supervision.
+
+### Schema (`apps/api/prisma/migrations/20260623120000_cascade_migration_a/`)
+
+- `KpiAggregationMode` on `CorporateKPI` (default `IndependentWeighted`)
+- `User.reportingManagerUserId`
+- `IndividualKPICascaded.reviewingManagerUserId`
+- Backfill: `useCanonicalFinancialValues = true` → `SharedOutcome`
+
+### API
+
+- `apps/api/src/kpiAggregationMode.ts` — `resolveCorporateAggregationMode`, validation helpers
+- `apps/api/src/app.ts` — corporate KPI + user + assignment PATCH
+- `apps/api/src/userAccount.ts` — serialize reporting manager
+- `apps/api/scripts/backfill-aggregation-mode.ts`
+
+### UI
+
+- `apps/web/src/lib/kpiAggregationMode.ts`
+- `CorporateKpiForm.tsx`, `CorporateCardKpisClient.tsx`, `StrategyHierarchyManager.tsx`
+- `DashboardUserManagement.tsx`, `SetupsWorkspace.tsx` — reporting manager picker
+
+### Tests
+
+- `apps/api/tests/aggregationModeSchema.test.ts` (6 tests)
+
+**Decision gates resolved:** D1 default `IndependentWeighted`; D2 warn + block roll-up without process owner (Phase 2).
+
+---
+
+## Phase 2 — Mode-aware roll-up engine ✅
+
+**Outcome:** Department and corporate grids respect `aggregationMode`; shared KPIs no longer sum assignees blindly.
+
+**Depends on:** Phase 1.
+
+**Status:** Implemented on `feat/cascade-phase-1-migration-a` (uncommitted). `aggregationRollup.test.ts` — 7/7 passing.
+
+### 2.1 Core logic — `apps/api/src/sharedKpiPerformance.ts`
+
+Add:
+
+| Function | Purpose |
+|----------|---------|
+| `scorecardToMonthsForRollup(sc, signal)` | `self` or `moderated` months for roll-up |
+| `rollupDepartmentKpiMonths(...)` | Mode-aware roll-up per department KPI line |
+| `weightedAchievementMonths(...)` | `IndependentWeighted` algorithm |
+| `validateTargetPartition(...)` | `DecomposedSum` target sum check |
+| `isSharedOutcomeLine(corp)` | `SharedOutcome` or canonical financial |
+
+**Algorithms:**
+
+| `aggregationMode` | Roll-up |
+|-------------------|---------|
+| `SharedOutcome` | `FinancialKPIValue` if canonical; else process-owner months only; else `pendingProcessOwner` |
+| `DecomposedSum` | Sum assignee months (Number/Currency); avg for Percentage |
+| `IndependentWeighted` | Weighted average of achievement % → map to parent target |
+
+### 2.2 Grid — `apps/api/src/scorecardGrid.ts`
+
+- `performanceFromDepartmentKpiLine` → `rollupDepartmentKpiMonths`
+- `rollupPerformance` → pass `aggregationMode`
+- Individual grid: `readOnlyMonths` when `SharedOutcome` && !`isProcessOwner`
+- Optional DTO: `rollupSource`, `pendingProcessOwner`
+
+### 2.3 Enforcement — `apps/api/src/app.ts`
+
+- `PATCH /api/scorecards/:id/months` — reject non-owner on `SharedOutcome` (non-canonical)
+- `PATCH /api/kpis/assignments/individuals/:id` — one `isProcessOwner` per `departmentKpiId`; `DecomposedSum` partition validation
+
+### 2.4 Tests — `apps/api/tests/aggregationRollup.test.ts`
+
+- [x] `SharedOutcome` + 3 assignees same actual → corp total = SSOT, not 3×
+- [x] `DecomposedSum` targets 40+35+25 → sum matches parent
+- [x] `IndependentWeighted` → weighted achievement matches manual calc (`weightedAchievementMonths` unit test)
+- [x] No process owner → `pendingProcessOwner: true`
+- [x] `PATCH /api/scorecards/:id/months` — 403 for non-owner on `SharedOutcome`
+
+**Done when:** All rollup tests pass. (`bscCascade.test.ts` uses isolated FY fixtures; may need `activeFiscalYearId()` pattern if dev DB strategic periods collide.)
+
+### Files changed (Phase 2)
+
+| File | Change |
+|------|--------|
+| `apps/api/src/sharedKpiPerformance.ts` | `rollupDepartmentKpiMonths`, mode algorithms, `validateTargetPartition` |
+| `apps/api/src/scorecardGrid.ts` | Mode-aware roll-up in grids; `rollupSource` / `pendingProcessOwner` DTO |
+| `apps/api/src/app.ts` | SharedOutcome month PATCH guard; process-owner + partition validation on assignment PATCH |
+| `apps/api/tests/aggregationRollup.test.ts` | New — 7 integration/unit tests |
+
+---
+
+## Phase 3 — Manager scoped to direct reports
+
+**Outcome:** Supervision follows people, not departments.
+
+**Files:** `apps/api/src/app.ts` (`/api/manager/performance-overview`), `apps/web/src/app/(main)/manager/page.tsx`
+
+- Filter: `reportingManagerUserId = me` OR `reviewingManagerUserId = me`
+- SystemAdmin optional `?orgWide=true`
+- Tests: `apps/api/tests/managerScope.test.ts`
+
+---
+
+## Phase 4 — Corporate / department performance tabs
+
+**Outcome:** Bosses see upward roll-up on main cards.
+
+**Files:**
+- `apps/web/src/app/(main)/corporate-scorecard/performance/page.tsx` (replace stub)
+- `apps/web/src/app/(main)/department-scorecards/performance/page.tsx` (replace stub)
+- `apps/web/src/components/ScorecardPerformanceGrid.tsx`
+- Wire `GET /api/scorecards/grid?level=corporate|department`
+
+---
+
+## Phase 5 — Moderated-only official roll-up
+
+**Outcome:** Check/Act uses calibrated numbers.
+
+**Files:** `sharedKpiPerformance.ts`, `scorecardGrid.ts`, `dashboard/page.tsx`
+
+- Default `performanceSignal = 'moderated'` for dept/corp grids
+- Defer full 40/40/20 contribution split (D4)
+
+---
+
+## Phase 6 — Matrix reviewer
+
+**Outcome:** Per-assignment reviewer override in UI.
+
+**Files:** `individual-scorecard/page.tsx`, manager page badges
+
+---
+
+## Phase 7 — Migration B: optimistic locking
+
+**Schema:** `IndividualScorecardSelfAssessment.version`
+
+**API:** PATCH months requires version; 409 on conflict
+
+**UI:** `staff/page.tsx` conflict toast + reload
+
+---
+
+## Phases 8–12 (summary)
+
+| Phase | Deliverable |
+|-------|-------------|
+| 8 | `TechnicalCommittee`, `StandardsProjectProgress` schema |
+| 9 | `StandardsEntryModal` in `/staff` + transactional PUT |
+| 10 | Standards pipeline dashboard + notifications |
+| 11 | PDF exports (corp/dept/moderated/standards) |
+| 12 | Indexes, reconciliation job, Migration D cleanup |
+
+See `Cascade.md` §10–18 for standards, concurrency, and PDF detail.
+
+---
+
+## Open decisions
+
+| # | Decision | Phase | Recommendation |
+|---|----------|-------|----------------|
+| 1 | Default migrated mode | 1 | `IndependentWeighted` ✅ |
+| 2 | SharedOutcome without owner | 2 | Warn + block official roll-up ✅ |
+| 3 | CEO/SystemAdmin scope | 3 | Org-wide toggle |
+| 4 | 40/40/20 contribution | 5+ | Defer |
+| 5 | Standards snapshot vs cumulative | 8 | Period-end snapshot |
+| 6 | i(b) targets | 8 | Tracking-only first |
+| 7 | TC manager field | 8 | `TechnicalCommittee.tcManagerUserId` |
+| 8 | Version conflict UX | 7 | Auto-reload |
+| 9 | Denormalized months | 12 | Keep as cache |
+| 10 | PDF margins | 11 | 8mm until print proof |
+
+---
+
+## Key file map
+
+| Area | Path |
+|------|------|
+| Cascade spec | `Cascade.md` |
+| Roll-up | `apps/api/src/sharedKpiPerformance.ts`, `scorecardGrid.ts` |
+| Aggregation policy | `apps/api/src/kpiAggregationMode.ts` |
+| Schema | `apps/api/prisma/schema.prisma` |
+| Manager API | `apps/api/src/app.ts` → `/api/manager/performance-overview` |
+| Grid API | `apps/api/src/app.ts` → `/api/scorecards/grid` |
+| Plan UI | `PlanPerformanceTabs.tsx`, `CascadeHelpCallout.tsx` |
+
+---
+
+*Last updated: 2026-06-23 — Phases 0–2 complete on `feat/cascade-phase-1-migration-a` (Phase 2 uncommitted). Next: Phase 3 manager scope.*

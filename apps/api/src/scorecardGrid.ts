@@ -1,5 +1,6 @@
 import {
   BalancedScorecardPerspective,
+  KpiAggregationMode,
   Measure,
   type IndividualScorecardSelfAssessment,
   type Prisma
@@ -12,10 +13,14 @@ import {
   combineMonthSeries,
   computeScorecardMetrics,
   effectiveModeratedWeight,
+  isSharedOutcomeLine,
+  rollupDepartmentKpiMonths,
   rollupIndividualMonths,
   rollupIndividualMonthsForDepartmentKpi,
   scorecardToModeratedMonths,
-  scorecardToMonths
+  scorecardToMonths,
+  type PerformanceSignal,
+  type RollupCorpKpiContext
 } from "./sharedKpiPerformance.js";
 
 const PERSPECTIVE_ORDER: BalancedScorecardPerspective[] = [
@@ -31,6 +36,34 @@ const DEPARTMENT_PERSPECTIVE_TARGETS: Record<BalancedScorecardPerspective, numbe
   InternalProcess: 55,
   LearningAndGrowth: 10
 };
+
+function selfEntryReadOnly(
+  corp: { aggregationMode: KpiAggregationMode; useCanonicalFinancialValues: boolean },
+  assignment: { isProcessOwner: boolean }
+): boolean {
+  if (corp.useCanonicalFinancialValues) return true;
+  if (isSharedOutcomeLine(corp) && !assignment.isProcessOwner) return true;
+  return false;
+}
+
+function corpRollupContext(
+  corp: {
+    id: string;
+    aggregationMode: KpiAggregationMode;
+    measure: Measure;
+    targetOutput: number;
+    useCanonicalFinancialValues: boolean;
+  },
+  targetOutput = corp.targetOutput
+): RollupCorpKpiContext {
+  return {
+    aggregationMode: corp.aggregationMode,
+    measure: corp.measure,
+    targetOutput,
+    useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
+    corporateKpiId: corp.id
+  };
+}
 
 export type ScorecardPerformanceDto = {
   scorecardId: string | null;
@@ -71,6 +104,8 @@ export type ScorecardPerformanceDto = {
     cumulative: KriStatus;
   };
   readOnlyMonths?: boolean;
+  pendingProcessOwner?: boolean;
+  rollupSource?: string;
 };
 
 export type IndividualGridPerformanceView = "self" | "moderated" | "moderation" | "check";
@@ -253,20 +288,26 @@ async function performanceFromDepartmentKpiLine(input: {
   measure: Measure;
   targetOutput: number;
   weight: number;
+  corp: RollupCorpKpiContext;
+  signal?: PerformanceSignal;
 }): Promise<ScorecardPerformanceDto> {
-  const months = await rollupIndividualMonthsForDepartmentKpi(
+  const result = await rollupDepartmentKpiMonths(
     input.departmentKpiId,
     input.fiscalYearId,
-    input.measure
+    { ...input.corp, targetOutput: input.targetOutput },
+    input.signal ?? "self"
   );
-  return buildPerformanceDto(
-    months,
+  const dto = buildPerformanceDto(
+    result.months,
     input.measure,
     input.targetOutput,
     input.weight,
     null,
     input.departmentKpiId
   );
+  if (result.pendingProcessOwner) dto.pendingProcessOwner = true;
+  if (result.rollupSource) dto.rollupSource = result.rollupSource;
+  return dto;
 }
 
 async function rollupPerformance(input: {
@@ -277,13 +318,22 @@ async function rollupPerformance(input: {
   weight: number;
   useCanonicalFinancialValues?: boolean;
   corporateKpiId?: string;
+  aggregationMode?: KpiAggregationMode;
+  signal?: PerformanceSignal;
 }): Promise<ScorecardPerformanceDto> {
   if (input.useCanonicalFinancialValues && input.corporateKpiId) {
     const fvs = await prisma.financialKPIValue.findMany({ where: { corporateKpiId: input.corporateKpiId } });
     const months = normalizeFinancialMonths(fvs);
-    return buildPerformanceDto(months, input.measure, input.targetOutput, input.weight, null, null, null, true);
+    const dto = buildPerformanceDto(months, input.measure, input.targetOutput, input.weight, null, null, null, true);
+    dto.rollupSource = "canonical";
+    return dto;
   }
-  const months = await rollupIndividualMonths(input.fiscalYearId, input.departmentKpiWhere, input.measure);
+  const months = await rollupIndividualMonths(
+    input.fiscalYearId,
+    input.departmentKpiWhere,
+    input.measure,
+    input.signal ?? "self"
+  );
   return buildPerformanceDto(months, input.measure, input.targetOutput, input.weight);
 }
 
@@ -383,7 +433,7 @@ export async function loadIndividualScorecardGrid(
         targetOutput: assignment.targetOutput,
         weight: lineWeight,
         scorecard: sc,
-        readOnlyMonths: performanceView === "moderated" || corp.useCanonicalFinancialValues,
+        readOnlyMonths: performanceView === "moderated" || selfEntryReadOnly(corp, assignment),
         useModeratedMonths: performanceView !== "self",
         moderatedFallbackToSelf: performanceView !== "moderated"
       });
@@ -432,7 +482,7 @@ export async function loadIndividualScorecardGrid(
       } else {
         parentPerformance = await performanceFromIndividualScorecard({
           ...standaloneBase,
-          readOnlyMonths: corp.useCanonicalFinancialValues
+          readOnlyMonths: selfEntryReadOnly(corp, standaloneAssignment)
         });
       }
     } else {
@@ -520,7 +570,7 @@ export async function loadIndividualScorecardGrid(
       } else {
         performance = await performanceFromIndividualScorecard({
           ...childBase,
-          readOnlyMonths: corp.useCanonicalFinancialValues
+          readOnlyMonths: selfEntryReadOnly(corp, assignment)
         });
       }
 
@@ -625,7 +675,8 @@ export async function loadDepartmentScorecardGrid(
         fiscalYearId,
         measure: corp.measure,
         targetOutput: initiative.targetOutput,
-        weight: initiativeWeight
+        weight: initiativeWeight,
+        corp: corpRollupContext(corp, initiative.targetOutput)
       });
       if (perf) childPerformances.push(perf);
     }
@@ -646,7 +697,8 @@ export async function loadDepartmentScorecardGrid(
         targetOutput: corp.targetOutput,
         weight,
         useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
-        corporateKpiId: corp.id
+        corporateKpiId: corp.id,
+        aggregationMode: corp.aggregationMode
       });
     }
 
@@ -682,7 +734,8 @@ export async function loadDepartmentScorecardGrid(
             fiscalYearId,
             measure: corp.measure,
             targetOutput: initiative.targetOutput,
-            weight: initiativeWeight
+            weight: initiativeWeight,
+            corp: corpRollupContext(corp, initiative.targetOutput)
           })
         : buildPerformanceDto(Array(12).fill(0), corp.measure, initiative.targetOutput, initiativeWeight);
 
@@ -736,7 +789,10 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
         departmentKpiWhere: { corporateKpiId: corp.id, corporateKpiInitiativeId: initiative.id },
         measure: corp.measure,
         targetOutput: initiative.targetOutput,
-        weight: initiativeWeight
+        weight: initiativeWeight,
+        useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
+        corporateKpiId: corp.id,
+        aggregationMode: corp.aggregationMode
       });
       childPerformances.push(perf);
     }
@@ -751,7 +807,8 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
             targetOutput: corp.targetOutput,
             weight: corp.weight,
             useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
-            corporateKpiId: corp.id
+            corporateKpiId: corp.id,
+            aggregationMode: corp.aggregationMode
           });
 
     rows.push({
@@ -782,7 +839,10 @@ export async function loadCorporateScorecardGrid(fiscalYearId: string): Promise<
         departmentKpiWhere: { corporateKpiId: corp.id, corporateKpiInitiativeId: initiative.id },
         measure: corp.measure,
         targetOutput: initiative.targetOutput,
-        weight: initiativeWeight
+        weight: initiativeWeight,
+        useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
+        corporateKpiId: corp.id,
+        aggregationMode: corp.aggregationMode
       });
       rows.push({
         rowKey: `child::${corp.id}::${initiative.id}`,

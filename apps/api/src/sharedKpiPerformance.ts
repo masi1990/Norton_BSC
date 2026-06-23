@@ -1,4 +1,4 @@
-import { Measure, ScorecardStatus, type IndividualScorecardSelfAssessment, type Prisma } from "@prisma/client";
+import { KpiAggregationMode, Measure, ScorecardStatus, type IndividualScorecardSelfAssessment, type Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
 import {
   calculateScorecard,
@@ -69,6 +69,175 @@ export const combineMonthSeries = (series: number[][], measure: Measure): number
     return values.reduce((a, b) => a + b, 0);
   });
 };
+
+export type PerformanceSignal = "self" | "moderated";
+
+export type RollupCorpKpiContext = {
+  aggregationMode: KpiAggregationMode;
+  measure: Measure;
+  targetOutput: number;
+  useCanonicalFinancialValues?: boolean;
+  corporateKpiId?: string;
+};
+
+export type RollupSource = "canonical" | "processOwner" | "decomposed" | "weighted";
+
+export type DepartmentKpiRollupResult = {
+  months: number[];
+  pendingProcessOwner?: boolean;
+  rollupSource?: RollupSource;
+};
+
+export const isSharedOutcomeLine = (corp: {
+  aggregationMode?: KpiAggregationMode;
+  useCanonicalFinancialValues?: boolean;
+}): boolean =>
+  corp.useCanonicalFinancialValues === true ||
+  corp.aggregationMode === KpiAggregationMode.SharedOutcome;
+
+export const scorecardToMonthsForRollup = (
+  sc: IndividualScorecardSelfAssessment,
+  signal: PerformanceSignal
+): number[] =>
+  signal === "moderated"
+    ? scorecardToModeratedMonths(sc, { fallbackToSelf: true })
+    : scorecardToMonths(sc);
+
+export const validateTargetPartition = (
+  assigneeTargets: number[],
+  parentTarget: number,
+  tolerance = 0.02
+): { ok: boolean; sum: number } => {
+  const sum = assigneeTargets.reduce((total, value) => total + value, 0);
+  if (parentTarget <= 0) {
+    return { ok: sum <= tolerance, sum };
+  }
+  return { ok: Math.abs(sum - parentTarget) / parentTarget <= tolerance, sum };
+};
+
+const normalizeFinancialMonths = (rows: Array<{ month: number; value: number }>): number[] => {
+  const monthMap = new Map<number, number>();
+  for (const row of rows) {
+    monthMap.set(row.month, row.value);
+  }
+  return Array.from({ length: 12 }, (_unused, idx) => monthMap.get(idx + 1) ?? 0);
+};
+
+const achievementPercentForMonth = (
+  monthValue: number,
+  targetOutput: number,
+  measure: Measure
+): number => {
+  if (targetOutput <= 0) return 0;
+  if (measure === Measure.Percentage) return monthValue;
+  return (monthValue / targetOutput) * 100;
+};
+
+/** Weighted average of assignee achievement % mapped back to parent target months. */
+export const weightedAchievementMonths = (
+  series: Array<{ months: number[]; weight: number; targetOutput: number }>,
+  measure: Measure,
+  parentTarget: number
+): number[] => {
+  if (series.length === 0) return Array(12).fill(0);
+  return Array.from({ length: 12 }, (_, idx) => {
+    let weightedAchieve = 0;
+    let totalWeight = 0;
+    for (const row of series) {
+      const achieve = achievementPercentForMonth(row.months[idx] ?? 0, row.targetOutput, measure);
+      weightedAchieve += achieve * row.weight;
+      totalWeight += row.weight;
+    }
+    const avgAchieve = totalWeight > 0 ? weightedAchieve / totalWeight : 0;
+    if (measure === Measure.Percentage) return avgAchieve;
+    return (avgAchieve / 100) * parentTarget;
+  });
+};
+
+type AssignmentRollupRow = {
+  months: number[];
+  weight: number;
+  targetOutput: number;
+  isProcessOwner: boolean;
+};
+
+async function loadAssignmentRollupRows(
+  departmentKpiId: string,
+  fiscalYearId: string,
+  signal: PerformanceSignal
+): Promise<AssignmentRollupRow[]> {
+  const assignments = await prisma.individualKPICascaded.findMany({
+    where: { departmentKpiId, fiscalYearId, isActive: true },
+    include: { scorecards: true }
+  });
+  return assignments
+    .filter((assignment) => assignment.scorecards[0])
+    .map((assignment) => ({
+      months: scorecardToMonthsForRollup(assignment.scorecards[0]!, signal),
+      weight: assignment.weight,
+      targetOutput: assignment.targetOutput,
+      isProcessOwner: assignment.isProcessOwner
+    }));
+}
+
+export async function rollupDepartmentKpiMonths(
+  departmentKpiId: string,
+  fiscalYearId: string,
+  corp: RollupCorpKpiContext,
+  signal: PerformanceSignal = "self"
+): Promise<DepartmentKpiRollupResult> {
+  if (corp.useCanonicalFinancialValues && corp.corporateKpiId) {
+    const fvs = await prisma.financialKPIValue.findMany({
+      where: { corporateKpiId: corp.corporateKpiId }
+    });
+    return { months: normalizeFinancialMonths(fvs), rollupSource: "canonical" };
+  }
+
+  const rows = await loadAssignmentRollupRows(departmentKpiId, fiscalYearId, signal);
+  if (rows.length === 0) {
+    return { months: Array(12).fill(0) };
+  }
+
+  const mode =
+    corp.useCanonicalFinancialValues && !corp.corporateKpiId
+      ? KpiAggregationMode.SharedOutcome
+      : corp.aggregationMode;
+
+  if (mode === KpiAggregationMode.SharedOutcome) {
+    const owners = rows.filter((row) => row.isProcessOwner);
+    if (owners.length === 0) {
+      return {
+        months: Array(12).fill(0),
+        pendingProcessOwner: true,
+        rollupSource: "processOwner"
+      };
+    }
+    return { months: [...owners[0]!.months], rollupSource: "processOwner" };
+  }
+
+  if (mode === KpiAggregationMode.DecomposedSum) {
+    if (corp.measure === Measure.Percentage) {
+      return {
+        months: combineMonthSeries(
+          rows.map((row) => row.months),
+          Measure.Percentage
+        ),
+        rollupSource: "decomposed"
+      };
+    }
+    return {
+      months: Array.from({ length: 12 }, (_, idx) =>
+        rows.reduce((total, row) => total + (row.months[idx] ?? 0), 0)
+      ),
+      rollupSource: "decomposed"
+    };
+  }
+
+  return {
+    months: weightedAchievementMonths(rows, corp.measure, corp.targetOutput),
+    rollupSource: "weighted"
+  };
+}
 
 const validTransitions: Record<ScorecardStatus, ScorecardStatus[]> = {
   Draft: ["Submitted"],
@@ -232,12 +401,18 @@ export async function recalculateModeratedScorecardRow(
   });
 }
 
-/** Roll up individual staff months for one department KPI line. */
+/** Roll up individual staff months for one department KPI line (mode-aware). */
 export async function rollupIndividualMonthsForDepartmentKpi(
   departmentKpiId: string,
   fiscalYearId: string,
-  measure: Measure
+  measure: Measure,
+  corp?: RollupCorpKpiContext,
+  signal: PerformanceSignal = "self"
 ): Promise<number[]> {
+  if (corp) {
+    const result = await rollupDepartmentKpiMonths(departmentKpiId, fiscalYearId, corp, signal);
+    return result.months;
+  }
   const assignments = await prisma.individualKPICascaded.findMany({
     where: { departmentKpiId, fiscalYearId, isActive: true },
     include: { scorecards: true }
@@ -246,7 +421,7 @@ export async function rollupIndividualMonthsForDepartmentKpi(
   for (const assignment of assignments) {
     const scorecard = assignment.scorecards[0];
     if (scorecard) {
-      series.push(scorecardToMonths(scorecard));
+      series.push(scorecardToMonthsForRollup(scorecard, signal));
     }
   }
   return combineMonthSeries(series, measure);
@@ -254,23 +429,36 @@ export async function rollupIndividualMonthsForDepartmentKpi(
 
 /**
  * Roll up employee performance for department/corporate views.
- * Sums (or averages for percentage measures) each staff member's monthly values.
+ * Uses aggregation mode per department KPI line when corporate context is available.
  */
 export async function rollupIndividualMonths(
   fiscalYearId: string,
   departmentKpiWhere: Prisma.DepartmentKPICascadedWhereInput,
-  measure: Measure
+  measure: Measure,
+  signal: PerformanceSignal = "self"
 ): Promise<number[]> {
   const departmentKpis = await prisma.departmentKPICascaded.findMany({
     where: departmentKpiWhere,
-    select: { id: true }
+    include: { corporateKpi: true }
   });
   if (departmentKpis.length === 0) return Array(12).fill(0);
 
   const series: number[][] = [];
   for (const deptKpi of departmentKpis) {
-    const months = await rollupIndividualMonthsForDepartmentKpi(deptKpi.id, fiscalYearId, measure);
-    series.push(months);
+    const corp = deptKpi.corporateKpi;
+    const result = await rollupDepartmentKpiMonths(
+      deptKpi.id,
+      fiscalYearId,
+      {
+        aggregationMode: corp.aggregationMode,
+        measure: corp.measure,
+        targetOutput: deptKpi.targetOutput,
+        useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
+        corporateKpiId: corp.id
+      },
+      signal
+    );
+    series.push(result.months);
   }
   return combineMonthSeries(series, measure);
 }

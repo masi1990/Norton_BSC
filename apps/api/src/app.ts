@@ -32,6 +32,10 @@ import {
   validateReportingManagerAssignment,
   validateReviewingManagerAssignment
 } from "./kpiAggregationMode.js";
+import {
+  isSharedOutcomeLine,
+  validateTargetPartition
+} from "./sharedKpiPerformance.js";
 import { writeAudit } from "./audit.js";
 import { signAccessToken, signPasswordResetToken, verifyPasswordResetToken } from "./token.js";
 import { normalizeEmail, buildPasswordResetUrl, sendPasswordResetEmail, sendActPerformanceDecisionEmail } from "./email.js";
@@ -4028,6 +4032,42 @@ app.patch(
         return;
       }
     }
+    const corp = before.departmentKpi.corporateKpi;
+    if (nextProcess && isSharedOutcomeLine(corp)) {
+      await prisma.individualKPICascaded.updateMany({
+        where: {
+          departmentKpiId: before.departmentKpiId,
+          fiscalYearId: before.fiscalYearId,
+          isActive: true,
+          id: { not: before.id },
+          isProcessOwner: true
+        },
+        data: { isProcessOwner: false }
+      });
+    }
+    if (
+      corp.aggregationMode === KpiAggregationMode.DecomposedSum &&
+      (body.targetOutput !== undefined || body.weight !== undefined)
+    ) {
+      const siblings = await prisma.individualKPICascaded.findMany({
+        where: {
+          departmentKpiId: before.departmentKpiId,
+          fiscalYearId: before.fiscalYearId,
+          isActive: true
+        },
+        select: { id: true, targetOutput: true }
+      });
+      const targets = siblings.map((row) =>
+        row.id === before.id ? nextTarget : row.targetOutput
+      );
+      const partition = validateTargetPartition(targets, before.departmentKpi.targetOutput);
+      if (!partition.ok) {
+        res.status(400).json({
+          error: `DecomposedSum targets must partition the parent target (${before.departmentKpi.targetOutput}); assignee sum is ${partition.sum}`
+        });
+        return;
+      }
+    }
     const updated = await prisma.individualKPICascaded.update({
       where: { id: before.id },
       data: {
@@ -4096,6 +4136,16 @@ app.patch(
     return;
   }
   const corp = before.individualKpi.departmentKpi.corporateKpi;
+  if (
+    isSharedOutcomeLine(corp) &&
+    !corp.useCanonicalFinancialValues &&
+    !before.individualKpi.isProcessOwner
+  ) {
+    res.status(403).json({
+      error: "Only the process owner may enter official actuals for this shared KPI line"
+    });
+    return;
+  }
   let data = { ...parsed } as Record<string, number | string | undefined>;
   if (corp.useCanonicalFinancialValues) {
     const fvs = await prisma.financialKPIValue.findMany({
