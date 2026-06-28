@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { apiJson, getApiBaseUrl } from "@/lib/api";
 import { clearAccessToken } from "@/lib/auth-token";
 import { PORTAL_NAV, canSeeNav } from "@/lib/nav-config";
@@ -44,9 +45,11 @@ const NAV_META: Record<
   "/pdca": { icon: "pdca", group: "Plan" },
   "/corporate-scorecard": { icon: "hierarchy", group: "Plan", lens: "Corporate" },
   "/corporate-scorecard/kpis": { icon: "corporate-scorecard", group: "Plan", lens: "Corporate" },
+  "/corporate-scorecard/performance": { icon: "corporate-scorecard", group: "Check", lens: "Corporate" },
   "/department-scorecards": { icon: "department-scorecards", group: "Plan", lens: "Departmental" },
   "/individual-scorecard": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
   "/individual-card-approvals": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
+  "/corporate-card-approvals": { icon: "corporate-scorecard", group: "Check", lens: "Corporate" },
   "/dashboard": { icon: "dashboard", group: "Check" },
   "/standards/pipeline": { icon: "dashboard", group: "Check" },
   "/executive": { icon: "executive", group: "Act" },
@@ -79,6 +82,8 @@ const PDCA_GROUPS: readonly { title: PdcaPhase; subtitle: string }[] = [
   }
 ] as const;
 
+const NAV_COLLAPSED_KEY = "app-nav-collapsed";
+
 const PHASE_THEME: Record<
   PdcaPhase,
   {
@@ -106,9 +111,9 @@ const PHASE_THEME: Record<
     sub: "text-[10px] text-indigo-700/80",
     dot: "bg-indigo-500",
     linkOn:
-      "border border-indigo-300 bg-indigo-50 text-indigo-950 shadow-sm ring-1 ring-indigo-200 font-semibold",
+      "border-2 border-indigo-500 bg-indigo-50 text-indigo-950 shadow-sm ring-2 ring-indigo-200/50 font-semibold",
     linkOff:
-      "border border-transparent bg-white/70 text-slate-700 hover:border-indigo-200 hover:bg-indigo-50/60 hover:text-indigo-950",
+      "border-2 border-transparent bg-white/80 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-950",
     iconOn: "bg-indigo-600 text-white",
     iconOff: "bg-indigo-100 text-indigo-800",
     lensOn: "bg-indigo-200/80 text-indigo-950",
@@ -116,8 +121,8 @@ const PHASE_THEME: Record<
     stepOn: "bg-indigo-600 text-white",
     stepOff: "bg-slate-100 text-slate-600 ring-1 ring-slate-200",
     mobileWrap: "rounded-lg border border-indigo-200/70 bg-indigo-50/50 p-2",
-    mobileChipOn: "border-indigo-400 bg-indigo-100 text-indigo-950 font-semibold",
-    mobileChipOff: "border-slate-200 bg-white text-slate-700 hover:bg-indigo-50"
+    mobileChipOn: "border-2 border-indigo-500 bg-indigo-50 text-indigo-950 font-semibold",
+    mobileChipOff: "border-2 border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50"
   },
   Do: {
     shell:
@@ -126,9 +131,9 @@ const PHASE_THEME: Record<
     sub: "text-[10px] text-cyan-800/80",
     dot: "bg-cyan-500",
     linkOn:
-      "border border-cyan-400 bg-cyan-50 text-cyan-950 shadow-sm ring-1 ring-cyan-200 font-semibold",
+      "border-2 border-cyan-600 bg-cyan-50 text-cyan-950 shadow-sm ring-2 ring-cyan-200/50 font-semibold",
     linkOff:
-      "border border-transparent bg-white/70 text-slate-700 hover:border-cyan-200 hover:bg-cyan-50/60 hover:text-cyan-950",
+      "border-2 border-transparent bg-white/80 text-slate-700 hover:border-cyan-400 hover:bg-cyan-50/70 hover:text-cyan-950",
     iconOn: "bg-cyan-600 text-white",
     iconOff: "bg-cyan-100 text-cyan-800",
     lensOn: "bg-cyan-200/80 text-cyan-950",
@@ -136,8 +141,8 @@ const PHASE_THEME: Record<
     stepOn: "bg-cyan-600 text-white",
     stepOff: "bg-slate-100 text-slate-600 ring-1 ring-slate-200",
     mobileWrap: "rounded-lg border border-cyan-200/70 bg-cyan-50/50 p-2",
-    mobileChipOn: "border-cyan-400 bg-cyan-100 text-cyan-950 font-semibold",
-    mobileChipOff: "border-slate-200 bg-white text-slate-700 hover:bg-cyan-50"
+    mobileChipOn: "border-2 border-cyan-600 bg-cyan-50 text-cyan-950 font-semibold",
+    mobileChipOff: "border-2 border-slate-200 bg-white text-slate-700 hover:border-cyan-400 hover:bg-cyan-50"
   },
   Check: {
     shell:
@@ -146,9 +151,9 @@ const PHASE_THEME: Record<
     sub: "text-[10px] text-amber-800/80",
     dot: "bg-amber-500",
     linkOn:
-      "border border-amber-400 bg-amber-50 text-amber-950 shadow-sm ring-1 ring-amber-200 font-semibold",
+      "border-2 border-amber-600 bg-amber-50 text-amber-950 shadow-sm ring-2 ring-amber-200/50 font-semibold",
     linkOff:
-      "border border-transparent bg-white/70 text-slate-700 hover:border-amber-200 hover:bg-amber-50/60 hover:text-amber-950",
+      "border-2 border-transparent bg-white/80 text-slate-700 hover:border-amber-400 hover:bg-amber-50/70 hover:text-amber-950",
     iconOn: "bg-amber-600 text-white",
     iconOff: "bg-amber-100 text-amber-900",
     lensOn: "bg-amber-200/80 text-amber-950",
@@ -156,8 +161,8 @@ const PHASE_THEME: Record<
     stepOn: "bg-amber-600 text-white",
     stepOff: "bg-slate-100 text-slate-600 ring-1 ring-slate-200",
     mobileWrap: "rounded-lg border border-amber-200/70 bg-amber-50/50 p-2",
-    mobileChipOn: "border-amber-400 bg-amber-100 text-amber-950 font-semibold",
-    mobileChipOff: "border-slate-200 bg-white text-slate-700 hover:bg-amber-50"
+    mobileChipOn: "border-2 border-amber-600 bg-amber-50 text-amber-950 font-semibold",
+    mobileChipOff: "border-2 border-slate-200 bg-white text-slate-700 hover:border-amber-400 hover:bg-amber-50"
   },
   Act: {
     shell:
@@ -166,9 +171,9 @@ const PHASE_THEME: Record<
     sub: "text-[10px] text-emerald-800/80",
     dot: "bg-emerald-500",
     linkOn:
-      "border border-emerald-400 bg-emerald-50 text-emerald-950 shadow-sm ring-1 ring-emerald-200 font-semibold",
+      "border-2 border-emerald-600 bg-emerald-50 text-emerald-950 shadow-sm ring-2 ring-emerald-200/50 font-semibold",
     linkOff:
-      "border border-transparent bg-white/70 text-slate-700 hover:border-emerald-200 hover:bg-emerald-50/60 hover:text-emerald-950",
+      "border-2 border-transparent bg-white/80 text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/70 hover:text-emerald-950",
     iconOn: "bg-emerald-600 text-white",
     iconOff: "bg-emerald-100 text-emerald-900",
     lensOn: "bg-emerald-200/80 text-emerald-950",
@@ -176,8 +181,8 @@ const PHASE_THEME: Record<
     stepOn: "bg-emerald-600 text-white",
     stepOff: "bg-slate-100 text-slate-600 ring-1 ring-slate-200",
     mobileWrap: "rounded-lg border border-emerald-200/70 bg-emerald-50/50 p-2",
-    mobileChipOn: "border-emerald-400 bg-emerald-100 text-emerald-950 font-semibold",
-    mobileChipOff: "border-slate-200 bg-white text-slate-700 hover:bg-emerald-50"
+    mobileChipOn: "border-2 border-emerald-600 bg-emerald-50 text-emerald-950 font-semibold",
+    mobileChipOff: "border-2 border-slate-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50"
   }
 };
 
@@ -316,6 +321,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const readOnlySession = useIsReadOnlySession();
   const [me, setMe] = useState<Me | null | undefined>(session ?? undefined);
   const [activeContext, setActiveContext] = useState<ActiveContext | null>(null);
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(true);
+
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(NAV_COLLAPSED_KEY);
+      if (stored === "true") setNavCollapsed(true);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const toggleNavCollapsed = useCallback(() => {
+    setNavCollapsed((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem(NAV_COLLAPSED_KEY, String(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (session) {
@@ -366,70 +394,125 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
+      <a href="#main-content" className="skip-to-main">
+        Skip to main content
+      </a>
       <div className="flex min-h-screen w-full">
-        <aside className="hidden min-h-0 w-80 max-w-[20rem] shrink-0 border-r border-slate-200/90 bg-gradient-to-b from-slate-50 via-white to-slate-50/90 p-4 md:flex md:flex-col">
-          <div className="rounded-xl border border-slate-200/90 bg-white/95 p-3.5 shadow-sm ring-1 ring-slate-100">
-            <Link
-              href={me ? getPostLoginPath(me.role) : "/"}
-              className="text-lg font-semibold tracking-tight text-slate-900"
-            >
-              PMS-BSC
-            </Link>
-            <p className="mt-1 text-xs leading-snug text-slate-500">Balanced Scorecard Portal</p>
+        <aside
+          className={`hidden min-h-0 shrink-0 border-r border-slate-200/90 bg-gradient-to-b from-slate-50 via-white to-slate-50/90 md:flex md:flex-col ${
+            navCollapsed ? "w-[4.75rem] p-2" : "w-80 max-w-[20rem] p-4"
+          }`}
+          aria-label="Primary navigation"
+        >
+          <div
+            className={`rounded-xl border border-slate-200/90 bg-white/95 shadow-sm ring-1 ring-slate-100 ${
+              navCollapsed ? "p-2" : "p-3.5"
+            }`}
+          >
+            <div className={`flex items-center ${navCollapsed ? "justify-center" : "justify-between gap-2"}`}>
+              <Link
+                href={me ? getPostLoginPath(me.role) : "/"}
+                className={`font-semibold tracking-tight text-slate-900 ${navCollapsed ? "text-sm" : "text-lg"}`}
+                title="PMS-BSC Balanced Scorecard Portal"
+              >
+                {navCollapsed ? "BSC" : "PMS-BSC"}
+              </Link>
+              {!navCollapsed ? (
+                <button
+                  type="button"
+                  onClick={toggleNavCollapsed}
+                  className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
+                  aria-label="Collapse navigation sidebar"
+                  title="Collapse navigation"
+                >
+                  <PanelLeftClose className="h-4 w-4" aria-hidden />
+                </button>
+              ) : null}
+            </div>
+            {!navCollapsed ? (
+              <p className="mt-1 text-xs leading-snug text-slate-500">Balanced Scorecard Portal</p>
+            ) : (
+              <button
+                type="button"
+                onClick={toggleNavCollapsed}
+                className="mt-2 flex w-full items-center justify-center rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
+                aria-label="Expand navigation sidebar"
+                title="Expand navigation"
+              >
+                <PanelLeftOpen className="h-4 w-4" aria-hidden />
+              </button>
+            )}
           </div>
 
-          <nav className="mt-5 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5" aria-label="Portals grouped by PDCA cycle">
+          <nav
+            className={`flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto ${navCollapsed ? "mt-3" : "mt-5 pr-0.5"}`}
+            aria-label="Portals grouped by PDCA cycle"
+          >
             {navGroups.map((group) => {
               const theme = PHASE_THEME[group.title];
               return (
                 <div key={group.title} className={`space-y-2 ${theme.shell}`}>
-                  <div className="flex gap-2.5">
+                  <div className={`flex ${navCollapsed ? "justify-center" : "gap-2.5"}`}>
                     <span
-                      className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${theme.dot}`}
-                      aria-hidden
+                      className={`h-2 w-2 shrink-0 rounded-full ${theme.dot} ${navCollapsed ? "" : "mt-0.5"}`}
+                      title={navCollapsed ? `${group.title} — ${group.subtitle}` : undefined}
+                      aria-hidden={navCollapsed}
                     />
-                    <div className="min-w-0 flex-1">
-                      <p className={theme.heading}>{group.title}</p>
-                      <p className={`mt-0.5 ${theme.sub}`}>{group.subtitle}</p>
-                    </div>
+                    {!navCollapsed ? (
+                      <div className="min-w-0 flex-1">
+                        <p className={theme.heading}>{group.title}</p>
+                        <p className={`mt-0.5 ${theme.sub}`}>{group.subtitle}</p>
+                      </div>
+                    ) : null}
                   </div>
                   <div className="space-y-1">
                     {group.items.map((item) => {
                       const active = isNavItemActive(item.href);
                       const meta = NAV_META[item.href];
                       const attentionCount = navBadgeForHref(item.href);
+                      const linkTitle = `${group.title} · Step ${item.step} · ${item.label}${meta?.lens ? ` (${meta.lens})` : ""}`;
                       return (
                         <Link
                           key={item.href}
                           href={item.href}
-                          className={`flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition ${active ? theme.linkOn : theme.linkOff}`}
-                          title={`Step ${item.step} · ${item.label}`}
+                          className={`flex items-center rounded-lg text-sm font-medium transition ${
+                            navCollapsed ? "justify-center px-2 py-2.5" : "gap-2 px-3 py-2.5"
+                          } ${active ? theme.linkOn : theme.linkOff}`}
+                          title={linkTitle}
+                          aria-label={linkTitle}
                         >
                           <span
-                            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
+                            className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
                               active ? theme.iconOn : theme.iconOff
                             }`}
                           >
                             <NavIcon kind={meta?.icon ?? "dashboard"} />
+                            {navCollapsed && attentionCount > 0 ? (
+                              <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-rose-500" aria-hidden />
+                            ) : null}
                           </span>
-                          <span className="min-w-0 flex-1 leading-snug">{item.label}</span>
-                          <NavAttentionBadge count={attentionCount} active={active} />
-                          {meta?.lens ? (
-                            <span
-                              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
-                                active ? theme.lensOn : theme.lensOff
-                              }`}
-                            >
-                              {meta.lens}
-                            </span>
+                          {!navCollapsed ? (
+                            <>
+                              <span className="min-w-0 flex-1 leading-snug">{item.label}</span>
+                              <NavAttentionBadge count={attentionCount} active={active} />
+                              {meta?.lens ? (
+                                <span
+                                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                                    active ? theme.lensOn : theme.lensOff
+                                  }`}
+                                >
+                                  {meta.lens}
+                                </span>
+                              ) : null}
+                              <span
+                                className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                  active ? theme.stepOn : theme.stepOff
+                                }`}
+                              >
+                                {item.step}
+                              </span>
+                            </>
                           ) : null}
-                          <span
-                            className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                              active ? theme.stepOn : theme.stepOff
-                            }`}
-                          >
-                            {item.step}
-                          </span>
                         </Link>
                       );
                     })}
@@ -439,36 +522,49 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          <div className="mt-4 space-y-2 rounded-xl border border-slate-200/90 bg-white/90 p-3 text-sm shadow-sm ring-1 ring-slate-100/80">
-            <p className="text-xs text-slate-500">API: {getApiBaseUrl()}</p>
+          <div
+            className={`mt-4 space-y-2 rounded-xl border border-slate-200/90 bg-white/90 text-sm shadow-sm ring-1 ring-slate-100/80 ${
+              navCollapsed ? "p-2" : "p-3"
+            }`}
+          >
+            {!navCollapsed ? <p className="text-xs text-slate-500">API: {getApiBaseUrl()}</p> : null}
             {me === undefined ? (
-              <span className="text-slate-500">Loading user...</span>
+              <span className="text-slate-500">{navCollapsed ? "…" : "Loading user..."}</span>
             ) : me ? (
               <>
-                <p className="truncate font-medium text-slate-800" title={me.email}>
-                  {me.name}
-                </p>
-                <p className="text-xs text-slate-600">{me.role}</p>
+                {!navCollapsed ? (
+                  <>
+                    <p className="truncate font-medium text-slate-800" title={me.email}>
+                      {me.name}
+                    </p>
+                    <p className="text-xs text-slate-600">{me.role}</p>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   onClick={logout}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-slate-700 hover:bg-slate-100"
+                  className={`rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 ${
+                    navCollapsed ? "w-full px-2 py-2 text-center text-xs" : "w-full px-3 py-2 text-left"
+                  }`}
+                  title={navCollapsed ? `Sign out (${me.name})` : undefined}
                 >
-                  Sign out
+                  {navCollapsed ? "Out" : "Sign out"}
                 </button>
               </>
             ) : (
               <Link
                 href="/login"
-                className="block rounded-lg bg-slate-900 px-3 py-2 text-center text-white hover:bg-slate-800"
+                className={`block rounded-lg bg-slate-900 text-center text-white hover:bg-slate-800 ${
+                  navCollapsed ? "px-2 py-2 text-xs" : "px-3 py-2"
+                }`}
               >
-                Sign in
+                {navCollapsed ? "In" : "Sign in"}
               </Link>
             )}
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1 p-4 md:p-6 lg:px-8 xl:px-10">
+        <main id="main-content" className="min-w-0 flex-1 p-4 md:p-6 lg:px-8 xl:px-10" tabIndex={-1}>
           {activeContext?.fiscalYear || activeContext?.strategicPeriod ? (
             <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-950">
               <span className="font-semibold">Active context:</span>{" "}
@@ -484,17 +580,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Link href={me ? getPostLoginPath(me.role) : "/"} className="text-base font-semibold text-slate-900">
                 PMS-BSC
               </Link>
-              {me ? (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={logout}
+                  onClick={() => setMobileNavOpen((open) => !open)}
                   className="rounded border border-slate-300 px-2 py-1 text-sm text-slate-700"
+                  aria-expanded={mobileNavOpen}
+                  aria-controls="mobile-portal-nav"
                 >
-                  Sign out
+                  {mobileNavOpen ? "Hide menu" : "Show menu"}
                 </button>
-              ) : null}
+                {me ? (
+                  <button
+                    type="button"
+                    onClick={logout}
+                    className="rounded border border-slate-300 px-2 py-1 text-sm text-slate-700"
+                  >
+                    Sign out
+                  </button>
+                ) : null}
+              </div>
             </div>
-            <div className="mt-2 space-y-2.5">
+            {mobileNavOpen ? (
+            <div id="mobile-portal-nav" className="mt-2 space-y-2.5">
               {PDCA_GROUPS.map((group) => {
                 const groupItems = visibleNav.filter((item) => (NAV_META[item.href]?.group ?? "Plan") === group.title);
                 if (groupItems.length === 0) return null;
@@ -530,6 +638,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 );
               })}
             </div>
+            ) : null}
           </div>
           {readOnlySession ? (
             <div

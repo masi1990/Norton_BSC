@@ -1,14 +1,37 @@
 import type {
   ActPerformanceDecisionStatus,
   ActPerformanceDecisionType,
+  PerformanceReviewPhase,
   Prisma
 } from "#prisma";
 import { prisma } from "./prisma.js";
 import { normalizeRoleName } from "./auth.js";
 import { assertUserActiveForProcessing } from "./userAccount.js";
-import { buildQuadrantTotalsReport } from "./quadrantTotalsReport.js";
+import { buildQuadrantTotalsReport, type QuadrantViewKey } from "./quadrantTotalsReport.js";
 
-export const PIP_SUGGESTION_THRESHOLD = 80;
+/** Moderated score at or above this band → Reward (100–80). */
+export const REWARD_THRESHOLD = 80;
+/** Moderated score at or above this band (and below Reward) → IDP (79–60). */
+export const IDP_THRESHOLD = 60;
+
+export const PERFORMANCE_REVIEW_PHASES = ["MidYear", "YearEnd"] as const;
+
+export const scoreViewForReviewPhase = (phase: PerformanceReviewPhase): QuadrantViewKey =>
+  phase === "MidYear" ? "halfYear" : "cumulative";
+
+export const reviewPhaseLabel = (phase: PerformanceReviewPhase) =>
+  phase === "MidYear" ? "Half-year review" : "Year-end review";
+
+export const scoreViewLabelForReviewPhase = (phase: PerformanceReviewPhase) =>
+  phase === "MidYear" ? "Half-year moderated (M1–6)" : "Year-end moderated (full year)";
+
+export const suggestDecisionFromScore = (
+  moderatedScore: number
+): ActPerformanceDecisionType => {
+  if (moderatedScore >= REWARD_THRESHOLD) return "REWARD";
+  if (moderatedScore >= IDP_THRESHOLD) return "IDP";
+  return "PIP";
+};
 
 export type ActPerformanceDecisionDto = {
   id: string | null;
@@ -16,9 +39,11 @@ export type ActPerformanceDecisionDto = {
   userName: string;
   department: string;
   fiscalYearId: string;
+  reviewPhase: PerformanceReviewPhase;
+  scoreViewLabel: string;
   selfCumulativeScore: number;
   moderatedCumulativeScore: number;
-  suggestsPip: boolean;
+  suggestedDecision: ActPerformanceDecisionType;
   managerDecision: ActPerformanceDecisionType | null;
   managerFeedback: string | null;
   managerSubmittedAt: string | null;
@@ -34,7 +59,24 @@ export type ActPerformanceDecisionDto = {
   canCeoReturn: boolean;
   employeeIsActive: boolean;
   processingFrozen: boolean;
+  midYearDecision?: {
+    managerDecision: ActPerformanceDecisionType | null;
+    status: ActPerformanceDecisionStatus;
+    ceoApprovedAt: string | null;
+  } | null;
 };
+
+export type MidYearDecisionSummary = {
+  managerDecision: ActPerformanceDecisionType | null;
+  status: ActPerformanceDecisionStatus;
+  ceoApprovedAt: string | null;
+};
+
+export const isMidYearAdopted = (midYear: MidYearDecisionSummary | null | undefined): boolean =>
+  midYear?.status === "CeoApproved";
+
+export const midYearGateError = () =>
+  "Half-year performance decision must be CEO-adopted before year-end decisions can proceed.";
 
 const decisionInclude = {
   user: { include: { department: true, role: true } },
@@ -85,12 +127,15 @@ export const serializeActPerformanceDecision = (
     employeeIsActive?: boolean;
   },
   fiscalYearId: string,
-  viewer: { id: string; role: string }
+  reviewPhase: PerformanceReviewPhase,
+  viewer: { id: string; role: string },
+  midYearDecision?: MidYearDecisionSummary | null
 ): ActPerformanceDecisionDto => {
   const viewerRole = normalizeRoleName(viewer.role);
   const status = row?.status ?? "PendingManager";
   const moderated = scores.moderatedCumulativeScore;
   const employeeActive = employee.employeeIsActive !== false;
+  const midYearOk = reviewPhase !== "YearEnd" || isMidYearAdopted(midYearDecision);
 
   return {
     id: row?.id ?? null,
@@ -98,9 +143,11 @@ export const serializeActPerformanceDecision = (
     userName: employee.userName,
     department: employee.department,
     fiscalYearId,
+    reviewPhase,
+    scoreViewLabel: scoreViewLabelForReviewPhase(reviewPhase),
     selfCumulativeScore: scores.selfCumulativeScore,
     moderatedCumulativeScore: moderated,
-    suggestsPip: moderated < PIP_SUGGESTION_THRESHOLD,
+    suggestedDecision: suggestDecisionFromScore(moderated),
     managerDecision: row?.managerDecision ?? null,
     managerFeedback: row?.managerFeedback ?? null,
     managerSubmittedAt: row?.managerSubmittedAt?.toISOString() ?? null,
@@ -113,9 +160,11 @@ export const serializeActPerformanceDecision = (
     amendmentRequestedBy: row?.amendmentRequestedBy ?? null,
     canManagerSubmit:
       employeeActive &&
+      midYearOk &&
       canSubmitManagerActDecision(viewer, { userId: employee.userId, role: employee.employeeRole }, status),
     canCeoAdopt:
       employeeActive &&
+      midYearOk &&
       isCeoRole(viewerRole) &&
       status === "ManagerSubmitted" &&
       viewer.id !== employee.userId,
@@ -125,14 +174,19 @@ export const serializeActPerformanceDecision = (
       status === "ManagerSubmitted" &&
       viewer.id !== employee.userId,
     employeeIsActive: employeeActive,
-    processingFrozen: !employeeActive
+    processingFrozen: !employeeActive,
+    ...(reviewPhase === "YearEnd"
+      ? { midYearDecision: midYearDecision ?? null }
+      : {})
   };
 };
 
 export const loadActPerformanceDecisionsForFiscalYear = async (
   fiscalYearId: string,
+  reviewPhase: PerformanceReviewPhase,
   departmentId?: string
 ) => {
+  const scoreView = scoreViewForReviewPhase(reviewPhase);
   const scorecards = await prisma.individualScorecardSelfAssessment.findMany({
     where: {
       individualKpi: {
@@ -156,25 +210,36 @@ export const loadActPerformanceDecisionsForFiscalYear = async (
     }
   });
 
-  const report = buildQuadrantTotalsReport(scorecards, { sortView: "cumulative" });
+  const report = buildQuadrantTotalsReport(scorecards, { sortView: scoreView });
   const existing = await prisma.actPerformanceDecision.findMany({
-    where: { fiscalYearId },
+    where: { fiscalYearId, reviewPhase },
     include: decisionInclude
   });
   const byUserId = new Map(existing.map((row) => [row.userId, row]));
 
-  return { report, byUserId };
+  return { report, byUserId, scoreView };
 };
 
 export const listActPerformanceDecisions = async (
   fiscalYearId: string,
+  reviewPhase: PerformanceReviewPhase,
   viewer: { id: string; role: string },
   departmentId?: string
 ) => {
   const { report, byUserId } = await loadActPerformanceDecisionsForFiscalYear(
     fiscalYearId,
+    reviewPhase,
     departmentId
   );
+
+  let midYearByUserId = new Map<string, ActPerformanceDecisionRow>();
+  if (reviewPhase === "YearEnd") {
+    const midYearRows = await prisma.actPerformanceDecision.findMany({
+      where: { fiscalYearId, reviewPhase: "MidYear" },
+      include: decisionInclude
+    });
+    midYearByUserId = new Map(midYearRows.map((row) => [row.userId, row]));
+  }
 
   const usersById = new Map(
     (
@@ -186,13 +251,25 @@ export const listActPerformanceDecisions = async (
   );
 
   const items = report.employees.map((employee) => {
-    const slice = employee.byView.cumulative;
+    const scoreView = scoreViewForReviewPhase(reviewPhase);
+    const slice = employee.byView[scoreView];
     const scores = {
       selfCumulativeScore: slice.all.self,
       moderatedCumulativeScore: slice.all.moderated
     };
     const row = byUserId.get(employee.userId) ?? null;
     const userRow = usersById.get(employee.userId);
+    const midYearRow = midYearByUserId.get(employee.userId);
+    const midYearSummary: MidYearDecisionSummary | null | undefined =
+      reviewPhase === "YearEnd"
+        ? midYearRow
+          ? {
+              managerDecision: midYearRow.managerDecision,
+              status: midYearRow.status,
+              ceoApprovedAt: midYearRow.ceoApprovedAt?.toISOString() ?? null
+            }
+          : null
+        : undefined;
     return serializeActPerformanceDecision(
       row,
       scores,
@@ -202,14 +279,23 @@ export const listActPerformanceDecisions = async (
         employeeIsActive: userRow?.isActive !== false
       },
       fiscalYearId,
-      viewer
+      reviewPhase,
+      viewer,
+      midYearSummary
     );
   });
 
   return {
     fiscalYearId,
+    reviewPhase,
+    reviewPhaseLabel: reviewPhaseLabel(reviewPhase),
+    scoreViewLabel: scoreViewLabelForReviewPhase(reviewPhase),
     count: items.length,
-    pipThreshold: PIP_SUGGESTION_THRESHOLD,
+    decisionBands: {
+      reward: { min: REWARD_THRESHOLD, max: 100, decision: "REWARD" as const },
+      idp: { min: IDP_THRESHOLD, max: REWARD_THRESHOLD - 1, decision: "IDP" as const },
+      pip: { min: 0, max: IDP_THRESHOLD - 1, decision: "PIP" as const }
+    },
     items
   };
 };
@@ -217,10 +303,14 @@ export const listActPerformanceDecisions = async (
 export const submitManagerActDecision = async (
   userId: string,
   fiscalYearId: string,
+  reviewPhase: PerformanceReviewPhase,
   submitter: { id: string; role: string },
   payload: { decision: ActPerformanceDecisionType; feedback: string }
 ) => {
-  const { report, byUserId } = await loadActPerformanceDecisionsForFiscalYear(fiscalYearId);
+  const { report, byUserId } = await loadActPerformanceDecisionsForFiscalYear(
+    fiscalYearId,
+    reviewPhase
+  );
   const employee = report.employees.find((row) => row.userId === userId);
   if (!employee) {
     return { ok: false as const, status: 404, error: "Employee not found in moderated scorecard data" };
@@ -265,12 +355,30 @@ export const submitManagerActDecision = async (
     return { ok: false as const, status: 400, error: "CEO has already adopted this performance decision" };
   }
 
-  const slice = employee.byView.cumulative;
+  if (reviewPhase === "YearEnd") {
+    const midYear = await prisma.actPerformanceDecision.findUnique({
+      where: {
+        userId_fiscalYearId_reviewPhase: { userId, fiscalYearId, reviewPhase: "MidYear" }
+      }
+    });
+    if (!midYear || midYear.status !== "CeoApproved") {
+      return {
+        ok: false as const,
+        status: 400,
+        error: midYearGateError(),
+        code: "MIDYEAR_NOT_ADOPTED"
+      };
+    }
+  }
+
+  const scoreView = scoreViewForReviewPhase(reviewPhase);
+  const slice = employee.byView[scoreView];
   const selfScore = slice.all.self;
   const moderatedScore = slice.all.moderated;
   const now = new Date();
 
   const data = {
+    reviewPhase,
     selfCumulativeScore: selfScore,
     moderatedCumulativeScore: moderatedScore,
     managerDecision: payload.decision,
@@ -299,12 +407,13 @@ export const submitManagerActDecision = async (
 
 export const ceoAdoptActDecisions = async (
   fiscalYearId: string,
+  reviewPhase: PerformanceReviewPhase,
   ceoId: string,
   userIds: string[],
   comments?: string
 ) => {
   const rows = await prisma.actPerformanceDecision.findMany({
-    where: { fiscalYearId, userId: { in: userIds } },
+    where: { fiscalYearId, reviewPhase, userId: { in: userIds } },
     include: decisionInclude
   });
 
@@ -316,6 +425,22 @@ export const ceoAdoptActDecisions = async (
     const activeCheck = await assertUserActiveForProcessing(row.userId);
     if (!activeCheck.ok) {
       return { ok: false as const, status: activeCheck.status, error: activeCheck.error };
+    }
+  }
+
+  if (reviewPhase === "YearEnd") {
+    const midYearRows = await prisma.actPerformanceDecision.findMany({
+      where: { fiscalYearId, reviewPhase: "MidYear", userId: { in: userIds } }
+    });
+    const midYearByUser = new Map(midYearRows.map((r) => [r.userId, r]));
+    const blocked = userIds.filter((id) => midYearByUser.get(id)?.status !== "CeoApproved");
+    if (blocked.length > 0) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: midYearGateError(),
+        code: "MIDYEAR_NOT_ADOPTED"
+      };
     }
   }
 
@@ -350,12 +475,13 @@ export const ceoAdoptActDecisions = async (
 
 export const ceoReturnActDecisionsForAmendments = async (
   fiscalYearId: string,
+  reviewPhase: PerformanceReviewPhase,
   ceoId: string,
   entries: Array<{ userId: string; comments: string }>
 ) => {
   const userIds = entries.map((entry) => entry.userId);
   const rows = await prisma.actPerformanceDecision.findMany({
-    where: { fiscalYearId, userId: { in: userIds } },
+    where: { fiscalYearId, reviewPhase, userId: { in: userIds } },
     include: decisionInclude
   });
 
@@ -413,12 +539,17 @@ export const loadActPerformanceDecisionById = async (id: string) =>
     include: decisionInclude
   });
 
-export const decisionTypeLabel = (decision: ActPerformanceDecisionType) =>
-  decision === "PIP" ? "Performance Improvement Plan (PIP)" : "Individual Development Plan (IDP)";
+export const decisionTypeLabel = (decision: ActPerformanceDecisionType) => {
+  if (decision === "REWARD") return "Reward";
+  if (decision === "PIP") return "Performance Improvement Plan (PIP)";
+  return "Individual Development Plan (IDP)";
+};
 
 export type AdoptedActScorecardDto = {
   adopted: boolean;
   fiscalYearId: string;
+  reviewPhase: PerformanceReviewPhase;
+  reviewPhaseLabel: string;
   userId: string;
   fiscalYear: { id: string; year: number } | null;
   user: { id: string; name: string; department: string | null } | null;
@@ -433,15 +564,17 @@ export type AdoptedActScorecardDto = {
     ceoApprovedBy: { id: string; name: string } | null;
     selfCumulativeScore: number;
     moderatedCumulativeScore: number;
+    scoreViewLabel: string;
   } | null;
 };
 
 export const loadAdoptedActScorecard = async (
   userId: string,
-  fiscalYearId: string
+  fiscalYearId: string,
+  reviewPhase: PerformanceReviewPhase = "YearEnd"
 ): Promise<AdoptedActScorecardDto> => {
   const row = await prisma.actPerformanceDecision.findUnique({
-    where: { userId_fiscalYearId: { userId, fiscalYearId } },
+    where: { userId_fiscalYearId_reviewPhase: { userId, fiscalYearId, reviewPhase } },
     include: decisionInclude
   });
 
@@ -455,10 +588,15 @@ export const loadAdoptedActScorecard = async (
     select: { id: true, year: true }
   });
 
+  const phaseLabel = reviewPhaseLabel(reviewPhase);
+  const scoreLabel = scoreViewLabelForReviewPhase(reviewPhase);
+
   if (!row || row.status !== "CeoApproved" || !row.managerDecision || !row.managerFeedback) {
     return {
       adopted: false,
       fiscalYearId,
+      reviewPhase,
+      reviewPhaseLabel: phaseLabel,
       userId,
       fiscalYear: fiscalYear ? { id: fiscalYear.id, year: fiscalYear.year } : null,
       user: user
@@ -471,6 +609,8 @@ export const loadAdoptedActScorecard = async (
   return {
     adopted: true,
     fiscalYearId,
+    reviewPhase,
+    reviewPhaseLabel: phaseLabel,
     userId,
     fiscalYear: fiscalYear ? { id: fiscalYear.id, year: fiscalYear.year } : null,
     user: user
@@ -486,7 +626,8 @@ export const loadAdoptedActScorecard = async (
       ceoApprovedAt: row.ceoApprovedAt!.toISOString(),
       ceoApprovedBy: row.ceoApprovedBy,
       selfCumulativeScore: row.selfCumulativeScore,
-      moderatedCumulativeScore: row.moderatedCumulativeScore
+      moderatedCumulativeScore: row.moderatedCumulativeScore,
+      scoreViewLabel: scoreLabel
     }
   };
 };

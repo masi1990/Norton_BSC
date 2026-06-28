@@ -1,5 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { canSubmitManagerActDecision } from "../src/actPerformanceDecisions.js";
+import {
+  canSubmitManagerActDecision,
+  isMidYearAdopted,
+  midYearGateError,
+  suggestDecisionFromScore
+} from "../src/actPerformanceDecisions.js";
+
+describe("suggestDecisionFromScore", () => {
+  it("suggests Reward for scores 80 and above", () => {
+    expect(suggestDecisionFromScore(100)).toBe("REWARD");
+    expect(suggestDecisionFromScore(80)).toBe("REWARD");
+  });
+
+  it("suggests IDP for scores from 60 to 79", () => {
+    expect(suggestDecisionFromScore(79)).toBe("IDP");
+    expect(suggestDecisionFromScore(60)).toBe("IDP");
+  });
+
+  it("suggests PIP for scores below 60", () => {
+    expect(suggestDecisionFromScore(59)).toBe("PIP");
+    expect(suggestDecisionFromScore(0)).toBe("PIP");
+  });
+});
 
 describe("canSubmitManagerActDecision", () => {
   const managerEmployee = { userId: "mgr-1", role: "Manager" };
@@ -52,5 +74,27 @@ describe("canSubmitManagerActDecision", () => {
         "ManagerSubmitted"
       )
     ).toBe(false);
+  });
+});
+
+describe("isMidYearAdopted", () => {
+  it("requires CeoApproved status", () => {
+    expect(isMidYearAdopted(null)).toBe(false);
+    expect(isMidYearAdopted({ managerDecision: "REWARD", status: "ManagerSubmitted", ceoApprovedAt: null })).toBe(
+      false
+    );
+    expect(
+      isMidYearAdopted({
+        managerDecision: "REWARD",
+        status: "CeoApproved",
+        ceoApprovedAt: "2026-01-01T00:00:00.000Z"
+      })
+    ).toBe(true);
+  });
+});
+
+describe("midYearGateError", () => {
+  it("describes the half-year prerequisite", () => {
+    expect(midYearGateError()).toContain("CEO-adopted");
   });
 });

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { achievementPercentClass, kriBandClass, kriStatusClass } from "@/lib/kri";
 import { StatusBadge } from "@/components/StatusBadge";
+import { ListPanel } from "@/components/ListPanel";
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
 
@@ -722,12 +723,16 @@ export function DashboardPerformanceOverview() {
         <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 className="text-lg font-semibold text-slate-900">Department performance</h3>
           <p className="mt-1 text-sm text-slate-600">Ranked by average cumulative weighted score.</p>
-          <div className="mt-4 space-y-3">
-            {data.departments.length === 0 ? (
-              <p className="text-sm text-slate-500">No department data for selected filters.</p>
-            ) : (
-              data.departments.slice(0, 10).map((dept) => (
-                <div key={dept.department}>
+          <div className="mt-4">
+            <ListPanel
+              items={data.departments}
+              accent="check"
+              searchPlaceholder="Search department…"
+              filterItem={(dept, q) => dept.department.toLowerCase().includes(q)}
+              getItemKey={(dept) => dept.department}
+              emptyMessage="No department data for selected filters."
+              renderItem={(dept) => (
+                <div>
                   <div className="mb-1 flex items-center justify-between text-sm">
                     <span className="font-medium text-slate-800">{dept.department}</span>
                     <span className="tabular-nums text-slate-600">
@@ -744,45 +749,43 @@ export function DashboardPerformanceOverview() {
                     {dept.scorecards} lines · {dept.okCount} OK · {fmt(dept.moderatedCoverage, 0)}% moderated
                   </p>
                 </div>
-              ))
-            )}
+              )}
+            />
           </div>
         </article>
 
         <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 className="text-lg font-semibold text-slate-900">Multi-year trend</h3>
           <p className="mt-1 text-sm text-slate-600">Moderation coverage and achievement across fiscal years.</p>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full min-w-[480px] text-left text-sm">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="p-2">Year</th>
-                  <th className="p-2">Lines</th>
-                  <th className="p-2">Coverage</th>
-                  <th className="p-2">Avg weighted</th>
-                  <th className="p-2">OK count</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.multiYearTrend.map((row) => (
-                  <tr
-                    key={row.fiscalYearId}
-                    className={`border-t border-slate-100 ${row.fiscalYearId === data.fiscalYear.id ? "bg-amber-50/60" : ""}`}
-                  >
-                    <td className="p-2 font-medium">
-                      {row.year}
-                      {row.fiscalYearId === data.fiscalYear.id ? (
-                        <span className="ml-2 text-xs text-amber-700">selected</span>
-                      ) : null}
-                    </td>
-                    <td className="p-2 tabular-nums">{row.scorecards}</td>
-                    <td className="p-2 tabular-nums">{fmt(row.moderatedCoverage)}%</td>
-                    <td className="p-2 tabular-nums">{fmt(row.averageWeighted, 2)}</td>
-                    <td className="p-2 tabular-nums">{row.okCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="mt-3">
+            <ListPanel
+              items={data.multiYearTrend}
+              accent="check"
+              searchPlaceholder="Search fiscal year…"
+              filterItem={(row, q) => String(row.year).includes(q)}
+              getItemKey={(row) => row.fiscalYearId}
+              emptyMessage="No multi-year trend data."
+              renderItem={(row) => (
+                <div
+                  className={`grid gap-2 rounded-lg border px-3 py-2 text-sm sm:grid-cols-5 sm:items-center ${
+                    row.fiscalYearId === data.fiscalYear.id
+                      ? "border-amber-200 bg-amber-50/60"
+                      : "border-slate-200 bg-white"
+                  }`}
+                >
+                  <span className="font-medium text-slate-900">
+                    {row.year}
+                    {row.fiscalYearId === data.fiscalYear.id ? (
+                      <span className="ml-2 text-xs text-amber-700">selected</span>
+                    ) : null}
+                  </span>
+                  <span className="tabular-nums text-slate-700">{row.scorecards} lines</span>
+                  <span className="tabular-nums text-slate-700">{fmt(row.moderatedCoverage)}% coverage</span>
+                  <span className="tabular-nums text-slate-700">{fmt(row.averageWeighted, 2)} avg wt</span>
+                  <span className="tabular-nums text-slate-700">{row.okCount} OK</span>
+                </div>
+              )}
+            />
           </div>
         </article>
       </section>
@@ -795,12 +798,20 @@ export function DashboardPerformanceOverview() {
               Open workspace
             </Link>
           </div>
-          {data.queues.manager.items.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-500">No submitted scorecards awaiting manager review.</p>
-          ) : (
-            <ul className="mt-3 divide-y divide-slate-100">
-              {data.queues.manager.items.map((item) => (
-                <li key={item.scorecardId} className="flex items-start justify-between gap-3 py-3 text-sm">
+          <div className="mt-3">
+            <ListPanel
+              items={data.queues.manager.items}
+              accent="check"
+              searchPlaceholder="Search employee, KPI, or department…"
+              filterItem={(item, q) =>
+                item.userName.toLowerCase().includes(q) ||
+                item.kpiTitle.toLowerCase().includes(q) ||
+                item.department.toLowerCase().includes(q)
+              }
+              getItemKey={(item) => item.scorecardId}
+              emptyMessage="No submitted scorecards awaiting manager review."
+              renderItem={(item) => (
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 py-3 text-sm last:border-0">
                   <div>
                     <p className="font-medium text-slate-900">{item.userName}</p>
                     <p className="text-slate-600">{item.kpiTitle}</p>
@@ -809,10 +820,10 @@ export function DashboardPerformanceOverview() {
                   <span className={`shrink-0 tabular-nums ${achievementPercentClass(item.cumulativeAchieve)}`}>
                     {fmt(item.cumulativeAchieve)}%
                   </span>
-                </li>
-              ))}
-            </ul>
-          )}
+                </div>
+              )}
+            />
+          </div>
         </article>
 
         <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -822,12 +833,18 @@ export function DashboardPerformanceOverview() {
               Open moderation
             </Link>
           </div>
-          {data.queues.moderation.items.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-500">No items awaiting moderation calibration.</p>
-          ) : (
-            <ul className="mt-3 divide-y divide-slate-100">
-              {data.queues.moderation.items.map((item) => (
-                <li key={item.scorecardId} className="flex items-start justify-between gap-3 py-3 text-sm">
+          <div className="mt-3">
+            <ListPanel
+              items={data.queues.moderation.items}
+              accent="check"
+              searchPlaceholder="Search employee or KPI…"
+              filterItem={(item, q) =>
+                item.userName.toLowerCase().includes(q) || item.kpiTitle.toLowerCase().includes(q)
+              }
+              getItemKey={(item) => item.scorecardId}
+              emptyMessage="No items awaiting moderation calibration."
+              renderItem={(item) => (
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 py-3 text-sm last:border-0">
                   <div>
                     <p className="font-medium text-slate-900">{item.userName}</p>
                     <p className="text-slate-600">{item.kpiTitle}</p>
@@ -838,15 +855,17 @@ export function DashboardPerformanceOverview() {
                       {fmt(item.cumulativeAchieve)}%
                     </span>
                     <p className="mt-1">
-                      <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${kriBandClass(item.kriBand as "Green" | "Yellow" | "Red")}`}>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-xs font-medium ${kriBandClass(item.kriBand as "Green" | "Yellow" | "Red")}`}
+                      >
                         {item.kriBand}
                       </span>
                     </p>
                   </div>
-                </li>
-              ))}
-            </ul>
-          )}
+                </div>
+              )}
+            />
+          </div>
         </article>
       </section>
 
@@ -856,81 +875,74 @@ export function DashboardPerformanceOverview() {
           <p className="mt-1 text-sm text-slate-600">
             Lines below 90% cumulative achievement — Act phase follow-up required.
           </p>
-          {data.atRisk.length === 0 ? (
-            <p className="mt-3 text-sm text-emerald-700">All lines are at or above the 90% KRI threshold.</p>
-          ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full min-w-[520px] text-left text-sm">
-                <thead className="text-slate-600">
-                  <tr>
-                    <th className="p-2">Employee</th>
-                    <th className="p-2">KPI</th>
-                    <th className="p-2">Achieve</th>
-                    <th className="p-2">Corrective</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.atRisk.map((row) => (
-                    <tr key={row.scorecardId} className="border-t border-rose-100">
-                      <td className="p-2">
-                        <p className="font-medium">{row.userName}</p>
-                        <p className="text-xs text-slate-500">{row.department}</p>
-                      </td>
-                      <td className="p-2 text-slate-700">{row.kpiTitle}</td>
-                      <td className={`p-2 tabular-nums ${achievementPercentClass(row.cumulativeAchieve)}`}>
-                        {fmt(row.cumulativeAchieve)}%
-                      </td>
-                      <td className="p-2">
-                        {row.hasCorrectiveAction ? (
-                          <span className="rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
-                            Yes
-                          </span>
-                        ) : (
-                          <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-800">
-                            Missing
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <div className="mt-3">
+            <ListPanel
+              items={data.atRisk}
+              accent="check"
+              searchPlaceholder="Search employee, department, or KPI…"
+              filterItem={(row, q) =>
+                row.userName.toLowerCase().includes(q) ||
+                row.department.toLowerCase().includes(q) ||
+                row.kpiTitle.toLowerCase().includes(q)
+              }
+              getItemKey={(row) => row.scorecardId}
+              emptyMessage="All lines are at or above the 90% KRI threshold."
+              renderItem={(row) => (
+                <div className="grid gap-2 rounded-lg border border-rose-100 bg-white px-3 py-2 text-sm sm:grid-cols-[1fr_1fr_auto_auto] sm:items-center">
+                  <div>
+                    <p className="font-medium text-slate-900">{row.userName}</p>
+                    <p className="text-xs text-slate-500">{row.department}</p>
+                  </div>
+                  <p className="text-slate-700">{row.kpiTitle}</p>
+                  <span className={`tabular-nums ${achievementPercentClass(row.cumulativeAchieve)}`}>
+                    {fmt(row.cumulativeAchieve)}%
+                  </span>
+                  <span>
+                    {row.hasCorrectiveAction ? (
+                      <span className="rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
+                        Corrective action
+                      </span>
+                    ) : (
+                      <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-800">
+                        Missing action
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
+            />
+          </div>
         </article>
 
         <article className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <h3 className="text-lg font-semibold text-slate-900">Variance highlights</h3>
           <p className="mt-1 text-sm text-slate-600">Largest target vs actual gaps (&gt;10% below target).</p>
-          {data.varianceHighlights.length === 0 ? (
-            <p className="mt-3 text-sm text-slate-500">No significant variances for the selected period.</p>
-          ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full min-w-[480px] text-left text-sm">
-                <thead className="text-slate-600">
-                  <tr>
-                    <th className="p-2">Employee</th>
-                    <th className="p-2">Variance</th>
-                    <th className="p-2">Achieve</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.varianceHighlights.map((row) => (
-                    <tr key={row.scorecardId} className="border-t border-slate-100">
-                      <td className="p-2">
-                        <p className="font-medium">{row.userName}</p>
-                        <p className="text-xs text-slate-500">{row.department}</p>
-                      </td>
-                      <td className="p-2 tabular-nums text-rose-700">{fmt(row.variancePercent)}%</td>
-                      <td className={`p-2 tabular-nums ${achievementPercentClass(row.cumulativeAchieve)}`}>
-                        {fmt(row.cumulativeAchieve)}%
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <div className="mt-3">
+            <ListPanel
+              items={data.varianceHighlights}
+              accent="check"
+              searchPlaceholder="Search employee or department…"
+              filterItem={(row, q) =>
+                row.userName.toLowerCase().includes(q) || row.department.toLowerCase().includes(q)
+              }
+              getItemKey={(row) => row.scorecardId}
+              emptyMessage="No significant variances for the selected period."
+              renderItem={(row) => (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm">
+                  <div>
+                    <p className="font-medium text-slate-900">{row.userName}</p>
+                    <p className="text-xs text-slate-500">{row.department}</p>
+                  </div>
+                  <div className="flex items-center gap-4 tabular-nums">
+                    <span className="text-rose-700">{fmt(row.variancePercent)}% variance</span>
+                    <span className={achievementPercentClass(row.cumulativeAchieve)}>
+                      {fmt(row.cumulativeAchieve)}% achieve
+                    </span>
+                  </div>
+                </div>
+              )}
+            />
+          </div>
         </article>
       </section>
     </div>

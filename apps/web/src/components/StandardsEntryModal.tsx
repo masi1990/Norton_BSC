@@ -7,9 +7,18 @@ import {
   STANDARDS_STAGE_CATALOG,
   defaultDocumentTypeForStage,
   stageLabel,
+  type StandardsMonthlyMatrixReport,
   type StandardsStageKey
 } from "@/lib/standardsStageCatalog";
+import { StandardsMonthlyMatrixPanels } from "@/components/StandardsMonthlyMatrixTable";
 import { AggregationModeBadge, ProcessOwnerBadge, StandardsKpiBadge } from "@/components/CascadeIndicators";
+import {
+  ASSIGNEES_LABEL,
+  KPI_OWNER_LABEL,
+  STANDARDS_REGISTER_LABEL,
+  STANDARDS_REGISTER_READ_ONLY,
+  TC_MANAGER_LABEL
+} from "@/lib/kpiLineTerminology";
 
 type StandardsProject = {
   id: string;
@@ -66,6 +75,9 @@ type StandardsProgressResponse = {
   assigneeCount: number;
   lastUpdatedAt: string | null;
   lastUpdatedBy: { id: string; name: string } | null;
+  monthlyMatrix?: StandardsMonthlyMatrixReport;
+  monthlyMatrixByTechnicalCommittee?: Record<string, StandardsMonthlyMatrixReport>;
+  matrixSource?: "manual" | "derived";
   projects: StandardsProject[];
 };
 
@@ -129,6 +141,54 @@ async function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function cloneMatrix(matrix: StandardsMonthlyMatrixReport): StandardsMonthlyMatrixReport {
+  return JSON.parse(JSON.stringify(matrix)) as StandardsMonthlyMatrixReport;
+}
+
+function columnTotalsForRows(rows: StandardsMonthlyMatrixReport["pipeline"]): number[] {
+  const totals = Array(12).fill(0);
+  for (const row of rows) {
+    row.months.forEach((value, index) => {
+      totals[index] += value;
+    });
+  }
+  return totals;
+}
+
+function updateMatrixMonth(
+  matrix: StandardsMonthlyMatrixReport,
+  section: "pipeline" | "published",
+  stage: StandardsStageKey,
+  monthIndex: number,
+  rawValue: string
+): StandardsMonthlyMatrixReport {
+  const next = cloneMatrix(matrix);
+  const parsed = Math.max(0, Math.floor(Number(rawValue) || 0));
+  next[section] = next[section].map((row) => {
+    if (row.stage !== stage) return row;
+    const months = [...row.months];
+    months[monthIndex] = parsed;
+    return { ...row, months, total: months.reduce((sum, n) => sum + n, 0) };
+  });
+  if (section === "pipeline") {
+    next.pipelineTotals = columnTotalsForRows(next.pipeline);
+  } else {
+    next.publishedTotals = columnTotalsForRows(next.published);
+  }
+  return next;
+}
+
+function matrixToStageMonthCounts(
+  matrix: StandardsMonthlyMatrixReport,
+  isSector: boolean
+): Array<{ stage: StandardsStageKey; months: number[] }> {
+  const rows = isSector ? matrix.published : matrix.pipeline;
+  return rows.map((row) => ({
+    stage: row.stage,
+    months: row.months.map((n) => Math.max(0, Math.floor(Number(n) || 0)))
+  }));
+}
+
 export function StandardsEntryModal({
   open,
   onClose,
@@ -142,8 +202,10 @@ export function StandardsEntryModal({
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const saveInFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
   const [meta, setMeta] = useState<StandardsProgressResponse | null>(null);
   const [drafts, setDrafts] = useState<DraftProject[]>([]);
+  const [matrixDraft, setMatrixDraft] = useState<StandardsMonthlyMatrixReport | null>(null);
 
   const isSector = meta?.standardsKpiKind === "SectorDeliverables";
   const lineTechnicalCommittee = meta?.technicalCommittee ?? null;
@@ -168,10 +230,12 @@ export function StandardsEntryModal({
       );
       setMeta(data);
       setDrafts(data.projects.map(toDraft));
+      setMatrixDraft(data.monthlyMatrix ? cloneMatrix(data.monthlyMatrix) : null);
     } catch (e) {
       setError((e as Error).message);
       setMeta(null);
       setDrafts([]);
+      setMatrixDraft(null);
     } finally {
       setLoading(false);
     }
@@ -179,6 +243,7 @@ export function StandardsEntryModal({
 
   useEffect(() => {
     if (!open) return;
+    setSuccess(null);
     void load();
   }, [open, load]);
 
@@ -227,6 +292,23 @@ export function StandardsEntryModal({
     ]);
   };
 
+  const addPublishedRow = () => {
+    const defaultTc = lineTechnicalCommittee?.id ?? committees[0]?.id ?? "";
+    setDrafts((rows) => [
+      ...rows,
+      {
+        key: `new-${Date.now()}`,
+        projectRef: "",
+        documentType: "ARS",
+        proceduralStage: "PublishedStandard",
+        titleEn: "",
+        titleFr: "",
+        technicalCommitteeId: defaultTc,
+        publishedAt: ""
+      }
+    ]);
+  };
+
   const updateRow = (key: string, patch: Partial<DraftProject>) => {
     setDrafts((rows) =>
       rows.map((row) => {
@@ -241,10 +323,31 @@ export function StandardsEntryModal({
   };
 
   const removeRow = (key: string) => {
-    setDrafts((rows) =>
-      rows.map((row) => (row.key === key ? { ...row, delete: !row.delete } : row))
-    );
+    setDrafts((rows) => {
+      const target = rows.find((row) => row.key === key);
+      if (!target) return rows;
+      // Unsaved blank rows can be dropped immediately — no API delete needed.
+      if (target.key.startsWith("new-") && !target.projectRef.trim()) {
+        return rows.filter((row) => row.key !== key);
+      }
+      return rows.map((row) => (row.key === key ? { ...row, delete: !row.delete } : row));
+    });
   };
+
+  const projectsForSave = (rows: DraftProject[]) =>
+    rows
+      .filter((row) => row.delete === true || row.projectRef.trim().length > 0)
+      .map((row) => ({
+        projectRef: row.projectRef.trim(),
+        documentType: row.documentType,
+        proceduralStage: row.proceduralStage,
+        titleEn: row.titleEn.trim() || null,
+        titleFr: row.titleFr.trim() || null,
+        title: row.titleEn.trim() || null,
+        technicalCommitteeId: row.technicalCommitteeId || lineTechnicalCommittee?.id || null,
+        publishedAt: row.publishedAt ? new Date(row.publishedAt).toISOString() : null,
+        delete: row.delete === true
+      }));
 
   const uploadDocument = async (progressId: string, language: "en" | "fr", file: File) => {
     setUploadingKey(`${progressId}-${language}`);
@@ -271,11 +374,17 @@ export function StandardsEntryModal({
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
     if (!meta?.canEdit || saving || saveInFlightRef.current) return;
+    if (!matrixDraft) {
+      setError("Monthly matrix is not loaded yet.");
+      return;
+    }
     saveInFlightRef.current = true;
     setSaving(true);
     setError(null);
+    setSuccess(null);
     try {
-      const active = drafts.filter((row) => !row.delete && row.projectRef.trim());
+      const payload = projectsForSave(drafts);
+      const active = payload.filter((row) => !row.delete);
       for (const row of active) {
         if (!row.projectRef.trim()) {
           throw new Error("Every standard needs a reference code.");
@@ -283,28 +392,30 @@ export function StandardsEntryModal({
         if (isSector && !hasFixedLineTc && !row.technicalCommitteeId) {
           throw new Error("Select a technical committee for each published standard.");
         }
-        if (isSector && (!row.titleEn.trim() || !row.titleFr.trim())) {
+        if (isSector && (!row.titleEn?.trim() || !row.titleFr?.trim())) {
           throw new Error("Published standards require titles in both English and French.");
+        }
+        if (isSector && row.publishedAt) {
+          const published = new Date(row.publishedAt);
+          if (Number.isNaN(published.getTime())) {
+            throw new Error("Published date is invalid.");
+          }
         }
       }
       await apiJson(`/api/standards/tc-lines/${departmentKpiId}/progress`, {
         method: "PUT",
         body: JSON.stringify({
           fiscalYearId,
-          projects: drafts.map((row) => ({
-            projectRef: row.projectRef.trim(),
-            documentType: row.documentType,
-            proceduralStage: row.proceduralStage,
-            titleEn: row.titleEn.trim() || null,
-            titleFr: row.titleFr.trim() || null,
-            title: row.titleEn.trim() || null,
-            technicalCommitteeId: row.technicalCommitteeId || lineTechnicalCommittee?.id || null,
-            publishedAt: row.publishedAt ? new Date(row.publishedAt).toISOString() : null,
-            delete: row.delete === true
-          }))
+          projects: payload,
+          stageMonthCounts: matrixToStageMonthCounts(matrixDraft, isSector)
         })
       });
       onSaved?.();
+      setSuccess(
+        isSector
+          ? "Stage 7 monthly counts and published standards saved — scorecards synced."
+          : "Pipeline monthly counts and projects saved — scorecards synced."
+      );
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -366,21 +477,30 @@ export function StandardsEntryModal({
 
   if (!open) return null;
 
+  const lineAssignees = (meta?.assignees ?? []).filter((row) => !row.isProcessOwner);
+  const modalTitle = isSector
+    ? "Standards register — sector deliverables"
+    : "Standards register — pipeline status";
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="standards-entry-title"
-        className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-lg bg-white shadow-xl"
+        className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
       >
-        <div className="border-b border-slate-200 px-5 py-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 id="standards-entry-title" className="text-lg font-semibold text-slate-900">
-                {isSector ? "Develop standards in the following sectors" : "Status of standards under development"}
-              </h2>
-              <p className="mt-1 text-sm text-slate-600">{kpiTitle || meta?.kpiTitle}</p>
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 px-6 py-4">
+          <div>
+            <h2 id="standards-entry-title" className="text-lg font-semibold text-slate-900">
+              {STANDARDS_REGISTER_LABEL}
+            </h2>
+            <p className="mt-0.5 text-sm text-slate-600">{modalTitle}</p>
+            <p className="mt-1 text-sm text-slate-600">{kpiTitle || meta?.kpiTitle}</p>
               <div className="mt-2 flex flex-wrap gap-2 text-xs">
                 <AggregationModeBadge mode={meta?.aggregationMode ?? "SharedOutcome"} />
                 <StandardsKpiBadge />
@@ -399,7 +519,7 @@ export function StandardsEntryModal({
               {meta ? (
                 <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">TC manager</p>
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{TC_MANAGER_LABEL}</p>
                     <p className="mt-1 font-medium text-slate-900">
                       {meta.tcManager?.name ??
                         meta.technicalCommittee?.manager?.name ??
@@ -414,105 +534,251 @@ export function StandardsEntryModal({
                     ) : null}
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                      Process owner &amp; assignees
-                    </p>
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">KPI line team</p>
                     {meta.processOwner ? (
                       <p className="mt-1 text-slate-900">
+                        <span className="font-medium text-slate-500">{KPI_OWNER_LABEL}:</span>{" "}
                         <span className="font-medium">{meta.processOwner.name}</span>
-                        <span className="ml-2 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-violet-800">
-                          Process owner
-                        </span>
                       </p>
                     ) : (
-                      <p className="mt-1 text-slate-600">No process owner designated</p>
+                      <p className="mt-1 text-slate-600">No KPI owner designated</p>
                     )}
-                    {meta.assignees.length > 0 ? (
-                      <ul className="mt-2 flex flex-wrap gap-1.5">
-                        {meta.assignees.map((assignee) => (
-                          <li
-                            key={assignee.userId}
-                            className={`rounded-full px-2 py-0.5 text-xs ${
-                              assignee.isProcessOwner
-                                ? "bg-violet-100 font-medium text-violet-900"
-                                : "bg-white text-slate-700 ring-1 ring-slate-200"
-                            }`}
-                            title={
-                              assignee.reviewingManager
-                                ? `Matrix reviewer: ${assignee.reviewingManager.name}`
-                                : undefined
-                            }
-                          >
-                            {assignee.name}
-                            {assignee.reviewingManager ? (
-                              <span className="text-slate-500"> · {assignee.reviewingManager.name}</span>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
+                    {lineAssignees.length > 0 ? (
+                      <p className="mt-2 text-slate-700">
+                        <span className="font-medium text-slate-500">{ASSIGNEES_LABEL}:</span>{" "}
+                        {lineAssignees.map((assignee) => assignee.name).join(", ")}
+                      </p>
                     ) : (
                       <p className="mt-2 text-xs text-slate-500">No assignees on this line</p>
                     )}
                   </div>
                 </div>
               ) : null}
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="rounded px-2 py-1 text-sm text-slate-500 hover:bg-slate-100 disabled:opacity-50"
-            >
-              Close
-            </button>
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="rounded-lg px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+          >
+            Close
+          </button>
         </div>
 
         <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5">
+            {error ? <p className="text-sm text-rose-700">{error}</p> : null}
+            {success ? <p className="text-sm text-emerald-700">{success}</p> : null}
             {loading ? (
-              <p className="text-sm text-slate-600">Loading standards register…</p>
-            ) : error && !meta ? (
-              <p className="text-sm text-rose-700">{error}</p>
-            ) : (
+              <p className="text-sm text-slate-500">Loading standards register…</p>
+            ) : error && !meta ? null : (
               <>
                 {!meta?.canEdit ? (
-                  <p className="mb-3 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">
-                    Read-only view — only the TC process owner may edit this register.
+                  <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                    {STANDARDS_REGISTER_READ_ONLY}
+                  </p>
+                ) : matrixDraft ? (
+                  <p className="rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-950">
+                    As TC manager, enter monthly counts in the matrix below (stages{" "}
+                    {isSector ? "7" : "0–6"}). Totals sync to scorecards for everyone on this line when you
+                    save. You can also register individual standards projects below.
                   </p>
                 ) : null}
 
                 {!isSector ? (
-                  <div className="mb-4 overflow-x-auto rounded border border-slate-200">
-                    <table className="w-full min-w-[720px] text-left text-[11px] text-slate-600">
-                      <thead className="bg-slate-50">
-                        <tr>
-                          <th className="p-2">Stage</th>
-                          <th className="p-2">Document</th>
-                          <th className="p-2">Abbr.</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {STANDARDS_STAGE_CATALOG.filter((row) => row.index <= 6).map((row) => (
-                          <tr key={row.stage} className="border-t border-slate-100">
-                            <td className="p-2">{stageLabel(row.index, row.stageName)}</td>
-                            <td className="p-2">{row.documentName}</td>
-                            <td className="p-2 font-mono">{row.abbreviation}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <>
+                    {matrixDraft ? (
+                      <StandardsMonthlyMatrixPanels
+                        matrix={matrixDraft}
+                        showPublished={false}
+                        editable={!!meta?.canEdit}
+                        disabled={saving}
+                        onMonthChange={(section, stage, monthIndex, value) =>
+                          setMatrixDraft((current) =>
+                            current ? updateMatrixMonth(current, section, stage, monthIndex, value) : current
+                          )
+                        }
+                      />
+                    ) : null}
+
+                    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                      <header className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                        <h3 className="text-sm font-semibold text-slate-900">Standards projects</h3>
+                        <p className="mt-1 text-xs text-slate-600">
+                          Register pipeline projects — Ref, type, stage, and title (aligned with the standards
+                          pipeline report).
+                        </p>
+                      </header>
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[720px] text-left text-sm">
+                          <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                            <tr>
+                              <th className="p-2">Ref</th>
+                              <th className="p-2">Type</th>
+                              <th className="p-2">Stage</th>
+                              <th className="p-2">Title</th>
+                              {meta?.canEdit ? <th className="w-16 p-2" /> : null}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {drafts.length === 0 ? (
+                              <tr>
+                                <td colSpan={meta?.canEdit ? 5 : 4} className="p-4 text-slate-500">
+                                  No standards projects registered yet.
+                                </td>
+                              </tr>
+                            ) : (
+                              drafts.map((row) => (
+                                <tr
+                                  key={row.key}
+                                  className={`border-t border-slate-100 ${row.delete ? "opacity-50 line-through" : ""}`}
+                                >
+                                  <td className="p-2">
+                                    {meta?.canEdit ? (
+                                      <input
+                                        className="w-full rounded border border-slate-300 px-2 py-1"
+                                        value={row.projectRef}
+                                        disabled={saving}
+                                        onChange={(e) => updateRow(row.key, { projectRef: e.target.value })}
+                                        placeholder="NWIP-001"
+                                      />
+                                    ) : (
+                                      row.projectRef
+                                    )}
+                                  </td>
+                                  <td className="p-2">
+                                    {meta?.canEdit ? (
+                                      <select
+                                        className="w-full rounded border border-slate-300 px-2 py-1"
+                                        value={row.documentType}
+                                        disabled={saving}
+                                        onChange={(e) => updateRow(row.key, { documentType: e.target.value })}
+                                      >
+                                        {STANDARDS_DOCUMENT_TYPES.map((type) => (
+                                          <option key={type} value={type}>
+                                            {type}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      row.documentType
+                                    )}
+                                  </td>
+                                  <td className="p-2">
+                                    {meta?.canEdit ? (
+                                      <select
+                                        className="w-full rounded border border-slate-300 px-2 py-1"
+                                        value={row.proceduralStage}
+                                        disabled={saving}
+                                        onChange={(e) =>
+                                          updateRow(row.key, {
+                                            proceduralStage: e.target.value as StandardsStageKey
+                                          })
+                                        }
+                                      >
+                                        {allowedStages.map((stage) => (
+                                          <option key={stage} value={stage}>
+                                            {stageDisplay[stage]}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      stageDisplay[row.proceduralStage]
+                                    )}
+                                  </td>
+                                  <td className="p-2">
+                                    {meta?.canEdit ? (
+                                      <input
+                                        className="w-full rounded border border-slate-300 px-2 py-1"
+                                        value={row.titleEn}
+                                        disabled={saving}
+                                        onChange={(e) => updateRow(row.key, { titleEn: e.target.value })}
+                                      />
+                                    ) : (
+                                      row.titleEn || "—"
+                                    )}
+                                  </td>
+                                  {meta?.canEdit ? (
+                                    <td className="p-2">
+                                      <div className="flex flex-col gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={saving}
+                                          className="text-left text-xs text-rose-700 hover:underline"
+                                          onClick={() => removeRow(row.key)}
+                                        >
+                                          {row.delete ? "Undo remove" : "Remove"}
+                                        </button>
+                                        {row.key.startsWith("new-") && !row.projectRef.trim() ? (
+                                          <button
+                                            type="button"
+                                            disabled={saving}
+                                            className="text-left text-xs text-slate-500 hover:underline"
+                                            onClick={() =>
+                                              setDrafts((rows) => rows.filter((item) => item.key !== row.key))
+                                            }
+                                          >
+                                            Discard
+                                          </button>
+                                        ) : null}
+                                      </div>
+                                    </td>
+                                  ) : null}
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+                  </>
                 ) : null}
 
                 {isSector ? (
                   <div className="space-y-6">
+                    {matrixDraft ? (
+                      <StandardsMonthlyMatrixPanels
+                        matrix={matrixDraft}
+                        showPipeline={false}
+                        editable={!!meta?.canEdit}
+                        disabled={saving}
+                        onMonthChange={(section, stage, monthIndex, value) =>
+                          setMatrixDraft((current) =>
+                            current ? updateMatrixMonth(current, section, stage, monthIndex, value) : current
+                          )
+                        }
+                      />
+                    ) : null}
+                    {meta?.canEdit && groupedSectorDrafts.length === 0 ? (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-100 bg-indigo-50 px-4 py-3">
+                        <p className="text-sm text-indigo-950">
+                          Register published African Regional Standards (ARS) for{" "}
+                          {lineTechnicalCommittee
+                            ? `${lineTechnicalCommittee.code} — ${lineTechnicalCommittee.name}`
+                            : "the selected technical committee"}
+                          . Counts sync to your scorecard months when you save.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={saving || committees.length === 0}
+                          onClick={addPublishedRow}
+                          className="shrink-0 rounded-md bg-indigo-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-800 disabled:opacity-50"
+                        >
+                          + Add published standard
+                        </button>
+                      </div>
+                    ) : null}
                     {groupedSectorDrafts.length === 0 ? (
-                      <p className="text-sm text-slate-500">No published standards registered yet.</p>
+                      <>
+                        <p className="text-sm text-slate-500">No published standards registered yet.</p>
+                      </>
                     ) : (
-                      groupedSectorDrafts.map((group) => (
-                        <section key={group.committee?.id ?? "none"} className="rounded-lg border border-slate-200">
-                          <header className="border-b border-slate-200 bg-slate-50 px-3 py-2">
+                      groupedSectorDrafts.map((group) => {
+                        const tcKey = group.committee?.id ?? "__none__";
+                        const tcMatrix = meta?.monthlyMatrixByTechnicalCommittee?.[tcKey];
+                        return (
+                        <section key={group.committee?.id ?? "none"} className="space-y-4">
+                          <header className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
                             <h3 className="text-sm font-semibold text-slate-900">
                               {group.committee
                                 ? `${group.committee.code} — ${group.committee.name}`
@@ -524,6 +790,16 @@ export function StandardsEntryModal({
                               </p>
                             ) : null}
                           </header>
+
+                          {tcMatrix && !matrixDraft ? (
+                            <StandardsMonthlyMatrixPanels matrix={tcMatrix} showPipeline={false} />
+                          ) : null}
+
+                          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                            <header className="border-b border-slate-200 bg-slate-50 px-3 py-2">
+                              <h4 className="text-sm font-semibold text-slate-900">Published standards register</h4>
+                              <p className="mt-0.5 text-xs text-slate-600">Ref, titles, publication date, and final documents.</p>
+                            </header>
                           <div className="overflow-x-auto">
                             <table className="w-full min-w-[900px] text-left text-sm">
                               <thead className="text-xs uppercase text-slate-500">
@@ -619,14 +895,28 @@ export function StandardsEntryModal({
                                     <td className="p-2">{renderDocumentCell(row)}</td>
                                     {meta?.canEdit ? (
                                       <td className="p-2">
-                                        <button
-                                          type="button"
-                                          disabled={saving}
-                                          className="text-xs text-rose-700 hover:underline"
-                                          onClick={() => removeRow(row.key)}
-                                        >
-                                          {row.delete ? "Undo" : "Remove"}
-                                        </button>
+                                        <div className="flex flex-col gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={saving}
+                                            className="text-left text-xs text-rose-700 hover:underline"
+                                            onClick={() => removeRow(row.key)}
+                                          >
+                                            {row.delete ? "Undo remove" : "Remove"}
+                                          </button>
+                                          {row.key.startsWith("new-") && !row.projectRef.trim() ? (
+                                            <button
+                                              type="button"
+                                              disabled={saving}
+                                              className="text-left text-xs text-slate-500 hover:underline"
+                                              onClick={() =>
+                                                setDrafts((rows) => rows.filter((item) => item.key !== row.key))
+                                              }
+                                            >
+                                              Discard
+                                            </button>
+                                          ) : null}
+                                        </div>
                                       </td>
                                     ) : null}
                                   </tr>
@@ -634,121 +924,15 @@ export function StandardsEntryModal({
                               </tbody>
                             </table>
                           </div>
+                          </div>
                         </section>
-                      ))
+                      );
+                      })
                     )}
                   </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[720px] text-left text-sm">
-                      <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                        <tr>
-                          <th className="p-2">Ref</th>
-                          <th className="p-2">Type</th>
-                          <th className="p-2">Stage</th>
-                          <th className="p-2">Title</th>
-                          {meta?.canEdit ? <th className="p-2 w-16" /> : null}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {drafts.length === 0 ? (
-                          <tr>
-                            <td colSpan={meta?.canEdit ? 5 : 4} className="p-4 text-slate-500">
-                              No standards projects registered yet.
-                            </td>
-                          </tr>
-                        ) : (
-                          drafts.map((row) => (
-                            <tr
-                              key={row.key}
-                              className={`border-t border-slate-100 ${row.delete ? "opacity-50 line-through" : ""}`}
-                            >
-                              <td className="p-2">
-                                {meta?.canEdit ? (
-                                  <input
-                                    className="w-full rounded border border-slate-300 px-2 py-1"
-                                    value={row.projectRef}
-                                    disabled={saving}
-                                    onChange={(e) => updateRow(row.key, { projectRef: e.target.value })}
-                                    placeholder="NWIP-001"
-                                  />
-                                ) : (
-                                  row.projectRef
-                                )}
-                              </td>
-                              <td className="p-2">
-                                {meta?.canEdit ? (
-                                  <select
-                                    className="w-full rounded border border-slate-300 px-2 py-1"
-                                    value={row.documentType}
-                                    disabled={saving}
-                                    onChange={(e) => updateRow(row.key, { documentType: e.target.value })}
-                                  >
-                                    {STANDARDS_DOCUMENT_TYPES.map((type) => (
-                                      <option key={type} value={type}>
-                                        {type}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  row.documentType
-                                )}
-                              </td>
-                              <td className="p-2">
-                                {meta?.canEdit ? (
-                                  <select
-                                    className="w-full rounded border border-slate-300 px-2 py-1"
-                                    value={row.proceduralStage}
-                                    disabled={saving}
-                                    onChange={(e) =>
-                                      updateRow(row.key, {
-                                        proceduralStage: e.target.value as StandardsStageKey
-                                      })
-                                    }
-                                  >
-                                    {allowedStages.map((stage) => (
-                                      <option key={stage} value={stage}>
-                                        {stageDisplay[stage]}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  stageDisplay[row.proceduralStage]
-                                )}
-                              </td>
-                              <td className="p-2">
-                                {meta?.canEdit ? (
-                                  <input
-                                    className="w-full rounded border border-slate-300 px-2 py-1"
-                                    value={row.titleEn}
-                                    disabled={saving}
-                                    onChange={(e) => updateRow(row.key, { titleEn: e.target.value })}
-                                  />
-                                ) : (
-                                  row.titleEn || "—"
-                                )}
-                              </td>
-                              {meta?.canEdit ? (
-                                <td className="p-2">
-                                  <button
-                                    type="button"
-                                    disabled={saving}
-                                    className="text-xs text-rose-700 hover:underline"
-                                    onClick={() => removeRow(row.key)}
-                                  >
-                                    {row.delete ? "Undo" : "Remove"}
-                                  </button>
-                                </td>
-                              ) : null}
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                ) : null}
 
-                {isSector && meta?.canEdit ? (
+                {isSector && meta?.canEdit && !hasFixedLineTc ? (
                   <div className="mt-4 grid gap-3 sm:grid-cols-2">
                     <label className="text-sm text-slate-700">
                       Technical committee for new standard
@@ -791,39 +975,47 @@ export function StandardsEntryModal({
                       </button>
                     </div>
                   </div>
+                ) : isSector && meta?.canEdit && hasFixedLineTc && groupedSectorDrafts.length > 0 ? (
+                  <div className="mt-4 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={addPublishedRow}
+                      className="text-sm font-medium text-indigo-700 hover:underline disabled:opacity-50"
+                    >
+                      + Add another published standard
+                    </button>
+                  </div>
                 ) : null}
 
                 {!isSector && meta?.canEdit ? (
-                  <button
-                    type="button"
-                    onClick={addRow}
-                    disabled={saving}
-                    className="mt-3 text-sm font-medium text-indigo-700 hover:underline disabled:opacity-50"
-                  >
-                    + Add project
-                  </button>
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={addRow}
+                      disabled={saving}
+                      className="rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                    >
+                      + Add project
+                    </button>
+                    <p className="text-xs text-slate-500">
+                      Add pipeline rows with a reference code (e.g. NWIP-001). Empty rows are ignored on save.
+                    </p>
+                  </div>
                 ) : null}
               </>
             )}
-            {error && meta ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
+            {error && meta ? <p className="text-sm text-rose-700">{error}</p> : null}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="rounded border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              {meta?.canEdit ? "Cancel" : "Close"}
-            </button>
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 px-6 py-4">
             {meta?.canEdit ? (
               <button
                 type="submit"
                 disabled={saving || loading}
-                className="rounded bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {saving ? "Saving…" : "Save & sync scorecards"}
+                {saving ? "Saving…" : "Save matrix & sync scorecards"}
               </button>
             ) : null}
           </div>

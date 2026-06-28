@@ -7,6 +7,7 @@ import { apiJson } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
 import { CascadeLineIndicators } from "@/components/CascadeIndicators";
 import { processOwnerEligible } from "@/lib/cascadePresentation";
 import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
@@ -15,9 +16,23 @@ import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadIndividualCardPdf } from "@/lib/scorecardPdfBuilder";
 import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
 import { IndividualCardSignatureSection } from "@/components/IndividualCardSignatureSection";
+import { ScorecardObjectivePinControl } from "@/components/ScorecardObjectivePinControl";
 import type { IndividualCardSignatureRecord } from "@/components/DigitalSignaturePad";
 import { displayAssignmentRows, isStandaloneKpiGroup } from "@/lib/kpiInitiatives";
-import { formatTierWeightGuide, tierLabel } from "@/lib/staffTierPolicy";
+import { expectedTotalWeightForTier, formatTierWeightGuide, tierLabel, validateWeightDistributionHardLimits, weightDistributionSignWarning, WEIGHT_TOLERANCE } from "@/lib/staffTierPolicy";
+import { MAX_PERCENTAGE_MEASURE_VALUE } from "@/lib/percentageMeasure";
+import {
+  ResponsibilitySummary,
+  responsibilityForAssignment,
+  type ResolvedResponsibility
+} from "@/lib/kpiResponsibility";
+import { scorecardIdentityCellProps } from "@/lib/scorecardIdentityCell";
+import { type ScorecardFreezeTier } from "@/lib/scorecardTableLayout";
+import { useScorecardObjectivePin } from "@/lib/useScorecardObjectivePin";
+import { useTableContainerWidth } from "@/lib/useTableContainerWidth";
+
+const objectiveTextClamp = (tier: ScorecardFreezeTier) =>
+  tier === "compact" || tier === "minimal" ? "line-clamp-3" : "";
 
 type Me = {
   id: string;
@@ -46,6 +61,10 @@ type InitiativeRow = {
   id: string;
   title: string;
   targetOutput?: number;
+  ownerUserId?: string | null;
+  supervisorUserId?: string | null;
+  owner?: { id: string; name: string; email?: string } | null;
+  supervisor?: { id: string; name: string; email?: string } | null;
   department?: { id: string; name: string } | null;
   responsibleUsers?: { user: { id: string; name: string; email?: string } }[];
 };
@@ -56,6 +75,9 @@ type IndividualAssignment = {
   weight: number;
   targetOutput: number;
   isProcessOwner: boolean;
+  isKpiSupervisor?: boolean;
+  displayMode?: "owner" | "assignee" | "supervisorRollup" | "executiveRollup";
+  rollupMonths?: number[] | null;
   reviewingManagerUserId?: string | null;
   reviewingManager?: { id: string; name: string } | null;
   aggregationMode?: string;
@@ -77,6 +99,10 @@ type IndividualAssignment = {
   initiativeTitle?: string | null;
   initiativeTargetOutput?: number | null;
   owningDepartment?: { id: string; name: string } | null;
+  ownerUserId?: string | null;
+  supervisorUserId?: string | null;
+  owner?: { id: string; name: string; email?: string } | null;
+  supervisor?: { id: string; name: string; email?: string } | null;
   responsibleUsers?: { user: { id: string; name: string; email?: string } }[];
   initiative?: InitiativeRow | null;
   initiatives?: InitiativeRow[];
@@ -96,9 +122,11 @@ type WeightBudget = {
   };
   currentPerspectiveSums: Record<string, number>;
   targetPerspectiveWeights: Record<string, number>;
-  byPerspective: Record<string, { sum: number; target: number; delta: number }>;
+  byPerspective: Record<string, { sum: number; target: number; delta: number; active?: boolean }>;
   totalLineWeight: number;
-  validation: { ok: boolean; errors: string[] };
+  expectedTotalWeight?: number;
+  activePerspectives?: Perspective[];
+  validation: { ok: boolean; errors: string[]; expectedTotalWeight?: number };
   assignments: IndividualAssignment[];
 };
 
@@ -162,8 +190,14 @@ const PERSPECTIVE_STYLES: Record<
 };
 
 /** Matches API `staffTierPolicy` — perspective sums vs tier targets. */
-const WEIGHT_TOLERANCE = 0.02;
 const MIN_LINE_WEIGHT_PCT = 0.1;
+const AUTO_SAVE_DEBOUNCE_MS = 3500;
+
+const draftNumericFieldIsComplete = (value: string): boolean => {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "-" || trimmed.endsWith(".")) return false;
+  return Number.isFinite(Number(trimmed));
+};
 
 export default function IndividualScorecardPage() {
   const searchParams = useSearchParams();
@@ -188,12 +222,16 @@ export default function IndividualScorecardPage() {
   /** Last persisted values — used to detect edits and drive partial saves. */
   const [savedBaseline, setSavedBaseline] = useState<Record<string, { weight: string; targetOutput: string }>>({});
   const [savingRedistribution, setSavingRedistribution] = useState(false);
+  const [balancingWeights, setBalancingWeights] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
-  const [reviewerSavingId, setReviewerSavingId] = useState<string | null>(null);
-  const [reviewerError, setReviewerError] = useState<string | null>(null);
   const [processOwnerSavingId, setProcessOwnerSavingId] = useState<string | null>(null);
   const [processOwnerError, setProcessOwnerError] = useState<string | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const planEditorFocusedRef = useRef(0);
+  const { containerWidth, attachTableContainerRef } = useTableContainerWidth();
+  const { pinObjectives, setPinObjectives, freezeTier, freezeTierMessage } = useScorecardObjectivePin({
+    containerWidth
+  });
 
   // Modals & expansion
   const [objectiveDetailsRow, setObjectiveDetailsRow] = useState<IndividualAssignment | null>(null);
@@ -215,7 +253,6 @@ export default function IndividualScorecardPage() {
     cardSignature.status !== "PendingEmployee" &&
     cardSignature.status !== "ReturnedForAmendments";
   const canEditAssignments = canEdit && !cardSignatureLocksEdits;
-  const canEditMatrixReviewer = isElevated;
   const canEditProcessOwner = isElevated;
 
   const loadInitial = useCallback(async () => {
@@ -297,33 +334,6 @@ export default function IndividualScorecardPage() {
   }, [selectedUserId, fyId, loadBudget]);
 
   const reportingManager = budget?.targetUser?.reportingManager ?? null;
-  const reviewerOptions = useMemo(
-    () =>
-      users.filter((user) => roleHasAtLeast(user.role ?? undefined, "Manager") && user.id !== selectedUserId),
-    [users, selectedUserId]
-  );
-
-  const saveMatrixReviewer = useCallback(
-    async (assignmentId: string, reviewingManagerUserId: string | null) => {
-      setReviewerSavingId(assignmentId);
-      setReviewerError(null);
-      try {
-        await apiJson(`/api/kpis/assignments/individuals/${assignmentId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reviewingManagerUserId })
-        });
-        if (selectedUserId && fyId) {
-          await loadBudget(selectedUserId, fyId);
-        }
-      } catch (e) {
-        setReviewerError(e instanceof Error ? e.message : "Failed to update matrix reviewer");
-      } finally {
-        setReviewerSavingId(null);
-      }
-    },
-    [fyId, loadBudget, selectedUserId]
-  );
 
   const saveProcessOwner = useCallback(
     async (assignmentId: string, isProcessOwner: boolean) => {
@@ -352,15 +362,29 @@ export default function IndividualScorecardPage() {
       return <span className="text-xs text-slate-400">—</span>;
     }
     const eligible = processOwnerEligible(row.aggregationMode, row.isStandardsKpi);
+    if (row.isKpiSupervisor || row.displayMode === "supervisorRollup") {
+      return (
+        <span className="text-[11px] font-medium leading-snug text-indigo-900">
+          Supervisor view — updates from team
+        </span>
+      );
+    }
+    if (row.displayMode === "executiveRollup") {
+      return (
+        <span className="text-[11px] font-medium leading-snug text-cyan-900">
+          Executive view — org roll-up
+        </span>
+      );
+    }
     return (
       <div className="space-y-1.5">
         <CascadeLineIndicators
           aggregationMode={row.aggregationMode}
-          isProcessOwner={row.isProcessOwner}
+          isProcessOwner={row.isStandardsKpi ? row.isProcessOwner : false}
           isStandardsKpi={row.isStandardsKpi}
           technicalCommittee={row.technicalCommittee}
         />
-        {eligible && canEditProcessOwner ? (
+        {row.isStandardsKpi && eligible && canEditProcessOwner ? (
           <label className="flex cursor-pointer items-start gap-1.5 text-[11px] leading-snug text-slate-700">
             <input
               type="checkbox"
@@ -369,56 +393,12 @@ export default function IndividualScorecardPage() {
               disabled={processOwnerSavingId === row.id}
               onChange={(e) => void saveProcessOwner(row.id, e.target.checked)}
             />
-            <span>{row.isStandardsKpi ? "TC manager (process owner)" : "Process owner"}</span>
+            <span>TC manager (process owner)</span>
           </label>
-        ) : eligible && row.isProcessOwner ? (
+        ) : row.isStandardsKpi && eligible && row.isProcessOwner ? (
           <span className="text-[11px] font-medium leading-snug text-amber-900">Official SSOT writer</span>
         ) : null}
       </div>
-    );
-  };
-
-  const renderMatrixReviewerCell = (row: IndividualAssignment, isChildRow = false) => {
-    if (!isChildRow && !isStandaloneKpiGroup([row])) {
-      return <span className="text-xs text-slate-400">—</span>;
-    }
-
-    const override = row.reviewingManager;
-    const defaultLabel = reportingManager?.name ?? "Line manager";
-
-    if (!canEditMatrixReviewer) {
-      return (
-        <div className="text-sm text-slate-700">
-          {override ? (
-            <>
-              <span>{override.name}</span>
-              <span className="mt-0.5 block text-xs font-medium text-violet-800">Matrix override</span>
-            </>
-          ) : (
-            <span>{defaultLabel}</span>
-          )}
-        </div>
-      );
-    }
-
-    return (
-      <select
-        className="w-full min-w-0 max-w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs"
-        value={row.reviewingManagerUserId ?? ""}
-        disabled={reviewerSavingId === row.id}
-        onChange={(e) => {
-          const next = e.target.value;
-          void saveMatrixReviewer(row.id, next ? next : null);
-        }}
-      >
-        <option value="">Default ({defaultLabel})</option>
-        {reviewerOptions.map((user) => (
-          <option key={user.id} value={user.id}>
-            {user.name}
-            {user.department?.name ? ` · ${user.department.name}` : ""}
-          </option>
-        ))}
-      </select>
     );
   };
 
@@ -484,6 +464,9 @@ export default function IndividualScorecardPage() {
       const d = draftByAssignmentId[row.id];
       const b = savedBaseline[row.id];
       if (!d || !b) return false;
+      if (!draftNumericFieldIsComplete(d.weight) || !draftNumericFieldIsComplete(d.targetOutput)) {
+        return false;
+      }
       const dw = Math.round(Number(d.weight) * 10) / 10;
       const bw = Math.round(Number(b.weight) * 10) / 10;
       const dt = Number(d.targetOutput);
@@ -518,13 +501,91 @@ export default function IndividualScorecardPage() {
     return sums;
   }, [budget, draftByAssignmentId]);
 
+  const expectedTotalWeight = useMemo(() => {
+    if (budget?.expectedTotalWeight != null) return budget.expectedTotalWeight;
+    if (!budget) return 100;
+    const active =
+      budget.activePerspectives ??
+      PERSPECTIVE_ORDER.filter((p) =>
+        budget.assignments.some((row) => row.perspective === p)
+      );
+    return expectedTotalWeightForTier(budget.staffScorecardTier, active);
+  }, [budget]);
+
+  const perspectiveHasAssignments = useCallback(
+    (p: Perspective) => {
+      if (budget?.byPerspective[p]?.active != null) return budget.byPerspective[p].active!;
+      return (budget?.assignments ?? []).some((row) => row.perspective === p);
+    },
+    [budget]
+  );
+
   const perspectiveWeightExceeded = useCallback(
     (p: Perspective) => {
+      if (!perspectiveHasAssignments(p)) return false;
       const target = budget?.targetPerspectiveWeights[p] ?? 0;
       const sum = draftWeightSumByPerspective[p];
       return sum > target + WEIGHT_TOLERANCE;
     },
-    [budget, draftWeightSumByPerspective]
+    [budget, draftWeightSumByPerspective, perspectiveHasAssignments]
+  );
+
+  const draftActivePerspectives = useMemo(() => {
+    const active = new Set<Perspective>();
+    for (const p of PERSPECTIVE_ORDER) {
+      if (perspectiveHasAssignments(p)) active.add(p);
+    }
+    return active;
+  }, [perspectiveHasAssignments]);
+
+  const draftWeightHardLimitErrors = useMemo(() => {
+    if (!budget) return [];
+    return validateWeightDistributionHardLimits(
+      draftWeightSumByPerspective,
+      draftTotalWeight,
+      budget.staffScorecardTier,
+      draftActivePerspectives
+    ).errors;
+  }, [budget, draftActivePerspectives, draftTotalWeight, draftWeightSumByPerspective]);
+
+  const draftPercentageTargetErrors = useMemo(() => {
+    if (!budget) return [];
+    const errors: string[] = [];
+    for (const row of budget.assignments) {
+      if (row.measure !== "Percentage") continue;
+      const raw = draftByAssignmentId[row.id]?.targetOutput ?? String(row.targetOutput);
+      if (!draftNumericFieldIsComplete(raw)) continue;
+      const value = Number(raw);
+      if (Number.isFinite(value) && value > MAX_PERCENTAGE_MEASURE_VALUE) {
+        errors.push(
+          `${row.kpiTitle}: percentage target output cannot exceed ${MAX_PERCENTAGE_MEASURE_VALUE}% (entered ${value}%).`
+        );
+      }
+    }
+    return errors;
+  }, [budget, draftByAssignmentId]);
+
+  const weightSaveBlockedReason = useMemo(() => {
+    const messages = [...draftWeightHardLimitErrors, ...draftPercentageTargetErrors];
+    return messages.length > 0 ? messages.join(" ") : null;
+  }, [draftPercentageTargetErrors, draftWeightHardLimitErrors]);
+
+  const weightSignBlockedReason = weightSaveBlockedReason;
+
+  const weightSignWarning = useMemo(() => {
+    if (weightSignBlockedReason) return null;
+    return weightDistributionSignWarning(draftTotalWeight, expectedTotalWeight);
+  }, [draftTotalWeight, expectedTotalWeight, weightSignBlockedReason]);
+
+  const isLineTargetInvalid = useCallback(
+    (row: IndividualAssignment) => {
+      if (row.measure !== "Percentage") return false;
+      const raw = draftByAssignmentId[row.id]?.targetOutput ?? String(row.targetOutput);
+      if (!draftNumericFieldIsComplete(raw)) return false;
+      const value = Number(raw);
+      return Number.isFinite(value) && value > MAX_PERCENTAGE_MEASURE_VALUE;
+    },
+    [draftByAssignmentId]
   );
 
   const isLineWeightInvalid = useCallback(
@@ -581,6 +642,10 @@ export default function IndividualScorecardPage() {
       }
       return;
     }
+    if (weightSaveBlockedReason) {
+      setBudgetError(weightSaveBlockedReason);
+      return;
+    }
     setSavingRedistribution(true);
     setSaveMessage(null);
     setBudgetError(null);
@@ -606,17 +671,58 @@ export default function IndividualScorecardPage() {
     hasInvalidEditedWeights,
     hasUnsavedEdits,
     loadBudget,
-    selectedUserId
+    selectedUserId,
+    weightSaveBlockedReason
   ]);
 
+  const autoBalanceToTier = useCallback(async () => {
+    if (!budget || !fyId || !selectedUserId) return;
+    setBalancingWeights(true);
+    setSaveMessage(null);
+    setBudgetError(null);
+    try {
+      await apiJson(`/api/users/${selectedUserId}/scorecard-assignments/auto-balance`, {
+        method: "POST",
+        body: JSON.stringify({ fiscalYearId: fyId })
+      });
+      await loadBudget(selectedUserId, fyId);
+      setSaveMessage("Weights auto-balanced to your scorecard tier targets.");
+    } catch (e) {
+      setBudgetError((e as Error).message);
+    } finally {
+      setBalancingWeights(false);
+    }
+  }, [budget, fyId, loadBudget, selectedUserId]);
+
+  const onPlanFieldFocus = useCallback(() => {
+    planEditorFocusedRef.current += 1;
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSaveAfterBlur = useCallback(() => {
+    planEditorFocusedRef.current = Math.max(0, planEditorFocusedRef.current - 1);
+    if (planEditorFocusedRef.current > 0 || !canEditAssignments) return;
+    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void saveRedistribution();
+    }, 600);
+  }, [canEditAssignments, saveRedistribution]);
+
   useEffect(() => {
-    if (!canEditAssignments || !budget || savingRedistribution || !hasSavableEdits) {
+    if (!canEditAssignments || !budget || savingRedistribution || !hasSavableEdits || weightSaveBlockedReason) {
+      return;
+    }
+    if (planEditorFocusedRef.current > 0) {
+      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
       return;
     }
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = window.setTimeout(() => {
       void saveRedistribution();
-    }, 1000);
+    }, AUTO_SAVE_DEBOUNCE_MS);
     return () => {
       if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     };
@@ -626,7 +732,8 @@ export default function IndividualScorecardPage() {
     draftByAssignmentId,
     hasSavableEdits,
     saveRedistribution,
-    savingRedistribution
+    savingRedistribution,
+    weightSaveBlockedReason
   ]);
 
   const objectiveDetails = useMemo(() => {
@@ -651,18 +758,15 @@ export default function IndividualScorecardPage() {
     };
   }, [objectiveDetailsRow, goals, objectives, strategicOutcomes, keyStrategicActions]);
 
-  const responsibilityDetails = useMemo(() => {
-    if (!responsibilityDetailsRow) return [];
-    const uniqueById = new Map<string, { id: string; name: string; email?: string }>();
-    const initiativeUsers = responsibilityDetailsRow.initiative?.responsibleUsers ?? [];
-    for (const join of initiativeUsers) uniqueById.set(join.user.id, join.user);
-    if (uniqueById.size === 0) {
-      for (const join of responsibilityDetailsRow.responsibleUsers ?? []) {
-        uniqueById.set(join.user.id, join.user);
-      }
-    }
-    return [...uniqueById.values()];
+  const responsibilityDetails = useMemo((): ResolvedResponsibility | null => {
+    if (!responsibilityDetailsRow) return null;
+    return responsibilityForAssignment(responsibilityDetailsRow);
   }, [responsibilityDetailsRow]);
+
+  const viewerOwnsAnyKpiLine = useMemo(
+    () => (budget?.assignments ?? []).some((row) => row.isProcessOwner || row.displayMode === "owner"),
+    [budget]
+  );
 
   const userPickerOptions = useMemo(() => {
     const sorted = [...users].sort((a, b) => {
@@ -774,7 +878,7 @@ export default function IndividualScorecardPage() {
             <p className="mt-2 text-sm text-slate-600">
               Individual-level planning view of cascaded KPI lines.{" "}
               {canEditAssignments
-                ? "Each initiative line needs a weight of at least 0.1% when set. Aim for 100% total across all lines; changes auto-save after you edit, or use Save changes anytime."
+                ? "Each initiative line needs a weight of at least 0.1% when set. Aim for 100% total across all lines; changes save when you leave a field or after a short pause, or use Save changes anytime."
                 : cardSignatureLocksEdits
                   ? cardSignature?.status === "ReturnedForAmendments"
                     ? "Amendment feedback is shown below — update your KPI lines and sign again."
@@ -794,7 +898,23 @@ export default function IndividualScorecardPage() {
         <CascadeHelpCallout variant="plan" />
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <SectionJumpNav
+        accent="plan"
+        sections={[
+          { id: "plan-filters", label: "Filters" },
+          ...(budget ? [{ id: "plan-weights", label: "Weights" }] : []),
+          ...(budget && budget.assignments.length > 0
+            ? [{ id: individualCardPrintRootId, label: "KPI lines", badge: String(budget.assignments.length) }]
+            : []),
+          ...(viewingSelf ? [{ id: "plan-signature", label: "Signature" }] : [])
+        ]}
+      />
+
+      <section
+        id="plan-filters"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <h2 className="text-lg font-semibold text-slate-900">Filters</h2>
         <p className="mt-1 text-sm text-slate-600">
           Choose a fiscal year and user to view individual KPI lines. You can browse any user&apos;s initiatives; editing is limited to your own card.
@@ -845,27 +965,53 @@ export default function IndividualScorecardPage() {
         ) : null}
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Perspective Weight Distribution</h2>
-        {budget ? (
-          <p className="mt-1 text-sm text-slate-600">
-            <span className="font-medium text-slate-800">
-              Scorecard tier: {tierLabel(budget.staffScorecardTier)}.
-            </span>{" "}
-            This sets the target percentage for each BSC perspective:{" "}
-            {formatTierWeightGuide(budget.staffScorecardTier)}.
-          </p>
-        ) : (
-          <p className="mt-1 text-sm text-slate-600">
-            Each perspective has a target percentage of total weight set by the scorecard tier.
-          </p>
-        )}
+      <section
+        id="plan-weights"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Perspective Weight Distribution</h2>
+            {budget ? (
+              <p className="mt-1 text-sm text-slate-600">
+                <span className="font-medium text-slate-800">
+                  Scorecard tier: {tierLabel(budget.staffScorecardTier)}.
+                </span>{" "}
+                This sets the target percentage for each BSC perspective:{" "}
+                {formatTierWeightGuide(budget.staffScorecardTier)}.
+              </p>
+            ) : (
+              <p className="mt-1 text-sm text-slate-600">
+                Each perspective has a target percentage of total weight set by the scorecard tier.
+              </p>
+            )}
+          </div>
+          {canEditAssignments && budget && budget.assignments.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => void autoBalanceToTier()}
+              disabled={balancingWeights || savingRedistribution}
+              className="shrink-0 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {balancingWeights ? "Balancing…" : "Auto-balance to tier"}
+            </button>
+          ) : null}
+        </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {PERSPECTIVE_ORDER.map((p) => {
             const style = PERSPECTIVE_STYLES[p];
             const row = budget?.byPerspective[p];
+            const active = perspectiveHasAssignments(p);
+            const currentSum = active ? draftWeightSumByPerspective[p] : (row?.sum ?? 0);
+            const target = row?.target ?? 0;
+            const delta = active ? target - currentSum : 0;
+            const exceeded = perspectiveWeightExceeded(p);
             return (
-              <div key={p} className={`rounded-lg border ${style.border} ${style.surface} p-3`}>
+              <div
+                key={p}
+                className={`rounded-lg border p-3 ${exceeded ? "border-rose-400 bg-rose-50" : `${style.border} ${style.surface}`}`}
+              >
                 <div className="flex items-center gap-2">
                   <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
                   <p className={`text-xs font-semibold uppercase tracking-wide ${style.pillText}`}>
@@ -874,20 +1020,34 @@ export default function IndividualScorecardPage() {
                 </div>
                 <p className="mt-2 text-sm text-slate-700">
                   Target:&nbsp;<span className="font-semibold">{row?.target ?? 0}%</span>
+                  {!active ? (
+                    <span className="ml-1 text-xs font-normal text-slate-500">(no lines yet)</span>
+                  ) : null}
                 </p>
                 <p className="text-sm text-slate-700">
-                  Current:&nbsp;<span className="font-semibold">{(row?.sum ?? 0).toFixed(1)}%</span>
+                  Current:&nbsp;
+                  <span className={`font-semibold ${exceeded ? "text-rose-800" : ""}`}>
+                    {currentSum.toFixed(1)}%
+                  </span>
                 </p>
-                <p className="text-xs text-slate-600">
-                  Delta:&nbsp;{(row?.delta ?? 0).toFixed(1)}
-                </p>
+                {active ? (
+                  <p className={`text-xs ${exceeded ? "font-medium text-rose-800" : "text-slate-600"}`}>
+                    Delta:&nbsp;{delta.toFixed(1)}
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-500">Not counted toward your total until assigned.</p>
+                )}
               </div>
             );
           })}
         </div>
       </section>
 
-      <section id={individualCardPrintRootId} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section
+        id={individualCardPrintRootId}
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <ScorecardPrintHeader metadata={printMetadata} />
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">KPI Lines by Perspective</h2>
@@ -896,24 +1056,46 @@ export default function IndividualScorecardPage() {
               <span className="text-slate-700">
                 Total weight (draft):&nbsp;
                 <strong
-                  className={Math.abs(draftTotalWeight - 100) > 0.01 ? "text-amber-700" : "text-emerald-700"}
+                  className={
+                    draftTotalWeight > 100.01
+                      ? "text-rose-700"
+                      : Math.abs(draftTotalWeight - expectedTotalWeight) > WEIGHT_TOLERANCE
+                        ? "text-amber-700"
+                        : "text-emerald-700"
+                  }
                 >
                   {draftTotalWeight.toFixed(1)}%
                 </strong>
-                <span className="ml-1 text-xs text-slate-500">target 100%</span>
+                <span className="ml-1 text-xs text-slate-500">
+                  target {expectedTotalWeight.toFixed(1)}%
+                  {expectedTotalWeight < 100 ? " (assigned perspectives only)" : ""}
+                </span>
               </span>
             </div>
           ) : null}
         </div>
         {budgetError ? <p className="mt-2 text-sm text-rose-700">{budgetError}</p> : null}
-        {reviewerError ? <p className="mt-2 text-sm text-rose-700">{reviewerError}</p> : null}
+        {weightSaveBlockedReason && !budgetError ? (
+          <p className="mt-2 text-sm text-rose-700" role="alert">
+            {weightSaveBlockedReason}
+          </p>
+        ) : null}
+        {!weightSaveBlockedReason && weightSignWarning && canEditAssignments ? (
+          <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+            {weightSignWarning}
+          </p>
+        ) : null}
         {processOwnerError ? <p className="mt-2 text-sm text-rose-700">{processOwnerError}</p> : null}
         {reportingManager ? (
           <p className="mt-2 text-sm text-slate-600">
-            Line manager (default reviewer): <span className="font-medium">{reportingManager.name}</span>
-            {canEditMatrixReviewer
-              ? " — use Matrix reviewer column to override per KPI line."
-              : null}
+            Line manager: <span className="font-medium">{reportingManager.name}</span>
+          </p>
+        ) : null}
+        {canEditAssignments && viewerOwnsAnyKpiLine ? (
+          <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            You are the <span className="font-medium">KPI owner</span> on one or more lines. Do not change{" "}
+            <span className="font-medium">target output</span> here — that is set on the corporate scorecard. Adjust
+            weight only to reflect how this line fits your individual card.
           </p>
         ) : null}
         {!budget || budget.assignments.length === 0 ? (
@@ -926,7 +1108,14 @@ export default function IndividualScorecardPage() {
             ))}
           </ul>
         ) : null}
-        <div className="mt-4 space-y-4">
+        <div className="mt-4">
+          <ScorecardObjectivePinControl
+            pinned={pinObjectives}
+            onPinnedChange={setPinObjectives}
+            freezeTierMessage={freezeTierMessage}
+          />
+        </div>
+        <div ref={attachTableContainerRef} className="mt-4 space-y-4">
           {PERSPECTIVE_ORDER.map((perspective) => {
             const groups = groupedByPerspectiveAndKpi.get(perspective) ?? [];
             if (groups.length === 0) return null;
@@ -942,32 +1131,55 @@ export default function IndividualScorecardPage() {
                 <header
                   className={`flex flex-col gap-2 border-b ${style.border} ${style.header} px-3 py-2`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className={`flex items-center gap-2 font-semibold ${style.pillText}`}>
                       <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
                       {PERSP_LABEL[perspective]}
                     </h3>
-                    <span className={`text-xs ${style.pillText}`}>
-                      {groups.length} KPI{groups.length === 1 ? "" : "s"} · {totalLines} line
-                      {totalLines === 1 ? "" : "s"}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`text-xs ${style.pillText}`}>
+                        {groups.length} KPI{groups.length === 1 ? "" : "s"} · {totalLines} line
+                        {totalLines === 1 ? "" : "s"}
+                      </span>
+                      <ScorecardObjectivePinControl
+                        variant="button"
+                        pinned={pinObjectives}
+                        onPinnedChange={setPinObjectives}
+                      />
+                    </div>
                   </div>
                   {perspectiveWeightExceeded(perspective) ? (
                     <p
                       className="rounded-md border border-rose-300 bg-rose-50 px-2 py-1.5 text-xs font-medium text-rose-900"
                       role="alert"
                     >
-                      Weight exceeded: your lines in this quadrant sum to{" "}
-                      <span className="tabular-nums">{draftWeightSumByPerspective[perspective].toFixed(1)}%</span>,
-                      which is above your tier target of{" "}
-                      <span className="tabular-nums">
-                        {(budget?.targetPerspectiveWeights[perspective] ?? 0).toFixed(1)}%
-                      </span>
-                      .
+                      {budget?.staffScorecardTier === "Normal" && perspective === "Financial" ? (
+                        <>
+                          Normal staff tier allocates <span className="tabular-nums">0%</span> weight to Financial
+                          lines. These KPIs remain on your card for visibility, but their weight must be{" "}
+                          <span className="tabular-nums">0%</span>. Use{" "}
+                          <span className="font-semibold">Auto-balance to tier</span> to fix.
+                        </>
+                      ) : (
+                        <>
+                          Weight exceeded: your lines in this quadrant sum to{" "}
+                          <span className="tabular-nums">{draftWeightSumByPerspective[perspective].toFixed(1)}%</span>,
+                          which is above your tier target of{" "}
+                          <span className="tabular-nums">
+                            {(budget?.targetPerspectiveWeights[perspective] ?? 0).toFixed(1)}%
+                          </span>
+                          .
+                        </>
+                      )}
                     </p>
                   ) : null}
                 </header>
-                <div className={`overflow-x-auto ${style.surface}`}>
+                <div
+                  className={`overflow-x-auto ${style.surface}`}
+                  tabIndex={0}
+                  role="region"
+                  aria-label={`${PERSP_LABEL[perspective]} KPI lines`}
+                >
                   <table className="w-full min-w-[1180px] table-fixed break-words text-left text-sm">
                     <colgroup>
                       <col className="w-9" />
@@ -980,22 +1192,30 @@ export default function IndividualScorecardPage() {
                       <col className="w-[5.25rem]" />
                       <col className="w-[6.75rem]" />
                       <col className="w-[6.25rem]" />
-                      <col className="w-[6.5rem]" />
                       <col className="w-[5rem]" />
                     </colgroup>
-                    <thead className={`${style.header}`}>
+                    <thead className={`sticky top-0 z-20 ${style.header}`}>
                       <tr>
-                        <th className="px-2 py-1.5 text-left align-top text-xs">No.</th>
-                        <th className="px-2 py-1.5 text-left align-top text-xs">SR No.</th>
-                        <th className="px-2 py-1.5 text-left align-top text-xs">Strategic Objective</th>
-                        <th className="px-2 py-1.5 text-left align-top text-xs">Specific objective / Initiative</th>
+                        <th scope="col" className="px-2 py-1.5 text-left align-top text-xs">No.</th>
+                        <th scope="col" className="px-2 py-1.5 text-left align-top text-xs">SR No.</th>
+                        <th
+                          scope="col"
+                          {...scorecardIdentityCellProps(2, freezeTier, { isHeader: true, background: style.header })}
+                        >
+                          Strategic Objective
+                        </th>
+                        <th
+                          scope="col"
+                          {...scorecardIdentityCellProps(3, freezeTier, { isHeader: true, background: style.header })}
+                        >
+                          Specific objective / Initiative
+                        </th>
                         <th className="px-2 py-1.5 text-left align-top text-xs">Department</th>
                         <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Measure</th>
                         <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Target Output</th>
                         <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Weight</th>
                         <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Responsibility</th>
                         <th className="px-2 py-1.5 text-left align-top text-xs">Cascade role</th>
-                        <th className="px-2 py-1.5 text-left align-top text-xs">Matrix reviewer</th>
                         <th className="whitespace-nowrap px-2 py-1.5 text-left align-top text-xs">Evidence</th>
                       </tr>
                     </thead>
@@ -1008,45 +1228,39 @@ export default function IndividualScorecardPage() {
                         const parentWeight = sumNumberDrafts(
                           group.children.map((row) => draftByAssignmentId[row.id]?.weight ?? row.weight)
                         );
-                        const aggregatedUserIds = new Set<string>();
-                        for (const child of group.children) {
-                          for (const join of child.initiative?.responsibleUsers ?? []) {
-                            aggregatedUserIds.add(join.user.id);
-                          }
-                        }
-                        if (aggregatedUserIds.size === 0) {
-                          for (const join of representative.responsibleUsers ?? []) {
-                            aggregatedUserIds.add(join.user.id);
-                          }
-                        }
-                        const aggregatedUserCount = aggregatedUserIds.size;
                         const standaloneGroup = isStandaloneKpiGroup(group.children);
+                        const parentResponsibility = standaloneGroup
+                          ? responsibilityForAssignment(representative)
+                          : null;
                         return (
                           <Fragment key={group.corporateKpiId}>
                             <tr className="border-t border-white/60 bg-white/80 align-top">
                               <td className="p-2 font-semibold text-slate-900">{representative.no}</td>
                               <td className="p-2 text-slate-700">{representative.srNo || "—"}</td>
-                              <td className="break-words p-2">
+                              <td {...scorecardIdentityCellProps(2, freezeTier, { background: "bg-white/80" })}>
                                 <button
                                   type="button"
-                                  className="text-left text-indigo-700 underline hover:text-indigo-900"
+                                  className={`text-left text-indigo-700 underline hover:text-indigo-900 ${objectiveTextClamp(freezeTier)}`}
                                   onClick={() => setObjectiveDetailsRow(representative)}
                                 >
                                   {representative.strategicObjective || "Not specified"}
                                 </button>
                               </td>
-                              <td className="break-words p-2 font-medium text-slate-900">
-                                {representative.specificObjective || representative.corporateTitle}
+                              <td {...scorecardIdentityCellProps(3, freezeTier, { background: "bg-white/80" })}>
+                                <span className={`block break-words font-medium text-slate-900 ${objectiveTextClamp(freezeTier)}`}>
+                                  {representative.specificObjective || representative.corporateTitle}
+                                </span>
                               </td>
                               <td className="break-words p-2 text-slate-700">
                                 {representative.owningDepartment?.name ?? representative.department}
                               </td>
                               <td className="p-2 text-slate-700">{representative.measure}</td>
                               <td className="p-2 font-semibold text-slate-900 tabular-nums">
-                                {standaloneGroup && canEditAssignments ? (
+                                {standaloneGroup && canEditAssignments && !representative.isProcessOwner ? (
                                   <input
                                     type="number"
                                     min={0}
+                                    max={representative.measure === "Percentage" ? 100 : undefined}
                                     step="any"
                                     value={
                                       draftByAssignmentId[representative.id]?.targetOutput ??
@@ -1062,7 +1276,12 @@ export default function IndividualScorecardPage() {
                                         }
                                       }))
                                     }
-                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                                    onFocus={onPlanFieldFocus}
+                                    onBlur={scheduleSaveAfterBlur}
+                                    className={`w-full rounded border bg-white px-2 py-1 ${
+                                      isLineTargetInvalid(representative) ? "border-rose-500" : "border-slate-300"
+                                    }`}
+                                    aria-invalid={isLineTargetInvalid(representative)}
                                   />
                                 ) : (
                                   Number(parentTarget.toFixed(4))
@@ -1091,6 +1310,8 @@ export default function IndividualScorecardPage() {
                                           }
                                         }))
                                       }
+                                      onFocus={onPlanFieldFocus}
+                                      onBlur={scheduleSaveAfterBlur}
                                       className={`w-full min-w-0 flex-1 rounded border bg-white px-2 py-1 ${
                                         isLineWeightInvalid(representative) ? "border-rose-500" : "border-slate-300"
                                       }`}
@@ -1103,19 +1324,13 @@ export default function IndividualScorecardPage() {
                                 )}
                               </td>
                               <td className="p-2 text-xs">
-                                <button
-                                  type="button"
-                                  className="text-indigo-700 underline hover:text-indigo-900 disabled:cursor-not-allowed disabled:text-slate-400"
-                                  onClick={() => setResponsibilityDetailsRow(representative)}
-                                  disabled={aggregatedUserCount === 0}
-                                >
-                                  {aggregatedUserCount > 0
-                                    ? `${aggregatedUserCount} user${aggregatedUserCount === 1 ? "" : "s"}`
-                                    : "—"}
-                                </button>
+                                {standaloneGroup ? (
+                                  <ResponsibilitySummary responsibility={parentResponsibility!} />
+                                ) : (
+                                  <span className="text-slate-600">Per initiative ↓</span>
+                                )}
                               </td>
                               <td className="p-2 text-xs">{renderCascadeRoleCell(representative)}</td>
-                              <td className="p-2 text-xs">{renderMatrixReviewerCell(representative)}</td>
                               <td className="p-2">
                                 {standaloneGroup && representative.departmentKpiId ? (
                                   <button
@@ -1137,26 +1352,25 @@ export default function IndividualScorecardPage() {
                             </tr>
                             {displayAssignmentRows(group.children).map((row) => {
                               const draft = draftByAssignmentId[row.id];
-                              const initiativeUserCount = new Set(
-                                (row.initiative?.responsibleUsers ?? []).map((j) => j.user.id)
-                              ).size;
+                              const lineResponsibility = responsibilityForAssignment(row);
                               const invalidW = isLineWeightInvalid(row);
+                              const invalidTarget = isLineTargetInvalid(row);
                               return (
                                 <tr
                                   key={row.id}
                                   className={`border-t border-white/60 bg-white/40 align-top ${
-                                    invalidW ? "outline outline-2 -outline-offset-2 outline-rose-500" : ""
+                                    invalidW || invalidTarget ? "outline outline-2 -outline-offset-2 outline-rose-500" : ""
                                   }`}
                                 >
                                   <td className="p-2 text-slate-400" />
                                   <td className="p-2 text-slate-400" />
-                                  <td className="p-2 text-slate-400" />
-                                  <td className="break-words p-2">
+                                  <td {...scorecardIdentityCellProps(2, freezeTier, { background: "bg-white/40" })} />
+                                  <td {...scorecardIdentityCellProps(3, freezeTier, { background: "bg-white/40" })}>
                                     <div className="flex items-start gap-2 pl-4 text-slate-800">
                                       <span aria-hidden="true" className="select-none shrink-0 text-slate-400">
                                         ↳
                                       </span>
-                                      <span>
+                                      <span className={`break-words ${objectiveTextClamp(freezeTier)}`}>
                                         {row.initiativeTitle ||
                                           row.specificObjective ||
                                           row.corporateTitle ||
@@ -1169,10 +1383,11 @@ export default function IndividualScorecardPage() {
                                   </td>
                                   <td className="p-2 text-slate-700">{row.measure}</td>
                                   <td className="p-2 tabular-nums">
-                                    {canEditAssignments ? (
+                                    {canEditAssignments && !row.isProcessOwner ? (
                                       <input
                                         type="number"
                                         min={0}
+                                        max={row.measure === "Percentage" ? 100 : undefined}
                                         step="any"
                                         value={draft?.targetOutput ?? String(row.targetOutput)}
                                         onChange={(e) =>
@@ -1184,7 +1399,12 @@ export default function IndividualScorecardPage() {
                                             }
                                           }))
                                         }
-                                        className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                                        onFocus={onPlanFieldFocus}
+                                        onBlur={scheduleSaveAfterBlur}
+                                        className={`w-full rounded border bg-white px-2 py-1 ${
+                                          invalidTarget ? "border-rose-500" : "border-slate-300"
+                                        }`}
+                                        aria-invalid={invalidTarget}
                                       />
                                     ) : (
                                       <span className="text-slate-700">
@@ -1210,6 +1430,8 @@ export default function IndividualScorecardPage() {
                                               }
                                             }))
                                           }
+                                          onFocus={onPlanFieldFocus}
+                                          onBlur={scheduleSaveAfterBlur}
                                           className={`w-full min-w-0 flex-1 rounded border bg-white px-2 py-1 ${
                                             invalidW ? "border-rose-500" : "border-slate-300"
                                           }`}
@@ -1222,19 +1444,14 @@ export default function IndividualScorecardPage() {
                                     )}
                                   </td>
                                   <td className="p-2 text-xs">
-                                    <button
-                                      type="button"
-                                      className="text-indigo-700 underline hover:text-indigo-900 disabled:cursor-not-allowed disabled:text-slate-400"
-                                      onClick={() => setResponsibilityDetailsRow(row)}
-                                      disabled={initiativeUserCount === 0}
-                                    >
-                                      {initiativeUserCount > 0
-                                        ? `${initiativeUserCount} user${initiativeUserCount === 1 ? "" : "s"}`
-                                        : "—"}
-                                    </button>
+                                    <ResponsibilitySummary responsibility={lineResponsibility} />
+                                    {row.displayMode === "assignee" ? (
+                                      <p className="mt-1 text-[11px] text-slate-500">Assignee — months sync from owner</p>
+                                    ) : row.isProcessOwner ? (
+                                      <p className="mt-1 text-[11px] font-medium text-amber-900">You own this line</p>
+                                    ) : null}
                                   </td>
                                   <td className="p-2 text-xs">{renderCascadeRoleCell(row, true)}</td>
-                                  <td className="p-2 text-xs">{renderMatrixReviewerCell(row, true)}</td>
                                   <td className="p-2">
                                     {row.departmentKpiId ? (
                                       <button
@@ -1269,6 +1486,7 @@ export default function IndividualScorecardPage() {
       </section>
 
       {budget && budget.assignments.length > 0 ? (
+        <div id="plan-signature" className="scroll-mt-24" tabIndex={-1}>
         <IndividualCardSignatureSection
           fiscalYearId={fyId}
           userName={targetUser?.name ?? me.name}
@@ -1279,7 +1497,10 @@ export default function IndividualScorecardPage() {
           onSigned={setCardSignature}
           onResubmitted={setCardSignature}
           onApproved={setCardSignature}
+          signBlockedReason={weightSignBlockedReason}
+          signWarning={weightSignWarning}
         />
+        </div>
       ) : null}
 
       {canEdit ? (
@@ -1357,7 +1578,7 @@ export default function IndividualScorecardPage() {
                 <h3 id="responsibility-details-title" className="text-lg font-semibold text-slate-900">
                   Responsibility details
                 </h3>
-                <p className="mt-1 text-sm text-slate-600">Users assigned to this KPI line.</p>
+                <p className="mt-1 text-sm text-slate-600">Owner, assignees, and supervisor for this KPI line.</p>
               </div>
               <button
                 type="button"
@@ -1367,15 +1588,15 @@ export default function IndividualScorecardPage() {
                 Close
               </button>
             </div>
-            {responsibilityDetails.length > 0 ? (
-              <ul className="space-y-2">
-                {responsibilityDetails.map((user) => (
-                  <li key={user.id} className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
-                    <p className="text-sm font-medium text-slate-900">{user.name}</p>
-                    {user.email ? <p className="text-xs text-slate-600">{user.email}</p> : null}
-                  </li>
-                ))}
-              </ul>
+            {responsibilityDetails ? (
+              <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-sm font-medium text-slate-900">
+                  {responsibilityDetailsRow?.initiativeTitle ??
+                    responsibilityDetailsRow?.specificObjective ??
+                    "KPI line"}
+                </p>
+                <ResponsibilitySummary responsibility={responsibilityDetails} className="mt-1.5" />
+              </div>
             ) : (
               <p className="text-sm text-slate-500">No users assigned.</p>
             )}
@@ -1398,17 +1619,20 @@ export default function IndividualScorecardPage() {
             {hasInvalidEditedWeights ? (
               <span className="mt-1 block text-rose-700">Each edited line weight must be at least 0.1%.</span>
             ) : null}
-            {budgetError ? (
+            {weightSaveBlockedReason ? (
+              <span className="mt-1 block text-rose-700">{weightSaveBlockedReason}</span>
+            ) : null}
+            {budgetError && !weightSaveBlockedReason ? (
               <span className="mt-1 block text-rose-700">{budgetError}</span>
             ) : null}
-            {saveMessage && !hasInvalidEditedWeights && !budgetError ? (
+            {saveMessage && !hasInvalidEditedWeights && !budgetError && !weightSaveBlockedReason ? (
               <span className="mt-1 block text-emerald-700">{saveMessage}</span>
             ) : null}
           </div>
           <button
             type="button"
             onClick={() => void saveRedistribution()}
-            disabled={savingRedistribution}
+            disabled={savingRedistribution || !!weightSaveBlockedReason}
             className="shrink-0 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-md transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {savingRedistribution ? "Saving…" : "Save changes"}

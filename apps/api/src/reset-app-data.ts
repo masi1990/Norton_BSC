@@ -21,6 +21,7 @@ async function truncateAll() {
       "AppNotification",
       "ActPerformanceDecision",
       "IndividualCardSignature",
+      "CorporateCardSignature",
       "PreliminaryReviewComment",
       "PreliminaryReview",
       "EvidenceArtifact",

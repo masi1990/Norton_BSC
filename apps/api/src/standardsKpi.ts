@@ -35,6 +35,88 @@ export async function enrichInitiativeResponsibleUserIds(
   return [...new Set([managerId, ...userIds])];
 }
 
+type StandardsLineTcSource = {
+  technicalCommitteeId?: string | null;
+  technicalCommittee?: { tcManagerUserId?: string | null } | null;
+};
+
+/** TC manager for a standards line (initiative TC wins over corporate TC). */
+export function resolveStandardsLineTcManagerUserId(
+  corp: StandardsLineTcSource,
+  initiative?: StandardsLineTcSource | null
+): string | null {
+  const tc = initiative?.technicalCommittee ?? corp.technicalCommittee;
+  return tc?.tcManagerUserId ?? null;
+}
+
+export function resolveStandardsLineTechnicalCommitteeId(input: {
+  initiativeTechnicalCommitteeId?: string | null;
+  corporateTechnicalCommitteeId?: string | null;
+}): string | null {
+  return input.initiativeTechnicalCommitteeId ?? input.corporateTechnicalCommitteeId ?? null;
+}
+
+/** Ensure TC managers are designated process owner on their standards SharedOutcome lines. */
+export async function ensureStandardsProcessOwnerForUserAssignments(
+  userId: string,
+  fiscalYearId: string
+): Promise<void> {
+  const assignments = await prisma.individualKPICascaded.findMany({
+    where: {
+      userId,
+      fiscalYearId,
+      isActive: true,
+      departmentKpi: {
+        corporateKpi: {
+          isStandardsKpi: true,
+          aggregationMode: KpiAggregationMode.SharedOutcome
+        }
+      }
+    },
+    select: {
+      id: true,
+      departmentKpiId: true,
+      userId: true,
+      departmentKpi: {
+        select: {
+          initiative: {
+            select: {
+              technicalCommitteeId: true,
+              technicalCommittee: { select: { tcManagerUserId: true } }
+            }
+          },
+          corporateKpi: {
+            select: {
+              isStandardsKpi: true,
+              aggregationMode: true,
+              technicalCommitteeId: true,
+              technicalCommittee: { select: { tcManagerUserId: true } }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  for (const assignment of assignments) {
+    const corp = assignment.departmentKpi.corporateKpi;
+    const initiative = assignment.departmentKpi.initiative;
+    const technicalCommitteeId = resolveStandardsLineTechnicalCommitteeId({
+      initiativeTechnicalCommitteeId: initiative?.technicalCommitteeId,
+      corporateTechnicalCommitteeId: corp.technicalCommitteeId
+    });
+    await designateStandardsProcessOwnerForAssignment({
+      departmentKpiId: assignment.departmentKpiId,
+      fiscalYearId,
+      assignmentId: assignment.id,
+      userId: assignment.userId,
+      technicalCommitteeId,
+      isStandardsKpi: corp.isStandardsKpi,
+      aggregationMode: corp.aggregationMode
+    });
+  }
+}
+
 export async function designateStandardsProcessOwnerForAssignment(input: {
   departmentKpiId: string;
   fiscalYearId: string;
@@ -51,20 +133,13 @@ export async function designateStandardsProcessOwnerForAssignment(input: {
   if (!managerId || managerId !== input.userId) {
     return;
   }
-  await prisma.individualKPICascaded.updateMany({
-    where: {
-      departmentKpiId: input.departmentKpiId,
-      fiscalYearId: input.fiscalYearId,
-      isActive: true,
-      isProcessOwner: true,
-      id: { not: input.assignmentId }
-    },
-    data: { isProcessOwner: false }
-  });
-  await prisma.individualKPICascaded.update({
-    where: { id: input.assignmentId },
-    data: { isProcessOwner: true }
-  });
+  await prisma.$executeRaw`
+    UPDATE "IndividualKPICascaded"
+    SET "isProcessOwner" = ("id" = ${input.assignmentId})
+    WHERE "departmentKpiId" = ${input.departmentKpiId}
+      AND "fiscalYearId" = ${input.fiscalYearId}
+      AND "isActive" = true
+  `;
 }
 
 export async function validateTechnicalCommitteeManager(
@@ -114,6 +189,7 @@ export async function validateStandardsKpiConfig(input: {
 export async function validateStandardsInitiativeConfig(input: {
   corporateKpiId: string;
   technicalCommitteeId?: string | null;
+  excludeInitiativeId?: string | null;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const corporate = await prisma.corporateKPI.findUnique({
     where: { id: input.corporateKpiId },
@@ -134,15 +210,21 @@ export async function validateStandardsInitiativeConfig(input: {
   if (!tc) {
     return { ok: false, error: "Technical committee not found" };
   }
+  const duplicate = await prisma.corporateKpiInitiative.findFirst({
+    where: {
+      corporateKpiId: input.corporateKpiId,
+      technicalCommitteeId: input.technicalCommitteeId,
+      ...(input.excludeInitiativeId ? { id: { not: input.excludeInitiativeId } } : {})
+    },
+    select: { title: true }
+  });
+  if (duplicate) {
+    return {
+      ok: false,
+      error: `Technical committee ${tc.code} is already linked to initiative "${duplicate.title}".`
+    };
+  }
   return { ok: true };
-}
-
-/** Resolve the TC for a standards department KPI line (initiative TC takes precedence). */
-export function resolveStandardsLineTechnicalCommitteeId(input: {
-  initiativeTechnicalCommitteeId?: string | null;
-  corporateTechnicalCommitteeId?: string | null;
-}): string | null {
-  return input.initiativeTechnicalCommitteeId ?? input.corporateTechnicalCommitteeId ?? null;
 }
 
 /** Published (stage 7) counts belong on SectorDeliverables; pipeline stages 0–6 on PipelineStatus. */

@@ -112,6 +112,11 @@ enum AppNotificationType {
   IndividualCardManagerApproved
   IndividualCardCeoApproved
   IndividualCardAmendmentsAddressed
+  CorporateCardSigned
+  CorporateCardReturnedForAmendments
+  CorporateCardManagerApproved
+  CorporateCardCeoApproved
+  CorporateCardAmendmentsAddressed
   ScorecardSubmitted
   ScorecardModerated
   ScorecardApproved
@@ -122,8 +127,20 @@ enum AppNotificationType {
 }
 
 enum ActPerformanceDecisionType {
-  PIP
+  REWARD
   IDP
+  PIP
+}
+
+enum PerformanceReviewPhase {
+  MidYear
+  YearEnd
+}
+
+enum ScorecardSignatureScope {
+  Plan
+  MidYearModerated
+  YearEndModerated
 }
 
 enum ActPerformanceDecisionStatus {
@@ -169,6 +186,10 @@ model User {
   reminderPreference ReminderPreference?
   corporateKpiResponsibilities CorporateKpiResponsibleUser[]
   corporateKpiInitiativeResponsibilities CorporateKpiInitiativeResponsibleUser[]
+  ownedCorporateKpis           CorporateKPI[]              @relation("CorporateKpiOwner")
+  supervisedCorporateKpis      CorporateKPI[]              @relation("CorporateKpiSupervisor")
+  ownedKpiInitiatives          CorporateKpiInitiative[]    @relation("InitiativeKpiOwner")
+  supervisedKpiInitiatives     CorporateKpiInitiative[]    @relation("InitiativeKpiSupervisor")
   authoredPreliminaryReviews PreliminaryReview[] @relation("PreliminaryReviewAuthor")
   preliminaryReviewComments  PreliminaryReviewComment[] @relation("PreliminaryReviewCommentAuthor")
   notifications              AppNotification[]
@@ -177,6 +198,10 @@ model User {
   managerApprovedCardSignatures IndividualCardSignature[] @relation("ManagerCardApprover")
   ceoApprovedCardSignatures    IndividualCardSignature[] @relation("CeoCardApprover")
   amendmentRequestedCardSignatures IndividualCardSignature[] @relation("AmendmentRequester")
+  corporateCardSignaturesSigned CorporateCardSignature[] @relation("CorporateCardSigner")
+  corporateCardSignaturesManagerApproved CorporateCardSignature[] @relation("CorporateCardManagerApprover")
+  corporateCardSignaturesCeoApproved CorporateCardSignature[] @relation("CorporateCardCeoApprover")
+  corporateCardSignaturesAmendmentRequested CorporateCardSignature[] @relation("CorporateCardAmendmentRequester")
   actPerformanceDecisions          ActPerformanceDecision[] @relation("ActPerformanceEmployee")
   managerActPerformanceDecisions   ActPerformanceDecision[] @relation("ActPerformanceManager")
   ceoActPerformanceDecisions       ActPerformanceDecision[] @relation("ActPerformanceCeo")
@@ -220,6 +245,7 @@ model FiscalYear {
   individualAssignments IndividualKPICascaded[]
   strategicKpis        StrategicKPI[]
   individualCardSignatures IndividualCardSignature[]
+  corporateCardSignatures CorporateCardSignature[]
   actPerformanceDecisions  ActPerformanceDecision[]
   standardsProjectProgress StandardsProjectProgress[]
 }
@@ -338,6 +364,12 @@ model CorporateKPI {
   parentCorporateKpi           CorporateKPI?           @relation("CorporateKpiProgramme", fields: [parentCorporateKpiId], references: [id], onDelete: SetNull)
   programmeChildKpis           CorporateKPI[]          @relation("CorporateKpiProgramme")
   programmeScope               String?
+  /// Exactly one person who enters official monthly performance for standalone lines
+  ownerUserId                  String?
+  owner                        User?                  @relation("CorporateKpiOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  /// Optional override; when null, owner's reporting manager is used at cascade time
+  supervisorUserId             String?
+  supervisor                   User?                  @relation("CorporateKpiSupervisor", fields: [supervisorUserId], references: [id], onDelete: SetNull)
   financialValues               FinancialKPIValue[]
   createdAt                     DateTime               @default(now())
   updatedAt                     DateTime               @updatedAt
@@ -357,6 +389,10 @@ model CorporateKpiInitiative {
   departmentId         String?
   technicalCommitteeId String?
   sortOrder            Int                 @default(0)
+  ownerUserId          String?
+  owner                User?               @relation("InitiativeKpiOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  supervisorUserId     String?
+  supervisor           User?               @relation("InitiativeKpiSupervisor", fields: [supervisorUserId], references: [id], onDelete: SetNull)
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
   corporateKpi         CorporateKPI        @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
@@ -370,6 +406,7 @@ model CorporateKpiInitiative {
 model CorporateKpiInitiativeResponsibleUser {
   corporateKpiInitiativeId String
   userId                   String
+  isAssignee               Boolean                @default(true)
   corporateKpiInitiative   CorporateKpiInitiative @relation(fields: [corporateKpiInitiativeId], references: [id], onDelete: Cascade)
   user                     User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -390,6 +427,7 @@ model CorporateKpiRisk {
 model CorporateKpiResponsibleUser {
   corporateKpiId String
   userId         String
+  isAssignee     Boolean      @default(true)
   corporateKpi   CorporateKPI @relation(fields: [corporateKpiId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -509,6 +547,8 @@ model DepartmentKPICascaded {
   initiative     CorporateKpiInitiative @relation(fields: [corporateKpiInitiativeId], references: [id], onDelete: Cascade)
   individualKpis IndividualKPICascaded[]
   standardsProjectProgress StandardsProjectProgress[]
+  /// TC manager manual counts per procedural stage × fiscal month (JSON map stage → number[12])
+  standardsManualStageMonths Json?
 
   @@unique([corporateKpiId, departmentId, corporateKpiInitiativeId])
 }
@@ -646,6 +686,7 @@ model IndividualCardSignature {
   id                  String                        @id @default(cuid())
   userId              String
   fiscalYearId        String
+  signatureScope      ScorecardSignatureScope       @default(Plan)
   status              IndividualCardSignatureStatus @default(PendingEmployee)
   employeeSignedAt    DateTime?
   employeeSignedName  String?
@@ -668,15 +709,47 @@ model IndividualCardSignature {
   ceoApprovedBy       User?                         @relation("CeoCardApprover", fields: [ceoApprovedById], references: [id], onDelete: SetNull)
   amendmentRequestedBy User?                        @relation("AmendmentRequester", fields: [amendmentRequestedById], references: [id], onDelete: SetNull)
 
-  @@unique([userId, fiscalYearId])
-  @@index([fiscalYearId, status])
+  @@unique([userId, fiscalYearId, signatureScope])
+  @@index([fiscalYearId, status, signatureScope])
 }
 
-/// Act-phase performance decision (PIP / IDP) after moderated results — manager proposes, CEO adopts.
+/// Steward / preparer acceptance and digital signature on the Check-phase moderated corporate BSC card (one per fiscal year).
+model CorporateCardSignature {
+  id                       String                        @id @default(cuid())
+  fiscalYearId             String
+  signatureScope           ScorecardSignatureScope       @default(YearEndModerated)
+  signedByUserId           String?
+  status                   IndividualCardSignatureStatus @default(PendingEmployee)
+  employeeSignedAt         DateTime?
+  employeeSignedName       String?
+  signatureData            String?
+  managerApprovedAt        DateTime?
+  managerApprovedById      String?
+  ceoApprovedAt            DateTime?
+  ceoApprovedById          String?
+  amendmentComments        String?
+  amendmentRequestedAt     DateTime?
+  amendmentRequestedById   String?
+  amendmentReturnStatus    IndividualCardSignatureStatus?
+  amendmentAddressedAt     DateTime?
+  createdAt                DateTime                      @default(now())
+  updatedAt                DateTime                      @updatedAt
+  fiscalYear               FiscalYear                    @relation(fields: [fiscalYearId], references: [id], onDelete: Cascade)
+  signedByUser             User?                         @relation("CorporateCardSigner", fields: [signedByUserId], references: [id], onDelete: SetNull)
+  managerApprovedBy        User?                         @relation("CorporateCardManagerApprover", fields: [managerApprovedById], references: [id], onDelete: SetNull)
+  ceoApprovedBy            User?                         @relation("CorporateCardCeoApprover", fields: [ceoApprovedById], references: [id], onDelete: SetNull)
+  amendmentRequestedBy     User?                         @relation("CorporateCardAmendmentRequester", fields: [amendmentRequestedById], references: [id], onDelete: SetNull)
+
+  @@unique([fiscalYearId, signatureScope])
+  @@index([fiscalYearId, status, signatureScope])
+}
+
+/// Act-phase performance decision (Reward / IDP / PIP) after moderated results — manager proposes, CEO adopts.
 model ActPerformanceDecision {
   id                       String                       @id @default(cuid())
   userId                   String
   fiscalYearId             String
+  reviewPhase              PerformanceReviewPhase       @default(YearEnd)
   selfCumulativeScore      Float
   moderatedCumulativeScore Float
   managerDecision          ActPerformanceDecisionType?
@@ -697,8 +770,8 @@ model ActPerformanceDecision {
   ceoApprovedBy            User?                        @relation("ActPerformanceCeo", fields: [ceoApprovedById], references: [id], onDelete: SetNull)
   amendmentRequestedBy     User?                        @relation("ActPerformanceAmendmentRequester", fields: [amendmentRequestedById], references: [id], onDelete: SetNull)
 
-  @@unique([userId, fiscalYearId])
-  @@index([fiscalYearId, status])
+  @@unique([userId, fiscalYearId, reviewPhase])
+  @@index([fiscalYearId, reviewPhase, status])
 }
 
 model AuditLog {
@@ -725,6 +798,7 @@ model AppNotification {
   scorecardId               String?
   departmentKpiId           String?
   individualCardSignatureId String?
+  corporateCardSignatureId  String?
   actPerformanceDecisionId  String?
   actorId                   String?
   readAt                    DateTime?
@@ -734,6 +808,7 @@ model AppNotification {
   @@index([userId, readAt])
   @@index([userId, scorecardId])
   @@index([userId, individualCardSignatureId])
+  @@index([userId, corporateCardSignatureId])
   @@index([userId, actPerformanceDecisionId])
   @@index([userId, createdAt])
 }

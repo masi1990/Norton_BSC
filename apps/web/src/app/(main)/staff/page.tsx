@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson, ApiRequestError } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
+import { clampPercentageMeasureValue, isPercentageMeasure } from "@/lib/percentageMeasure";
 import {
   achievementPercentClass,
   deriveAchievementStatus,
@@ -13,6 +14,25 @@ import {
 } from "@/lib/kri";
 import { BalancedScorecardTabs } from "@/components/BalancedScorecardTabs";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { ScorecardToolbar } from "@/components/ScorecardToolbar";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
+import { VersionConflictBanner } from "@/components/VersionConflictBanner";
+import {
+  DEFAULT_LINE_FILTERS,
+  filterScorecardRows,
+  type ScorecardLineFilterState
+} from "@/lib/scorecardLineFilters";
+import { IndividualPerformancePeriodTabs } from "@/components/IndividualPerformancePeriodTabs";
+import {
+  DO_PERIOD_TABS,
+  MONTH_KEYS,
+  type IndividualPerformancePeriod,
+  type MonthKey,
+  periodMetricsFromPerformance,
+  quadrantCardsForPhase,
+  visibleMonthsForPeriod,
+  isQuarterPeriod
+} from "@/lib/individualPerformanceMetrics";
 import { CascadeLineIndicators } from "@/components/CascadeIndicators";
 import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
@@ -21,18 +41,29 @@ import { NarrativeEntryView } from "@/components/EvidenceNarrativeEntry";
 import { KpiNotificationBadge, useNotificationSummary } from "@/components/NotificationsPanel";
 import { PreliminaryReviewPanel } from "@/components/PreliminaryReviewPanel";
 import { ScorecardKpiPager } from "@/components/ScorecardKpiPager";
+import { ScorecardObjectivePinControl } from "@/components/ScorecardObjectivePinControl";
 import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadStaffScorecardPdf } from "@/lib/scorecardPdfBuilder";
 import { ScorecardPrintHeader } from "@/lib/scorecardPrintHeader";
 import { StatusBadge } from "@/components/StatusBadge";
-import { processOwnerEligible } from "@/lib/cascadePresentation";
+import { canEditScorecardMonths, processOwnerEligible } from "@/lib/cascadePresentation";
+import {
+  EVIDENCE_ACTION_LABEL,
+  EVIDENCE_CONTRIBUTION_HINT,
+  KPI_OWNER_LABEL,
+  KPI_OWNER_MONTH_ENTRY_HINT,
+  STANDARDS_REGISTER_LABEL
+} from "@/lib/kpiLineTerminology";
+import { scorecardIdentityCellProps } from "@/lib/scorecardIdentityCell";
 import {
   flattenScorecardRowGroups,
-  frozenCellStyle,
   groupScorecardRowsByParent,
-  paginateScorecardGroups
+  paginateScorecardGroups,
+  type ScorecardFreezeTier
 } from "@/lib/scorecardTableLayout";
+import { useScorecardObjectivePin } from "@/lib/useScorecardObjectivePin";
+import { useTableContainerWidth } from "@/lib/useTableContainerWidth";
 
 type Me = {
   id: string;
@@ -125,7 +156,7 @@ type ScorecardGridResponse = {
 };
 
 type ScorecardTab = "corporate" | "department" | "individual";
-type PerformanceTab = QuarterKey | "all" | "cumulative";
+type PerformanceTab = IndividualPerformancePeriod;
 type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
 
 const PERSPECTIVE_ORDER: readonly Perspective[] = ["Financial", "Customer", "InternalProcess", "LearningAndGrowth"];
@@ -146,13 +177,6 @@ const PERSPECTIVE_STYLES: Record<
   InternalProcess: { surface: "bg-amber-50", header: "bg-amber-100", border: "border-amber-200", pillText: "text-amber-900", swatch: "bg-amber-400" },
   LearningAndGrowth: { surface: "bg-violet-50", header: "bg-violet-100", border: "border-violet-200", pillText: "text-violet-900", swatch: "bg-violet-400" }
 };
-
-const MONTH_KEYS = [
-  "month1", "month2", "month3", "month4", "month5", "month6",
-  "month7", "month8", "month9", "month10", "month11", "month12"
-] as const;
-
-type MonthKey = (typeof MONTH_KEYS)[number];
 
 type CrudStatus =
   | { kind: "idle" }
@@ -193,14 +217,7 @@ type ScorecardMonthsPatchResponse = {
   cumulativeWeighted: number;
 };
 
-const PERFORMANCE_TABS: Array<{ key: PerformanceTab; label: string; hint?: string }> = [
-  { key: "Q1", label: "Q1", hint: "M1–3" },
-  { key: "Q2", label: "Q2", hint: "M4–6" },
-  { key: "Q3", label: "Q3", hint: "M7–9" },
-  { key: "Q4", label: "Q4", hint: "M10–12" },
-  { key: "all", label: "All months", hint: "M1–12" },
-  { key: "cumulative", label: "Cumulative" }
-];
+const isQuarterTab = (tab: PerformanceTab): tab is QuarterKey => isQuarterPeriod(tab);
 
 const QUARTER_CONFIG: Record<
   QuarterKey,
@@ -218,40 +235,19 @@ const QUARTER_CONFIG: Record<
   Q4: { months: ["month10", "month11", "month12"], totalKey: "q4Total", achieveKey: "q4Achieve", weightedKey: "q4Weighted", kriKey: "q4" }
 };
 
-const isQuarterTab = (tab: PerformanceTab): tab is QuarterKey => tab !== "all" && tab !== "cumulative";
-
 const fmt = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "—");
 
-const frozenColumnProps = (
-  columnIndex: number,
-  options: { isHeader?: boolean; background: string }
-): { className: string; style: CSSProperties } => {
-  const layout = frozenCellStyle(columnIndex, { isHeader: options.isHeader, top: options.isHeader ? 0 : undefined });
-  return {
-    className: `sticky p-2 ${options.background}`,
-    style: {
-      left: layout.left,
-      width: layout.width,
-      minWidth: layout.width,
-      maxWidth: layout.width,
-      zIndex: layout.zIndex,
-      top: options.isHeader ? 0 : undefined
-    }
-  };
+const monthValueForSave = (raw: string, measure: string): number => {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 0;
+  return isPercentageMeasure(measure) ? clampPercentageMeasureValue(parsed) : parsed;
 };
 
-const mergeFrozenCell = (
-  columnIndex: number,
-  background: string,
-  extraClassName = "",
-  isHeader = false
-) => {
-  const props = frozenColumnProps(columnIndex, { isHeader, background });
-  return {
-    ...props,
-    className: extraClassName ? `${props.className} ${extraClassName}` : props.className
-  };
-};
+const monthsResponseToDraft = (response: ScorecardMonthsPatchResponse): Record<MonthKey, string> =>
+  Object.fromEntries(MONTH_KEYS.map((key) => [key, String(response[key] ?? 0)])) as Record<MonthKey, string>;
+
+const objectiveTextClamp = (tier: ScorecardFreezeTier) =>
+  tier === "compact" || tier === "minimal" ? "line-clamp-3" : "";
 
 type PerspectiveAggregate = {
   weight: number;
@@ -297,10 +293,17 @@ export default function StaffScorecardPage() {
     InternalProcess: 0,
     LearningAndGrowth: 0
   });
+  const { containerWidth, attachTableContainerRef } = useTableContainerWidth();
+  const { pinObjectives, setPinObjectives, freezeTier, freezeTierMessage } = useScorecardObjectivePin({
+    containerWidth,
+    wideMonthView: performanceTab === "halfYear"
+  });
 
   const [grid, setGrid] = useState<ScorecardGridResponse | null>(null);
   const [loadingGrid, setLoadingGrid] = useState(false);
   const [gridError, setGridError] = useState<string | null>(null);
+  const [lineFilters, setLineFilters] = useState<ScorecardLineFilterState>(DEFAULT_LINE_FILTERS);
+  const [versionConflict, setVersionConflict] = useState<{ labels: string[] } | null>(null);
 
   const [monthDrafts, setMonthDrafts] = useState<Record<string, Record<MonthKey, string>>>({});
   const [savingRowKey, setSavingRowKey] = useState<string | null>(null);
@@ -343,8 +346,12 @@ export default function StaffScorecardPage() {
   const persistedDraftsRef = useRef<Record<string, Record<MonthKey, string>>>({});
   const scorecardVersionsRef = useRef<Record<string, number>>({});
   const monthDraftsRef = useRef<Record<string, Record<MonthKey, string>>>({});
-  const saveTimersRef = useRef<Record<string, number>>({});
+  /** Months the user explicitly edited — only these are sent on save. */
+  const touchedMonthsRef = useRef<Record<string, Set<MonthKey>>>({});
   const inFlightSavesRef = useRef<Set<string>>(new Set());
+  const focusRestoreRef = useRef<{ scorecardId: string; monthKey: MonthKey; caret: number | null } | null>(
+    null
+  );
   const crudDismissTimerRef = useRef<number | null>(null);
 
   const showCrudStatus = useCallback((next: Exclude<CrudStatus, { kind: "idle" }>) => {
@@ -363,7 +370,9 @@ export default function StaffScorecardPage() {
 
   const isElevated = roleHasAtLeast(me?.role, "Manager");
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
+  const selectedEmployee = users.find((user) => user.id === selectedUserId) ?? null;
   const canEditMonths = activeTab === "individual" && viewingSelf;
+  const canContributeEvidence = activeTab === "individual" && viewingSelf;
   const canEditProcessOwner = isElevated && activeTab === "individual";
   const { summary: notificationSummary, reload: reloadNotifications } = useNotificationSummary(fyId || undefined);
   const scorecardPrintRootId = "staff-scorecard-print-root";
@@ -542,6 +551,7 @@ export default function StaffScorecardPage() {
       const drafts: Record<string, Record<MonthKey, string>> = {};
       const persisted = { ...persistedDraftsRef.current };
       const versions = { ...scorecardVersionsRef.current };
+      const touched = { ...touchedMonthsRef.current };
       for (const row of rows) {
         const scorecardId = row.performance?.scorecardId;
         if (!scorecardId || !row.performance) continue;
@@ -553,22 +563,29 @@ export default function StaffScorecardPage() {
           MONTH_KEYS.map((k) => [k, String(perf[k] ?? 0)])
         ) as Record<MonthKey, string>;
         const existingDraft = monthDraftsRef.current[scorecardId];
+        const rowTouched = touched[scorecardId];
         const wasDirty =
           options?.preserveDirtyDrafts &&
           existingDraft &&
           persisted[scorecardId] &&
-          MONTH_KEYS.some((monthKey) => persisted[scorecardId][monthKey] !== existingDraft[monthKey]);
+          rowTouched &&
+          rowTouched.size > 0 &&
+          [...rowTouched].some(
+            (monthKey) => persisted[scorecardId][monthKey] !== existingDraft[monthKey]
+          );
         if (wasDirty) {
           drafts[scorecardId] = existingDraft;
         } else {
           drafts[scorecardId] = serverDraft;
           persisted[scorecardId] = serverDraft;
+          delete touched[scorecardId];
         }
       }
       setMonthDrafts(drafts);
       monthDraftsRef.current = drafts;
       persistedDraftsRef.current = persisted;
       scorecardVersionsRef.current = versions;
+      touchedMonthsRef.current = touched;
     },
     []
   );
@@ -639,9 +656,9 @@ export default function StaffScorecardPage() {
   const handleStandardsSaved = useCallback(() => {
     showCrudStatus({
       kind: "success",
-      message: "Standards register saved — scorecard months synced for all assignees."
+      message: "Standards register saved — monthly performance synced for everyone on the line."
     });
-    void loadGrid({ silent: true });
+    void loadGrid({ silent: true, preserveDirtyDrafts: true });
   }, [loadGrid, showCrudStatus]);
 
   useEffect(() => {
@@ -661,15 +678,25 @@ export default function StaffScorecardPage() {
     });
   }, [activeTab, fyId, performanceTab, selectedUserId, departmentId]);
 
+  useEffect(() => {
+    setLineFilters(DEFAULT_LINE_FILTERS);
+    setVersionConflict(null);
+  }, [activeTab, fyId, selectedUserId, departmentId]);
+
+  const filteredRows = useMemo(
+    () => filterScorecardRows(grid?.rows ?? [], lineFilters),
+    [grid?.rows, lineFilters]
+  );
+
   const groupedByPerspective = useMemo(() => {
     const grouped = new Map<Perspective, ScorecardGridRow[]>();
     for (const key of PERSPECTIVE_ORDER) grouped.set(key, []);
-    for (const row of grid?.rows ?? []) {
+    for (const row of filteredRows) {
       const existing = grouped.get(row.perspective) ?? [];
       grouped.set(row.perspective, [...existing, row]);
     }
     return grouped;
-  }, [grid?.rows]);
+  }, [filteredRows]);
 
   /** Roll up parent KPI line weights and weighted scores per BSC quadrant (perspective). */
   const perspectiveAggregates = useMemo(() => {
@@ -712,6 +739,15 @@ export default function StaffScorecardPage() {
 
   const draftKeyForRow = (row: ScorecardGridRow) => row.performance?.scorecardId ?? row.rowKey;
 
+  /** Full 12-month draft baseline — persisted values win over grid row (prevents cross-quarter bleed). */
+  const baseDraftForRow = useCallback((row: ScorecardGridRow, perf: ScorecardPerformance): Record<MonthKey, string> => {
+    const key = draftKeyForRow(row);
+    const persisted = persistedDraftsRef.current[key];
+    return Object.fromEntries(
+      MONTH_KEYS.map((monthKey) => [monthKey, persisted?.[monthKey] ?? String(perf[monthKey] ?? 0)])
+    ) as Record<MonthKey, string>;
+  }, []);
+
   /** Standalone KPI lines use a single parent row with departmentKpiId; initiative KPIs use child rows. */
   const isPerformanceLine = (row: ScorecardGridRow) =>
     row.rowType === "child" || (row.rowType === "parent" && !!row.departmentKpiId);
@@ -720,30 +756,55 @@ export default function StaffScorecardPage() {
     (row: ScorecardGridRow) =>
       canEditMonths &&
       isPerformanceLine(row) &&
-      !!row.performance?.scorecardId &&
-      !row.performance.readOnlyMonths &&
-      row.performance.status !== "Locked",
+      canEditScorecardMonths({
+        isStandardsKpi: row.isStandardsKpi,
+        isProcessOwner: row.isProcessOwner,
+        performance: row.performance
+      }),
     [canEditMonths]
   );
 
   const isRowSaving = useCallback(
     (row: ScorecardGridRow) => {
       if (savingAll) return true;
-      if (savingRowKey === row.rowKey) return true;
       const scorecardId = row.performance?.scorecardId;
       return scorecardId != null && inFlightSavesRef.current.has(scorecardId);
     },
-    [savingAll, savingRowKey]
+    [savingAll]
   );
 
-  const isMonthEntryLocked = savingAll || savingRowKey !== null;
+  const restoreMonthInputFocus = useCallback(() => {
+    const target = focusRestoreRef.current;
+    if (!target) return;
+    const el = document.querySelector<HTMLInputElement>(
+      `input[data-scorecard-id="${target.scorecardId}"][data-month-key="${target.monthKey}"]`
+    );
+    if (el) {
+      el.focus();
+      if (target.caret != null) {
+        const pos = Math.min(target.caret, el.value.length);
+        el.setSelectionRange(pos, pos);
+      }
+    }
+    focusRestoreRef.current = null;
+  }, []);
+
+  const markMonthTouched = useCallback((rowKey: string, monthKey: MonthKey) => {
+    const prior = touchedMonthsRef.current[rowKey] ?? new Set<MonthKey>();
+    if (prior.has(monthKey)) return;
+    touchedMonthsRef.current = {
+      ...touchedMonthsRef.current,
+      [rowKey]: new Set([...prior, monthKey])
+    };
+  }, []);
 
   const isRowDirty = useCallback((row: ScorecardGridRow, draft?: Record<MonthKey, string>) => {
     const key = draftKeyForRow(row);
     const persisted = persistedDraftsRef.current[key];
     const current = draft ?? monthDraftsRef.current[key];
-    if (!persisted || !current) return false;
-    return MONTH_KEYS.some((monthKey) => persisted[monthKey] !== current[monthKey]);
+    const touched = touchedMonthsRef.current[key];
+    if (!persisted || !current || !touched?.size) return false;
+    return [...touched].some((monthKey) => persisted[monthKey] !== current[monthKey]);
   }, []);
 
   const dirtyEditableRows = useMemo(() => {
@@ -774,18 +835,50 @@ export default function StaffScorecardPage() {
         }
         throw new Error(message);
       }
-      if (!draft || row.performance?.readOnlyMonths) return;
+      if (!draft) {
+        if (!options?.silent) {
+          const message = "Nothing to save for this line.";
+          setGridError(message);
+          showCrudStatus({ kind: "error", message });
+        }
+        return;
+      }
+      if (
+        !canEditScorecardMonths({
+          isStandardsKpi: row.isStandardsKpi,
+          isProcessOwner: row.isProcessOwner,
+          performance: row.performance
+        })
+      ) {
+        const message = row.isStandardsKpi
+          ? "Only the KPI owner may enter official standards counts on this line."
+          : "Only the KPI owner may enter official actuals for this line.";
+        showCrudStatus({ kind: "error", message });
+        if (!options?.silent) {
+          setGridError(message);
+        }
+        return;
+      }
       if (!options?.force && !isRowDirty(row, draft)) return;
       if (inFlightSavesRef.current.has(scorecardId)) return;
 
-      const pendingTimer = saveTimersRef.current[key];
-      if (pendingTimer) {
-        window.clearTimeout(pendingTimer);
-        delete saveTimersRef.current[key];
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLInputElement &&
+        active.dataset.scorecardId === scorecardId &&
+        active.dataset.monthKey
+      ) {
+        focusRestoreRef.current = {
+          scorecardId,
+          monthKey: active.dataset.monthKey as MonthKey,
+          caret: active.selectionStart
+        };
       }
 
       inFlightSavesRef.current.add(scorecardId);
-      setSavingRowKey(row.rowKey);
+      if (!options?.silent) {
+        setSavingRowKey(row.rowKey);
+      }
       if (!options?.silent) {
         setGridError(null);
         showCrudStatus({
@@ -799,24 +892,85 @@ export default function StaffScorecardPage() {
         if (version == null) {
           throw new Error("Missing scorecard version — reload the page and try again.");
         }
-        const body: Record<string, number> = { version };
-        for (const monthKey of MONTH_KEYS) {
-          body[monthKey] = Number(draft[monthKey] ?? 0);
+        const persisted = persistedDraftsRef.current[key];
+        if (!persisted) {
+          throw new Error("Missing saved baseline for this line — reload the page and try again.");
         }
+        const touched = touchedMonthsRef.current[key];
+        if (!touched?.size) return;
+        const body: Record<string, number> = { version };
+        for (const monthKey of touched) {
+          if (persisted[monthKey] === draft[monthKey]) continue;
+          body[monthKey] = monthValueForSave(draft[monthKey] ?? persisted[monthKey], row.measure);
+        }
+        if (Object.keys(body).length <= 1) return;
         const updated = await apiJson<ScorecardMonthsPatchResponse>(`/api/scorecards/${scorecardId}/months`, {
           method: "PATCH",
           body: JSON.stringify(body)
         });
+        const savedDraft = monthsResponseToDraft(updated);
         scorecardVersionsRef.current = {
           ...scorecardVersionsRef.current,
           [scorecardId]: updated.version
         };
+        monthDraftsRef.current = { ...monthDraftsRef.current, [key]: savedDraft };
         persistedDraftsRef.current = {
           ...persistedDraftsRef.current,
-          [key]: { ...draft }
+          [key]: savedDraft
         };
+        setMonthDrafts((prev) => ({ ...prev, [key]: savedDraft }));
+        touchedMonthsRef.current = { ...touchedMonthsRef.current, [key]: new Set() };
+        setGrid((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            rows: prev.rows.map((gridRow) => {
+              if (gridRow.performance?.scorecardId !== scorecardId || !gridRow.performance) {
+                return gridRow;
+              }
+              return {
+                ...gridRow,
+                performance: {
+                  ...gridRow.performance,
+                  month1: updated.month1,
+                  month2: updated.month2,
+                  month3: updated.month3,
+                  month4: updated.month4,
+                  month5: updated.month5,
+                  month6: updated.month6,
+                  month7: updated.month7,
+                  month8: updated.month8,
+                  month9: updated.month9,
+                  month10: updated.month10,
+                  month11: updated.month11,
+                  month12: updated.month12,
+                  q1Total: updated.q1Total,
+                  q2Total: updated.q2Total,
+                  q3Total: updated.q3Total,
+                  q4Total: updated.q4Total,
+                  q1Achieve: updated.q1Achieve,
+                  q2Achieve: updated.q2Achieve,
+                  q3Achieve: updated.q3Achieve,
+                  q4Achieve: updated.q4Achieve,
+                  q1Weighted: updated.q1Weighted,
+                  q2Weighted: updated.q2Weighted,
+                  q3Weighted: updated.q3Weighted,
+                  q4Weighted: updated.q4Weighted,
+                  cumulativeTotal: updated.cumulativeTotal,
+                  cumulativeAchieve: updated.cumulativeAchieve,
+                  cumulativeWeighted: updated.cumulativeWeighted,
+                  version: updated.version,
+                  status: updated.status
+                }
+              };
+            })
+          };
+        });
         if (!options?.skipRefresh) {
           await refreshGridSilently();
+        }
+        if (focusRestoreRef.current) {
+          requestAnimationFrame(() => restoreMonthInputFocus());
         }
         if (!options?.silent && !options?.skipNotify) {
           showCrudStatus({
@@ -825,8 +979,15 @@ export default function StaffScorecardPage() {
           });
         }
       } catch (e) {
-        if (e instanceof ApiRequestError && e.code === "VERSION_CONFLICT") {
+        const isConflict =
+          e instanceof ApiRequestError &&
+          (e.code === "VERSION_CONFLICT" || e.status === 409);
+        if (isConflict) {
           await loadGrid({ silent: true });
+          const label = row.initiativeTitle ?? row.kpiTitle;
+          setVersionConflict((prev) => ({
+            labels: [...new Set([...(prev?.labels ?? []), label])]
+          }));
           const message =
             "This line was updated elsewhere — reloaded the latest values. Review your edits and save again.";
           setGridError(message);
@@ -843,10 +1004,12 @@ export default function StaffScorecardPage() {
         throw e;
       } finally {
         inFlightSavesRef.current.delete(scorecardId);
-        setSavingRowKey(null);
+        if (!options?.silent) {
+          setSavingRowKey(null);
+        }
       }
     },
-    [isRowDirty, loadGrid, refreshGridSilently, showCrudStatus]
+    [isRowDirty, loadGrid, refreshGridSilently, restoreMonthInputFocus, showCrudStatus]
   );
 
   const saveAllPendingChanges = useCallback(async () => {
@@ -890,31 +1053,39 @@ export default function StaffScorecardPage() {
     }
   }, [grid?.rows, isRowDirty, isRowEditable, refreshGridSilently, saveRowMonths, showCrudStatus, savingAll, savingRowKey]);
 
-  const scheduleRowSave = useCallback(
-    (row: ScorecardGridRow) => {
-      if (savingAll) return;
-      const scorecardId = row.performance?.scorecardId;
-      if (scorecardId && inFlightSavesRef.current.has(scorecardId)) return;
-      const key = draftKeyForRow(row);
-      const existing = saveTimersRef.current[key];
-      if (existing) window.clearTimeout(existing);
-      saveTimersRef.current[key] = window.setTimeout(() => {
-        void saveRowMonths(row, { silent: true, force: true }).catch((e) => {
-          showCrudStatus({
-            kind: "error",
-            message: `Auto-save failed for ${row.initiativeTitle ?? row.kpiTitle}: ${(e as Error).message}`
-          });
+  const commitRowMonthsOnLeave = useCallback(
+    (row: ScorecardGridRow, perf: ScorecardPerformance, monthKey: MonthKey, relatedTarget: EventTarget | null) => {
+      const rowElement = document.querySelector<HTMLTableRowElement>(`tr[data-row-key="${row.rowKey}"]`);
+      if (rowElement && relatedTarget instanceof Node && rowElement.contains(relatedTarget)) {
+        return;
+      }
+      const rowKey = draftKeyForRow(row);
+      const current = monthDraftsRef.current[rowKey]?.[monthKey] ?? String(perf[monthKey]);
+      if (isPercentageMeasure(row.measure)) {
+        const clamped = String(monthValueForSave(current, row.measure));
+        if (clamped !== current) {
+          const nextDraft = {
+            ...baseDraftForRow(row, perf),
+            [monthKey]: clamped
+          };
+          markMonthTouched(rowKey, monthKey);
+          monthDraftsRef.current = { ...monthDraftsRef.current, [rowKey]: nextDraft };
+          setMonthDrafts((prev) => ({ ...prev, [rowKey]: nextDraft }));
+        }
+      }
+      if (!isRowDirty(row)) return;
+      void saveRowMonths(row, { silent: true, force: true, skipRefresh: true }).catch((e) => {
+        showCrudStatus({
+          kind: "error",
+          message: `Could not save ${row.initiativeTitle ?? row.kpiTitle}: ${(e as Error).message}`
         });
-      }, 1200);
+      });
     },
-    [saveRowMonths, showCrudStatus, savingAll]
+    [baseDraftForRow, isRowDirty, markMonthTouched, saveRowMonths, showCrudStatus]
   );
 
   useEffect(
     () => () => {
-      for (const timer of Object.values(saveTimersRef.current)) {
-        window.clearTimeout(timer);
-      }
       if (crudDismissTimerRef.current) {
         window.clearTimeout(crudDismissTimerRef.current);
       }
@@ -936,28 +1107,35 @@ export default function StaffScorecardPage() {
   );
 
   const renderMonthInput = (row: ScorecardGridRow, perf: ScorecardPerformance, key: MonthKey, monthNum: number) => {
+    const scorecardId = row.performance?.scorecardId ?? "";
     const rowSaving = isRowSaving(row);
     return (
     <td key={key} className="p-1 tabular-nums">
       <input
         type="number"
         step="any"
-        disabled={rowSaving}
-        className="w-16 rounded border border-slate-300 bg-white px-1 py-0.5 text-xs disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60"
+        min={0}
+        max={isPercentageMeasure(row.measure) ? 100 : undefined}
+        data-scorecard-id={scorecardId}
+        data-month-key={key}
+        className={`min-h-9 w-full min-w-[3.25rem] max-w-[5rem] rounded border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums${
+          rowSaving ? " ring-1 ring-sky-200" : ""
+        }`}
         value={monthDrafts[draftKeyForRow(row)]?.[key] ?? String(perf[key])}
         onChange={(e) => {
-          if (isMonthEntryLocked || isRowSaving(row)) return;
+          if (savingAll) return;
           const rowKey = draftKeyForRow(row);
+          markMonthTouched(rowKey, key);
           const nextDraft = {
-            ...(monthDraftsRef.current[rowKey] ??
-              Object.fromEntries(MONTH_KEYS.map((k) => [k, String(perf[k] ?? 0)])) as Record<MonthKey, string>),
+            ...baseDraftForRow(row, perf),
             [key]: e.target.value
           };
           monthDraftsRef.current = { ...monthDraftsRef.current, [rowKey]: nextDraft };
           setMonthDrafts((prev) => ({ ...prev, [rowKey]: nextDraft }));
-          scheduleRowSave(row);
         }}
+        onBlur={(e) => commitRowMonthsOnLeave(row, perf, key, e.relatedTarget)}
         aria-label={`Month ${monthNum}`}
+        aria-busy={rowSaving}
       />
     </td>
   );
@@ -986,13 +1164,16 @@ export default function StaffScorecardPage() {
           </>
         );
       }
-      if (performanceTab === "all") {
+      if (performanceTab === "halfYear") {
         return (
           <>
-            {MONTH_KEYS.map((k) => emptyCell(k))}
-            {emptyCell("total")}{emptyCell("kri")}{emptyCell("ach")}{emptyCell("weighted")}
+            {visibleMonthsForPeriod("halfYear").map((k, i) => emptyCell(`m-${i}`))}
+            {emptyCell("total")}{emptyCell("kri")}{emptyCell("ach")}{emptyCell("w")}
           </>
         );
+      }
+      if (!isQuarterTab(performanceTab)) {
+        return null;
       }
       const q = QUARTER_CONFIG[performanceTab];
       return (
@@ -1024,23 +1205,29 @@ export default function StaffScorecardPage() {
       );
     }
 
-    if (performanceTab === "all") {
+    if (performanceTab === "halfYear") {
+      const months = visibleMonthsForPeriod("halfYear");
+      const metrics = periodMetricsFromPerformance(perf, "halfYear", lineWeight);
       return (
         <>
-          {MONTH_KEYS.map((key, idx) => renderMonthCell(row, perf, key, idx + 1))}
-          <td className="p-2 tabular-nums font-medium">{fmt(Number(perf.cumulativeTotal))}</td>
-          <td className="p-2">{renderKri(Number(perf.cumulativeAchieve))}</td>
-          <td className="p-2 tabular-nums">{renderAchievement(Number(perf.cumulativeAchieve))}</td>
+          {months.map((key) => renderMonthCell(row, perf, key, Number(key.replace("month", ""))))}
+          <td className="p-2 tabular-nums font-medium">{fmt(metrics.total)}</td>
+          <td className="p-2">{renderKri(metrics.achieve)}</td>
+          <td className="p-2 tabular-nums">{renderAchievement(metrics.achieve)}</td>
           <td className="p-2">
             <ScorecardWeightedScore
-              weighted={Number(perf.cumulativeWeighted)}
-              achievePercent={Number(perf.cumulativeAchieve)}
+              weighted={metrics.weighted}
+              achievePercent={metrics.achieve}
               weight={lineWeight}
               className="font-medium"
             />
           </td>
         </>
       );
+    }
+
+    if (!isQuarterTab(performanceTab)) {
+      return null;
     }
 
     const q = QUARTER_CONFIG[performanceTab];
@@ -1066,19 +1253,22 @@ export default function StaffScorecardPage() {
     );
   };
 
-  /** Weighted score of an aggregate for the currently selected performance view. */
+  /** Weighted score of an aggregate for the currently selected performance view (capped at 100). */
   const weightedForActiveTab = (aggregate: PerspectiveAggregate): number => {
+    let raw: number;
     switch (performanceTab) {
-      case "Q1": return aggregate.q1Weighted;
-      case "Q2": return aggregate.q2Weighted;
-      case "Q3": return aggregate.q3Weighted;
-      case "Q4": return aggregate.q4Weighted;
-      case "all": return aggregate.cumulativeWeighted;
-      case "cumulative": return aggregate.cumulativeWeighted;
+      case "Q1": raw = aggregate.q1Weighted; break;
+      case "Q2": raw = aggregate.q2Weighted; break;
+      case "Q3": raw = aggregate.q3Weighted; break;
+      case "Q4": raw = aggregate.q4Weighted; break;
+      case "halfYear": raw = aggregate.q1Weighted + aggregate.q2Weighted; break;
+      case "cumulative": raw = aggregate.cumulativeWeighted; break;
+      default: raw = aggregate.cumulativeWeighted;
     }
+    return Math.min(Math.max(0, raw), 100);
   };
 
-  const activeTabLabel = PERFORMANCE_TABS.find((t) => t.key === performanceTab)?.label ?? performanceTab;
+  const activeTabLabel = DO_PERIOD_TABS.find((t) => t.key === performanceTab)?.label ?? performanceTab;
   const selectedFy = fys.find((fy) => fy.id === fyId);
   const selectedUser = users.find((user) => user.id === selectedUserId);
   const printDepartment =
@@ -1107,25 +1297,25 @@ export default function StaffScorecardPage() {
     });
   }, [activeTab, grid, groupedByPerspective, performanceTab, printMetadata, selectedFy?.year, selectedUser?.name]);
 
-  /** One compact card per performance view: Q1–Q4, all months, and cumulative. */
-  const QUADRANT_TOTAL_CARDS: Array<{
-    key: string;
-    label: string;
-    hint?: string;
-    value: (aggregate: PerspectiveAggregate) => number;
-  }> = [
-    { key: "Q1", label: "Q1", hint: "M1–3", value: (a) => a.q1Weighted },
-    { key: "Q2", label: "Q2", hint: "M4–6", value: (a) => a.q2Weighted },
-    { key: "Q3", label: "Q3", hint: "M7–9", value: (a) => a.q3Weighted },
-    { key: "Q4", label: "Q4", hint: "M10–12", value: (a) => a.q4Weighted },
-    {
-      key: "all",
-      label: "All months",
-      hint: "M1–12",
-      value: (a) => a.cumulativeWeighted
-    },
-    { key: "cumulative", label: "Cumulative", value: (a) => a.cumulativeWeighted }
-  ];
+  const quadrantTotalCards = quadrantCardsForPhase("do");
+
+  const jumpToScorecardLines = () => {
+    const el = document.getElementById(scorecardPrintRootId);
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const jumpSections = useMemo(
+    () => [
+      { id: "workspace-scope-filters", label: "Scope" },
+      { id: "workspace-filters", label: "Search" },
+      { id: "workspace-performance", label: "Period" },
+      ...(grid && grid.rows.length > 0 ? [{ id: "workspace-quadrant-totals", label: "Quadrants" }] : []),
+      ...(grid && grid.rows.length > 0
+        ? [{ id: scorecardPrintRootId, label: "KPI lines", badge: String(filteredRows.length) }]
+        : [])
+    ],
+    [filteredRows.length, grid]
+  );
 
   if (loading) {
     return <p className="text-sm text-slate-600" role="status">Loading scorecard workspace…</p>;
@@ -1209,6 +1399,17 @@ export default function StaffScorecardPage() {
           </div>
         </div>
       ) : null}
+      {versionConflict ? (
+        <VersionConflictBanner
+          lineLabels={versionConflict.labels}
+          onDismiss={() => setVersionConflict(null)}
+          onReload={() => {
+            setVersionConflict(null);
+            void loadGrid();
+          }}
+        />
+      ) : null}
+      <SectionJumpNav sections={jumpSections} accent="do" />
       <section className="rounded-xl border border-cyan-200 bg-gradient-to-br from-cyan-50 to-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -1217,8 +1418,9 @@ export default function StaffScorecardPage() {
               {levelTitle[activeTab]} — Performance
             </h1>
             <p className="mt-2 text-sm text-slate-600">
-              Monthly performance entry (Do). After submission and moderation, actuals roll up to department and
-              corporate scorecards.
+              Monthly performance entry (Do). Enter values on your initiative lines (↳ rows), not the parent rollup.
+              {KPI_OWNER_MONTH_ENTRY_HINT} Assignees and supervisors see read-only months that update when the owner
+              saves. {EVIDENCE_CONTRIBUTION_HINT}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1246,9 +1448,13 @@ export default function StaffScorecardPage() {
         {activeTab === "individual" ? <CascadeHelpCallout variant="do" /> : null}
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Filters</h2>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <section
+        id="workspace-scope-filters"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        tabIndex={-1}
+      >
+        <h2 className="text-base font-semibold text-slate-900">Scope</h2>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <label className="text-sm">
             <span className="mb-1 block text-slate-700">Fiscal year</span>
             <select className="w-full rounded-md border border-slate-300 px-3 py-2" value={fyId} onChange={(e) => setFyId(e.target.value)}>
@@ -1288,33 +1494,48 @@ export default function StaffScorecardPage() {
             </label>
           ) : null}
         </div>
+        {activeTab === "individual" && !viewingSelf && selectedEmployee ? (
+          <p className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+            Read-only view — <span className="font-medium">{selectedEmployee.name}</span>
+            {selectedEmployee.role ? ` (${selectedEmployee.role})` : ""}. Only the assigned employee can edit monthly
+            performance; you can still open {EVIDENCE_ACTION_LABEL.toLowerCase()} and{" "}
+            {STANDARDS_REGISTER_LABEL.toLowerCase()} modals to review contributions.
+          </p>
+        ) : null}
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <ScorecardToolbar
+        filters={lineFilters}
+        onChange={setLineFilters}
+        onSearch={jumpToScorecardLines}
+        resultCount={filteredRows.length}
+        totalCount={grid?.rows.length ?? 0}
+      />
+
+      <section
+        id="workspace-performance"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <h2 className="text-lg font-semibold text-slate-900">Performance view</h2>
         <p className="mt-1 text-sm text-slate-600">
-          {isQuarterTab(performanceTab)
-            ? `${performanceTab}: months ${performanceTab === "Q1" ? "1–3" : performanceTab === "Q2" ? "4–6" : performanceTab === "Q3" ? "7–9" : "10–12"}, ${performanceTab} total, KRI, achievement %, and ${performanceTab} weighted score.`
-            : performanceTab === "all"
-              ? "All twelve months with M1–12 total, KRI, achievement %, and weighted score."
-              : "Quarter weighted scores and cumulative achievement without monthly breakdown."}
+          Self-evaluated actuals only. Half-year is the objective sum of Q1 + Q2 weighted scores (months 1–6).
         </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {PERFORMANCE_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setPerformanceTab(tab.key)}
-              className={
-                performanceTab === tab.key
-                  ? "rounded-md bg-cyan-800 px-3 py-1.5 text-sm font-medium text-white"
-                  : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
-              }
-            >
-              {tab.label}
-              {tab.hint ? <span className="ml-1 text-xs opacity-80">({tab.hint})</span> : null}
-            </button>
-          ))}
+        <div className="mt-4">
+          <IndividualPerformancePeriodTabs
+            tabs={DO_PERIOD_TABS}
+            active={performanceTab}
+            onChange={setPerformanceTab}
+            accent="cyan"
+            idPrefix="staff-do-period"
+          />
+        </div>
+        <div className="mt-4">
+          <ScorecardObjectivePinControl
+            pinned={pinObjectives}
+            onPinnedChange={setPinObjectives}
+            freezeTierMessage={freezeTierMessage}
+          />
         </div>
       </section>
 
@@ -1323,7 +1544,11 @@ export default function StaffScorecardPage() {
       {loadingGrid && !grid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
 
       {!loadingGrid && grid && grid.rows.length > 0 ? (
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <section
+          id="workspace-quadrant-totals"
+          className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+          tabIndex={-1}
+        >
           <h2 className="text-lg font-semibold text-slate-900">Quadrant totals</h2>
           <p className="mt-1 text-sm text-slate-600">
             Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines, for every performance
@@ -1349,7 +1574,7 @@ export default function StaffScorecardPage() {
             </span>
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {QUADRANT_TOTAL_CARDS.map((card) => (
+            {quadrantTotalCards.map((card) => (
               <div key={card.key} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
                 <p className="text-sm font-semibold text-slate-900">
                   {card.label}
@@ -1389,7 +1614,7 @@ export default function StaffScorecardPage() {
         <p className="text-sm text-slate-600">No scorecard lines for this selection. Complete the Plan phase card first.</p>
       ) : null}
 
-      <div id={scorecardPrintRootId} className="space-y-4">
+      <div id={scorecardPrintRootId} ref={attachTableContainerRef} className="scroll-mt-24 space-y-4" tabIndex={-1}>
         <ScorecardPrintHeader metadata={printMetadata} />
         {PERSPECTIVE_ORDER.map((perspective) => {
           const allRows = groupedByPerspective.get(perspective) ?? [];
@@ -1402,7 +1627,12 @@ export default function StaffScorecardPage() {
           const aggregate = perspectiveAggregates[perspective];
           const headerBg = style.header;
           return (
-            <section key={perspective} className={`overflow-hidden rounded-xl border ${style.border} shadow-sm`}>
+            <section
+              key={perspective}
+              id={`perspective-${perspective}`}
+              className={`scroll-mt-24 overflow-hidden rounded-xl border ${style.border} shadow-sm`}
+              tabIndex={-1}
+            >
               <header className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 ${style.header}`}>
                 <h3 className={`flex items-center gap-2 font-semibold ${style.pillText}`}>
                   <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
@@ -1410,6 +1640,11 @@ export default function StaffScorecardPage() {
                 </h3>
                 <div className="flex flex-wrap items-center gap-3">
                   <span className={`text-xs ${style.pillText}`}>{parentCount} KPI line(s)</span>
+                  <ScorecardObjectivePinControl
+                    variant="button"
+                    pinned={pinObjectives}
+                    onPinnedChange={setPinObjectives}
+                  />
                   <ScorecardKpiPager
                     page={page}
                     totalItems={parentCount}
@@ -1422,18 +1657,35 @@ export default function StaffScorecardPage() {
               {allRows.length === 0 ? (
                 <p className={`px-3 py-4 text-sm ${style.pillText}`}>No KPI lines in this perspective for the current selection.</p>
               ) : (
-              <div className={`max-h-[min(70vh,42rem)] overflow-auto ${style.surface}`}>
-                <table className="w-full min-w-[1100px] border-separate border-spacing-0 text-left text-sm">
+              <div
+                className={`max-h-[min(70vh,42rem)] overflow-auto ${style.surface}`}
+                tabIndex={0}
+                role="region"
+                aria-label={`${PERSP_LABEL[perspective]} scorecard table — scroll horizontally for month fields`}
+              >
+                <table
+                  className={`w-full border-separate border-spacing-0 text-left text-sm ${
+                    performanceTab === "cumulative"
+                      ? "min-w-[1100px]"
+                      : performanceTab === "halfYear"
+                        ? "min-w-[1040px]"
+                        : "min-w-[980px]"
+                  }`}
+                >
                   <thead className={`sticky top-0 z-30 ${headerBg}`}>
                     <tr>
-                      <th {...frozenColumnProps(0, { isHeader: true, background: headerBg })}>No.</th>
-                      <th {...frozenColumnProps(1, { isHeader: true, background: headerBg })}>SR No.</th>
-                      <th {...frozenColumnProps(2, { isHeader: true, background: headerBg })}>Strategic Objective</th>
-                      <th {...frozenColumnProps(3, { isHeader: true, background: headerBg })}>Specific objective</th>
-                      <th {...frozenColumnProps(4, { isHeader: true, background: headerBg })}>Department</th>
-                      <th {...frozenColumnProps(5, { isHeader: true, background: headerBg })}>Measure</th>
-                      <th {...frozenColumnProps(6, { isHeader: true, background: headerBg })}>Target Output</th>
-                      <th {...frozenColumnProps(7, { isHeader: true, background: headerBg })}>Weight</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">No.</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">SR No.</th>
+                      <th scope="col" {...scorecardIdentityCellProps(2, freezeTier, { isHeader: true, background: headerBg })}>
+                        Strategic Objective
+                      </th>
+                      <th scope="col" {...scorecardIdentityCellProps(3, freezeTier, { isHeader: true, background: headerBg })}>
+                        Specific objective
+                      </th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Department</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Measure</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Target Output</th>
+                      <th scope="col" className="p-1.5 align-top sm:p-2">Weight</th>
                       {performanceTab === "cumulative" ? (
                         <>
                           <th className="p-2">Q1 weighted</th>
@@ -1445,19 +1697,19 @@ export default function StaffScorecardPage() {
                           <th className="p-2">Cumulative weighted</th>
                           <th className="p-2">Evidence</th>
                         </>
-                      ) : performanceTab === "all" ? (
+                      ) : performanceTab === "halfYear" ? (
                         <>
-                          {Array.from({ length: 12 }, (_, i) => (
-                            <th key={`m${i + 1}`} className="p-2">M{i + 1}</th>
+                          {visibleMonthsForPeriod("halfYear").map((key) => (
+                            <th key={key} className="p-2">M{key.replace("month", "")}</th>
                           ))}
-                          <th className="p-2">Total</th>
+                          <th className="p-2">Half-year total</th>
                           <th className="p-2">KRI</th>
                           <th className="p-2">% Achievement</th>
-                          <th className="p-2">Weighted score</th>
+                          <th className="p-2">Half-year weighted</th>
                           <th className="p-2">Evidence</th>
                           {canEditMonths ? <th className="p-2">Actions</th> : null}
                         </>
-                      ) : (
+                      ) : isQuarterTab(performanceTab) ? (
                         <>
                           {QUARTER_CONFIG[performanceTab].months.map((key) => (
                             <th key={key} className="p-2">M{key.replace("month", "")}</th>
@@ -1469,7 +1721,7 @@ export default function StaffScorecardPage() {
                           <th className="p-2">Evidence</th>
                           {canEditMonths ? <th className="p-2">Actions</th> : null}
                         </>
-                      )}
+                      ) : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -1495,31 +1747,40 @@ export default function StaffScorecardPage() {
                       return (
                         <Fragment key={row.rowKey}>
                         <tr
+                          data-row-key={row.rowKey}
                           className={`border-t align-top ${
                             isChild
                               ? "border-white/60 bg-white/40"
                               : "border-slate-300/80 bg-white font-bold shadow-sm"
                           }`}
                         >
-                          <td {...mergeFrozenCell(0, frozenBg, isChild ? "text-slate-400" : parentCell)}>{isChild ? "" : row.no}</td>
-                          <td {...mergeFrozenCell(1, frozenBg, isChild ? "text-slate-400" : parentCell)}>{isChild ? "" : row.srNo || "—"}</td>
-                          <td {...mergeFrozenCell(2, frozenBg, isChild ? "text-slate-400" : parentCell)}>
-                            {isChild ? "" : (row.strategicObjective || "—")}
+                          <td className={`p-1.5 sm:p-2 ${isChild ? "text-slate-400" : parentCell}`}>{isChild ? "" : row.no}</td>
+                          <td className={`p-1.5 sm:p-2 ${isChild ? "text-slate-400" : parentCell}`}>{isChild ? "" : row.srNo || "—"}</td>
+                          <td {...scorecardIdentityCellProps(2, freezeTier, { background: frozenBg, extraClassName: isChild ? "text-slate-400" : parentCell })}>
+                            {isChild ? "" : (
+                              <span className={`block break-words leading-snug ${objectiveTextClamp(freezeTier)}`}>
+                                {row.strategicObjective || "—"}
+                              </span>
+                            )}
                           </td>
-                          <td {...mergeFrozenCell(3, frozenBg, isChild ? "font-normal text-slate-800" : parentCell)}>
+                          <td {...scorecardIdentityCellProps(3, freezeTier, { background: frozenBg, extraClassName: isChild ? "font-normal text-slate-800" : parentCell })}>
                             {isChild ? (
                               <div className="flex items-start gap-2 pl-4 font-normal">
                                 <span className="text-slate-400" aria-hidden="true">↳</span>
-                                <span>{row.initiativeTitle || row.specificObjective || row.kpiTitle}</span>
+                                <span className={`break-words leading-snug ${objectiveTextClamp(freezeTier)}`}>
+                                  {row.initiativeTitle || row.specificObjective || row.kpiTitle}
+                                </span>
                               </div>
                             ) : (
-                              row.specificObjective || row.kpiTitle
+                              <span className={`block break-words leading-snug ${objectiveTextClamp(freezeTier)}`}>
+                                {row.specificObjective || row.kpiTitle}
+                              </span>
                             )}
                           </td>
-                          <td {...mergeFrozenCell(4, frozenBg, isChild ? "font-normal text-slate-700" : parentCell)}>{row.department}</td>
-                          <td {...mergeFrozenCell(5, frozenBg, isChild ? "font-normal text-slate-700" : parentCell)}>{row.measure}</td>
-                          <td {...mergeFrozenCell(6, frozenBg, `tabular-nums ${isChild ? "font-normal" : parentCell}`)}>{row.targetOutput}</td>
-                          <td {...mergeFrozenCell(7, frozenBg, `tabular-nums ${isChild ? "font-normal" : parentCell}`)}>
+                          <td className={`p-1.5 sm:p-2 ${isChild ? "font-normal text-slate-700" : parentCell}`}>{row.department}</td>
+                          <td className={`p-1.5 sm:p-2 ${isChild ? "font-normal text-slate-700" : parentCell}`}>{row.measure}</td>
+                          <td className={`p-1.5 sm:p-2 tabular-nums ${isChild ? "font-normal" : parentCell}`}>{row.targetOutput}</td>
+                          <td className={`p-1.5 sm:p-2 tabular-nums ${isChild ? "font-normal" : parentCell}`}>
                             {row.weight.toFixed(1)}%
                           </td>
                           {renderPerformanceCells(row)}
@@ -1532,13 +1793,18 @@ export default function StaffScorecardPage() {
                                     isProcessOwner={row.isProcessOwner}
                                     isStandardsKpi={row.isStandardsKpi}
                                     technicalCommittee={row.technicalCommittee}
-                                    readOnlyMonths={row.performance?.readOnlyMonths}
+                                    readOnlyMonths={
+                                      row.performance?.readOnlyMonths &&
+                                      !(row.isStandardsKpi && row.isProcessOwner)
+                                    }
                                     pendingProcessOwner={row.performance?.pendingProcessOwner}
                                     rollupSource={row.performance?.rollupSource}
+                                    useCanonicalFinancialValues={row.performance?.rollupSource === "canonical"}
                                   />
                                 ) : null}
-                                {isChild &&
+                                {isPerformanceLine(row) &&
                                 row.assignmentId &&
+                                row.isStandardsKpi &&
                                 processOwnerEligible(row.aggregationMode, row.isStandardsKpi) &&
                                 canEditProcessOwner ? (
                                   <label className="flex cursor-pointer items-start gap-1.5 text-[11px] leading-snug text-slate-700">
@@ -1551,9 +1817,7 @@ export default function StaffScorecardPage() {
                                         void saveProcessOwner(row.assignmentId!, e.target.checked)
                                       }
                                     />
-                                    <span>
-                                      {row.isStandardsKpi ? "TC manager (process owner)" : "Process owner"}
-                                    </span>
+                                    <span>{KPI_OWNER_LABEL}</span>
                                   </label>
                                 ) : null}
                                 {hasStandardsLine ? (
@@ -1562,7 +1826,7 @@ export default function StaffScorecardPage() {
                                     onClick={() => openStandardsModal(row)}
                                     className="text-left text-xs font-medium text-violet-800 hover:underline"
                                   >
-                                    {row.isProcessOwner ? "Manage standards" : "View standards"}
+                                    {STANDARDS_REGISTER_LABEL}
                                   </button>
                                 ) : null}
                                 {hasEvidenceLine ? (
@@ -1572,7 +1836,7 @@ export default function StaffScorecardPage() {
                                       onClick={() => openEvidenceModal(row)}
                                       className="text-left text-xs font-medium text-indigo-700 hover:underline"
                                     >
-                                      Open evidence
+                                      {EVIDENCE_ACTION_LABEL}
                                     </button>
                                     <button
                                       type="button"
@@ -1721,10 +1985,10 @@ export default function StaffScorecardPage() {
                           <td className="p-2 tabular-nums">{fmt(aggregate.cumulativeWeighted)}</td>
                           <td className="p-2" />
                         </>
-                      ) : performanceTab === "all" ? (
+                      ) : performanceTab === "halfYear" ? (
                         <>
-                          <td colSpan={23} className="p-2 text-right">Total weighted score</td>
-                          <td className="p-2 tabular-nums">{fmt(aggregate.cumulativeWeighted)}</td>
+                          <td colSpan={14} className="p-2 text-right">Total weighted score (Half-year)</td>
+                          <td className="p-2 tabular-nums">{fmt(weightedForActiveTab(aggregate))}</td>
                           <td className="p-2" colSpan={canEditMonths ? 2 : 1} />
                         </>
                       ) : (
@@ -1785,7 +2049,8 @@ export default function StaffScorecardPage() {
             departmentKpiId={evidenceModal.departmentKpiId}
             fiscalYearId={fyId}
             kpiTitle={evidenceModal.kpiTitle}
-            canEdit={viewingSelf}
+            canEdit={canContributeEvidence}
+            viewingEmployeeName={viewingSelf ? null : selectedEmployee?.name ?? null}
           />
         ) : evidenceModal.corporateKpiId ? (
           <EvidenceModal
@@ -1796,7 +2061,8 @@ export default function StaffScorecardPage() {
             initiativeId={evidenceModal.initiativeId!}
             fiscalYearId={fyId}
             kpiTitle={evidenceModal.kpiTitle}
-            canEdit={viewingSelf}
+            canEdit={canContributeEvidence}
+            viewingEmployeeName={viewingSelf ? null : selectedEmployee?.name ?? null}
           />
         ) : null
       ) : null}

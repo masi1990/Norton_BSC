@@ -48,16 +48,19 @@ export default function IndividualCardApprovalsPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [returnTargetId, setReturnTargetId] = useState<string | null>(null);
   const [returnComments, setReturnComments] = useState("");
+  const [reviewPhaseFilter, setReviewPhaseFilter] = useState<"all" | "MidYear" | "YearEnd">("all");
 
-  const load = useCallback(async (yearId: string) => {
+  const load = useCallback(async (yearId: string, reviewPhase?: "MidYear" | "YearEnd") => {
     if (!yearId) {
       setItems([]);
       return;
     }
     setError(null);
     try {
+      const params = new URLSearchParams({ fiscalYearId: yearId });
+      if (reviewPhase) params.set("reviewPhase", reviewPhase);
       const data = await apiJson<ReviewResponse>(
-        `/api/individual-card-signatures/review?fiscalYearId=${encodeURIComponent(yearId)}`
+        `/api/individual-card-signatures/review?${params.toString()}`
       );
       setItems(data.items);
     } catch (e) {
@@ -101,8 +104,8 @@ export default function IndividualCardApprovalsPage() {
 
   useEffect(() => {
     if (!fyId) return;
-    void load(fyId);
-  }, [fyId, load]);
+    void load(fyId, reviewPhaseFilter === "all" ? undefined : reviewPhaseFilter);
+  }, [fyId, load, reviewPhaseFilter]);
 
   const counts = useMemo(
     () => ({
@@ -195,9 +198,13 @@ export default function IndividualCardApprovalsPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h1 className="text-2xl font-semibold text-slate-900">Individual card approvals</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Review employee-signed individual BSC cards along the reporting-manager chain (set in Setup hub).
-          Send cards back with comments when amendments are needed; after the employee updates and re-signs, use
-          close and approve to complete your review.
+          Review signed individual BSC cards — plan (targets) and moderated half-year / year-end performance.
+          Employee signs first; manager and CEO approve in sequence.
+        </p>
+        <p className="mt-2 text-sm">
+          <Link href="/corporate-card-approvals" className="font-medium text-cyan-800 underline hover:text-cyan-900">
+            Corporate card approvals →
+          </Link>
         </p>
         <CascadeHelpCallout variant="plan" className="mt-3" />
         <div className="mt-4">
@@ -225,7 +232,7 @@ export default function IndividualCardApprovalsPage() {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-3">
           <label className="text-sm">
             <span className="mb-1 block text-slate-700">Fiscal year</span>
             <select
@@ -239,6 +246,18 @@ export default function IndividualCardApprovalsPage() {
                   {fy.isActive ? " (active)" : ""}
                 </option>
               ))}
+            </select>
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-700">Review period</span>
+            <select
+              className="w-full rounded-md border border-slate-300 px-3 py-2"
+              value={reviewPhaseFilter}
+              onChange={(e) => setReviewPhaseFilter(e.target.value as typeof reviewPhaseFilter)}
+            >
+              <option value="all">All (plan + moderated)</option>
+              <option value="MidYear">Half-year moderated (M1–6)</option>
+              <option value="YearEnd">Year-end moderated</option>
             </select>
           </label>
           <label className="text-sm">
@@ -296,7 +315,8 @@ export default function IndividualCardApprovalsPage() {
                     <div>
                       <p className="font-semibold text-slate-900">{item.user?.name ?? item.employeeSignedName}</p>
                       <p className="text-sm text-slate-600">
-                        {item.departmentName ?? item.user?.department ?? "—"} · FY {item.fiscalYear?.year ?? "—"}
+                        {item.signatureScopeLabel ?? "Plan"} · {item.departmentName ?? item.user?.department ?? "—"} · FY{" "}
+                        {item.fiscalYear?.year ?? "—"}
                       </p>
                       <p className="mt-1 text-xs text-slate-600">
                         Employee signed: {formatSignatureDate(item.employeeSignedAt)}

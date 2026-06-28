@@ -28,6 +28,7 @@ export type UserRow = {
 };
 
 const TIERS = STAFF_SCORECARD_TIERS;
+const USER_PAGE_SIZE = 5;
 
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -82,6 +83,7 @@ export function DashboardUserManagement({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [userPage, setUserPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm([]));
@@ -154,6 +156,17 @@ export function DashboardUserManagement({
         (u.department?.name.toLowerCase().includes(q) ?? false)
     );
   }, [users, query]);
+
+  const userTotalPages = Math.max(1, Math.ceil(filtered.length / USER_PAGE_SIZE));
+  const safeUserPage = Math.min(userPage, userTotalPages);
+  const pagedUsers = filtered.slice(
+    (safeUserPage - 1) * USER_PAGE_SIZE,
+    safeUserPage * USER_PAGE_SIZE
+  );
+
+  useEffect(() => {
+    setUserPage(1);
+  }, [query]);
 
   if (!authReady) {
     return (
@@ -369,7 +382,7 @@ export function DashboardUserManagement({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((user) => (
+                {pagedUsers.map((user) => (
                   <tr key={user.id} className={`transition hover:bg-violet-50/40 ${user.isActive === false ? "bg-slate-50/70" : ""}`}>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
@@ -434,6 +447,34 @@ export function DashboardUserManagement({
             ) : null}
           </div>
         )}
+        {!loading && filtered.length > USER_PAGE_SIZE ? (
+          <nav
+            className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-4 py-3 text-sm"
+            aria-label="User list pagination"
+          >
+            <span className="text-slate-600">
+              Page {safeUserPage} of {userTotalPages} · {filtered.length} user{filtered.length === 1 ? "" : "s"}
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={safeUserPage <= 1}
+                onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                className="rounded-md border-2 border-slate-300 bg-white px-3 py-1.5 text-sm disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={safeUserPage >= userTotalPages}
+                onClick={() => setUserPage((p) => Math.min(userTotalPages, p + 1))}
+                className="rounded-md border-2 border-slate-300 bg-white px-3 py-1.5 text-sm disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </nav>
+        ) : null}
       </div>
 
       {modalOpen ? (

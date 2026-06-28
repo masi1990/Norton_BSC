@@ -17,5 +17,5 @@ export const aggregationModeHelp: Record<KpiAggregationMode, string> = {
     "One number for the whole organisation; only the process owner enters official actuals.",
   DecomposedSum: "Each person owns part of the target; parts must add up to the parent target.",
   IndependentWeighted:
-    "Each person has their own target; roll up by weighted achievement percentage."
+    "Each assignee enters their own monthly performance. Manager and CEO cards show the average across assignees."
 };

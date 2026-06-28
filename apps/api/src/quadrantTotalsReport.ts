@@ -10,7 +10,7 @@ import {
 export const BSC_PERSPECTIVES = ["Financial", "Customer", "InternalProcess", "LearningAndGrowth"] as const;
 export type BscPerspective = (typeof BSC_PERSPECTIVES)[number];
 
-export const QUADRANT_VIEW_KEYS = ["Q1", "Q2", "Q3", "Q4", "allMonths", "cumulative"] as const;
+export const QUADRANT_VIEW_KEYS = ["Q1", "Q2", "Q3", "Q4", "halfYear", "allMonths", "cumulative"] as const;
 export type QuadrantViewKey = (typeof QUADRANT_VIEW_KEYS)[number];
 
 type WeightedKey = "q1Weighted" | "q2Weighted" | "q3Weighted" | "q4Weighted" | "cumulativeWeighted";
@@ -19,12 +19,19 @@ export const QUADRANT_VIEWS: Array<{
   key: QuadrantViewKey;
   label: string;
   hint?: string;
-  weightedKey: WeightedKey;
+  weightedKey?: WeightedKey;
+  combineWeightedKeys?: WeightedKey[];
 }> = [
   { key: "Q1", label: "Q1", hint: "M1–3", weightedKey: "q1Weighted" },
   { key: "Q2", label: "Q2", hint: "M4–6", weightedKey: "q2Weighted" },
   { key: "Q3", label: "Q3", hint: "M7–9", weightedKey: "q3Weighted" },
   { key: "Q4", label: "Q4", hint: "M10–12", weightedKey: "q4Weighted" },
+  {
+    key: "halfYear",
+    label: "Half-year",
+    hint: "M1–6",
+    combineWeightedKeys: ["q1Weighted", "q2Weighted"]
+  },
   { key: "allMonths", label: "All months", hint: "M1–12", weightedKey: "cumulativeWeighted" },
   { key: "cumulative", label: "Cumulative", weightedKey: "cumulativeWeighted" }
 ];
@@ -79,8 +86,15 @@ const emptyPerspectiveMap = (): Record<BscPerspective, number> => ({
 
 const roundWeighted = (value: number) => Number(value.toFixed(2));
 
-const weightedForView = (metrics: ComputedScorecardMetrics, weightedKey: WeightedKey) =>
-  Number(metrics[weightedKey]) || 0;
+const weightedForView = (metrics: ComputedScorecardMetrics, view: (typeof QUADRANT_VIEWS)[number]) => {
+  if (view.combineWeightedKeys) {
+    return view.combineWeightedKeys.reduce(
+      (sum, key) => sum + (Number(metrics[key]) || 0),
+      0
+    );
+  }
+  return Number(metrics[view.weightedKey!]) || 0;
+};
 
 const buildSlice = (
   selfByPerspective: Record<BscPerspective, number>,
@@ -136,6 +150,7 @@ export const buildQuadrantTotalsReport = (
     Q2: emptyPerspectiveMap(),
     Q3: emptyPerspectiveMap(),
     Q4: emptyPerspectiveMap(),
+    halfYear: emptyPerspectiveMap(),
     allMonths: emptyPerspectiveMap(),
     cumulative: emptyPerspectiveMap()
   };
@@ -144,6 +159,7 @@ export const buildQuadrantTotalsReport = (
     Q2: emptyPerspectiveMap(),
     Q3: emptyPerspectiveMap(),
     Q4: emptyPerspectiveMap(),
+    halfYear: emptyPerspectiveMap(),
     allMonths: emptyPerspectiveMap(),
     cumulative: emptyPerspectiveMap()
   };
@@ -192,6 +208,7 @@ export const buildQuadrantTotalsReport = (
           Q2: emptyPerspectiveMap(),
           Q3: emptyPerspectiveMap(),
           Q4: emptyPerspectiveMap(),
+          halfYear: emptyPerspectiveMap(),
           allMonths: emptyPerspectiveMap(),
           cumulative: emptyPerspectiveMap()
         },
@@ -200,6 +217,7 @@ export const buildQuadrantTotalsReport = (
           Q2: emptyPerspectiveMap(),
           Q3: emptyPerspectiveMap(),
           Q4: emptyPerspectiveMap(),
+          halfYear: emptyPerspectiveMap(),
           allMonths: emptyPerspectiveMap(),
           cumulative: emptyPerspectiveMap()
         }
@@ -208,8 +226,8 @@ export const buildQuadrantTotalsReport = (
     }
 
     for (const view of QUADRANT_VIEWS) {
-      const selfValue = weightedForView(selfMetrics, view.weightedKey);
-      const modValue = weightedForView(modMetrics, view.weightedKey);
+      const selfValue = weightedForView(selfMetrics, view);
+      const modValue = weightedForView(modMetrics, view);
       orgSelf[view.key][perspective] += selfValue;
       orgModerated[view.key][perspective] += modValue;
       employee.self[view.key][perspective] += selfValue;

@@ -20,7 +20,7 @@ const MONTH_KEYS = [
 ] as const;
 
 type MonthKey = (typeof MONTH_KEYS)[number];
-export type PerformanceTab = "Q1" | "Q2" | "Q3" | "Q4" | "all" | "cumulative";
+export type PerformanceTab = "Q1" | "Q2" | "Q3" | "Q4" | "halfYear" | "all" | "cumulative";
 
 type StaffPerformance = {
   month1: number;
@@ -93,6 +93,21 @@ const performanceHeaders = (tab: PerformanceTab): string[] => {
   if (tab === "all") {
     return [...base, ...Array.from({ length: 12 }, (_, i) => `M${i + 1}`), "Total", "KRI", "% Ach", "Wtd"];
   }
+  if (tab === "halfYear") {
+    return [
+      ...base,
+      "M1",
+      "M2",
+      "M3",
+      "M4",
+      "M5",
+      "M6",
+      "HY total",
+      "KRI",
+      "% Ach",
+      "HY Wtd"
+    ];
+  }
   const q = QUARTER_CONFIG[tab];
   return [
     ...base,
@@ -131,6 +146,24 @@ const performanceCells = (tab: PerformanceTab, perf: StaffPerformance | null): s
       kriLabel(Number(perf.cumulativeAchieve)),
       `${fmt(Number(perf.cumulativeAchieve))}%`,
       fmt(perf.cumulativeWeighted)
+    ];
+  }
+
+  if (tab === "halfYear") {
+    const weighted = perf.q1Weighted + perf.q2Weighted;
+    const total = perf.q1Total + perf.q2Total;
+    const achieve = (Number(perf.q1Achieve) + Number(perf.q2Achieve)) / 2;
+    return [
+      fmt(Number(perf.month1)),
+      fmt(Number(perf.month2)),
+      fmt(Number(perf.month3)),
+      fmt(Number(perf.month4)),
+      fmt(Number(perf.month5)),
+      fmt(Number(perf.month6)),
+      fmt(total),
+      kriLabel(achieve),
+      `${fmt(achieve)}%`,
+      fmt(weighted)
     ];
   }
 
@@ -176,77 +209,6 @@ const buildWeightSummary = (
 const staffPerspectiveWeight = (rows: StaffGridRow[]) =>
   rows.filter((row) => row.rowType === "parent").reduce((sum, row) => sum + (Number(row.weight) || 0), 0);
 
-const isStandardBaseLayout = (headers: string[]) =>
-  headers.length >= 8 &&
-  /^no\.?$/i.test(headers[0]?.trim() ?? "") &&
-  /^sr$/i.test(headers[1]?.trim() ?? "");
-
-const compactPdfTable = (section: PdfTableSection): PdfTableSection => {
-  if (!isStandardBaseLayout(section.headers)) return section;
-
-  const { headers } = section;
-  const kriIdx = headers.findIndex((h) => /^kri$/i.test(h.trim()));
-  const achIdx = headers.findIndex((h) => /%\s*ach/i.test(h.trim()));
-  const mergeKriAch = kriIdx >= 0 && achIdx === kriIdx + 1;
-
-  const compactHeaders = (): string[] => {
-    const perfHeaders = headers.slice(8);
-    const base = ["No./SR", headers[2], headers[3], headers[4], headers[5], headers[6], headers[7]];
-    if (!mergeKriAch) {
-      return [...base, ...perfHeaders];
-    }
-    const relKri = kriIdx - 8;
-    return [
-      ...base,
-      ...perfHeaders.slice(0, relKri),
-      "KRI / % Ach",
-      ...perfHeaders.slice(relKri + 2)
-    ];
-  };
-
-  const compactCells = (cells: string[]): string[] => {
-    const no = cells[0]?.trim() || "";
-    const sr = cells[1]?.trim() || "";
-    const noSr =
-      no && sr && sr !== "—" ? `${no} / ${sr}` : no || (sr && sr !== "—" ? sr : "") || "—";
-
-    const perfCells = cells.slice(8);
-    const base = [
-      noSr,
-      cells[2] ?? "—",
-      cells[3] ?? "—",
-      cells[4] ?? "—",
-      cells[5] ?? "—",
-      cells[6] ?? "—",
-      cells[7] ?? "—"
-    ];
-    if (!mergeKriAch) {
-      return [...base, ...perfCells];
-    }
-
-    const relKri = kriIdx - 8;
-    const kri = perfCells[relKri]?.trim() || "—";
-    const ach = perfCells[relKri + 1]?.trim() || "—";
-    return [
-      ...base,
-      ...perfCells.slice(0, relKri),
-      `${kri} / ${ach}`,
-      ...perfCells.slice(relKri + 2)
-    ];
-  };
-
-  return {
-    ...section,
-    headers: compactHeaders(),
-    rows: section.rows.map((row) => ({
-      ...row,
-      cells: compactCells(row.cells)
-    }))
-  };
-};
-
-const compactPdfSections = (sections: PdfTableSection[]) => sections.map(compactPdfTable);
-
 export function buildStaffScorecardPdfSections(
   groupedByPerspective: Map<Perspective, StaffGridRow[]>,
   performanceTab: PerformanceTab
@@ -290,7 +252,7 @@ export function downloadStaffScorecardPdf(input: {
   downloadScorecardPdf({
     fileName: input.fileName,
     metadata: input.metadata,
-    sections: compactPdfSections(sections),
+    sections,
     weightSummary
   });
 }
@@ -400,7 +362,7 @@ export function downloadIndividualCardPdf(input: {
   downloadScorecardPdf({
     fileName: input.fileName,
     metadata: input.metadata,
-    sections: compactPdfSections(sections),
+    sections,
     weightSummary
   });
 }

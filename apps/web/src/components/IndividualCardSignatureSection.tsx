@@ -11,10 +11,15 @@ import {
   signatureStatusTone
 } from "@/components/DigitalSignaturePad";
 
+import type { PerformanceReviewPhase } from "@/lib/performanceReviewBands";
+import { signatureScopeFromReviewPhase } from "@/lib/signatureScope";
+
 type Props = {
   fiscalYearId: string;
   userName: string;
   department: string;
+  reviewPhase?: PerformanceReviewPhase;
+  scopeLabel?: string;
   canSign: boolean;
   canResubmit?: boolean;
   signature: IndividualCardSignatureRecord | null;
@@ -22,6 +27,10 @@ type Props = {
   onResubmitted?: (record: IndividualCardSignatureRecord) => void;
   onApproved?: (record: IndividualCardSignatureRecord) => void;
   printMode?: boolean;
+  /** When set, employee cannot sign until weight distribution is fixed. */
+  signBlockedReason?: string | null;
+  /** Non-blocking notice when weights are under 100% but sign is still allowed. */
+  signWarning?: string | null;
 };
 
 const APPROVAL_STEPS = [
@@ -93,13 +102,17 @@ export function IndividualCardSignatureSection({
   fiscalYearId,
   userName,
   department,
+  reviewPhase,
+  scopeLabel,
   canSign,
   canResubmit = false,
   signature,
   onSigned,
   onResubmitted,
   onApproved,
-  printMode = false
+  printMode = false,
+  signBlockedReason = null,
+  signWarning = null
 }: Props) {
   const [signatureData, setSignatureData] = useState<string | null>(null);
   const [acceptChecked, setAcceptChecked] = useState(false);
@@ -109,13 +122,15 @@ export function IndividualCardSignatureSection({
   const [error, setError] = useState<string | null>(null);
 
   const handleSign = useCallback(async () => {
-    if (!signatureData || !acceptChecked) return;
+    if (!signatureData || !acceptChecked || signBlockedReason) return;
     setSigning(true);
     setError(null);
     try {
+      const payload: Record<string, string> = { fiscalYearId, signatureData };
+      if (reviewPhase) payload.reviewPhase = reviewPhase;
       const record = await apiJson<IndividualCardSignatureRecord>("/api/individual-card-signatures/sign", {
         method: "POST",
-        body: JSON.stringify({ fiscalYearId, signatureData })
+        body: JSON.stringify(payload)
       });
       onSigned(record);
       setSignatureData(null);
@@ -125,7 +140,7 @@ export function IndividualCardSignatureSection({
     } finally {
       setSigning(false);
     }
-  }, [acceptChecked, fiscalYearId, onSigned, signatureData]);
+  }, [acceptChecked, fiscalYearId, onSigned, reviewPhase, signBlockedReason, signatureData]);
 
   const handleApprove = useCallback(async () => {
     if (!signature?.id) return;
@@ -148,9 +163,11 @@ export function IndividualCardSignatureSection({
     setResubmitting(true);
     setError(null);
     try {
+      const payload: Record<string, string> = { fiscalYearId };
+      if (reviewPhase) payload.reviewPhase = reviewPhase;
       const record = await apiJson<IndividualCardSignatureRecord>("/api/individual-card-signatures/resubmit", {
         method: "POST",
-        body: JSON.stringify({ fiscalYearId })
+        body: JSON.stringify(payload)
       });
       onResubmitted?.(record);
     } catch (e) {
@@ -158,7 +175,7 @@ export function IndividualCardSignatureSection({
     } finally {
       setResubmitting(false);
     }
-  }, [fiscalYearId, onResubmitted]);
+  }, [fiscalYearId, onResubmitted, reviewPhase]);
 
   const showSignForm =
     canSign &&
@@ -175,10 +192,13 @@ export function IndividualCardSignatureSection({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Acceptance &amp; digital signature</h2>
+          <h2 className="text-lg font-semibold text-slate-900">
+            {scopeLabel ? `${scopeLabel} — acceptance` : "Acceptance & digital signature"}
+          </h2>
           <p className="mt-1 text-sm text-slate-600">
-            After finalizing KPI weights and targets above, sign to submit your card. Manager and CEO approve in
-            sequence. Use resubmit if you need to change weights after signing.
+            {reviewPhase
+              ? "Sign to acknowledge moderated performance for this review period. Manager and CEO approve in sequence."
+              : "After finalizing KPI weights and targets above, sign to submit your card. Manager and CEO approve in sequence. Use resubmit if you need to change weights after signing."}
           </p>
         </div>
         {signature ? (
@@ -309,6 +329,22 @@ export function IndividualCardSignatureSection({
 
       {showSignForm && !printMode ? (
         <div className="mt-4 space-y-4" data-no-print>
+          {signBlockedReason ? (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-4" role="alert">
+              <p className="text-sm font-medium text-rose-950">Cannot submit for approval yet</p>
+              <p className="mt-1 text-sm text-rose-900">{signBlockedReason}</p>
+              <p className="mt-2 text-xs text-rose-800">
+                Adjust your KPI line weights above so each perspective stays within your tier target and the total
+                does not exceed 100.01%.
+              </p>
+            </div>
+          ) : null}
+          {!signBlockedReason && signWarning ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+              <p className="text-sm font-medium text-amber-950">Weight distribution incomplete</p>
+              <p className="mt-1 text-sm text-amber-900">{signWarning}</p>
+            </div>
+          ) : null}
           <dl className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-slate-600">Name</dt>
@@ -341,7 +377,7 @@ export function IndividualCardSignatureSection({
           <button
             type="button"
             onClick={() => void handleSign()}
-            disabled={signing || !signatureData || !acceptChecked}
+            disabled={signing || !signatureData || !acceptChecked || !!signBlockedReason}
             className="rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {signing ? "Signing…" : "Accept & sign digitally"}

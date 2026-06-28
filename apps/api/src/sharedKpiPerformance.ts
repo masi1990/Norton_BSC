@@ -1,5 +1,6 @@
 import { KpiAggregationMode, Measure, ScorecardStatus, type IndividualScorecardSelfAssessment, type Prisma } from "#prisma";
 import { prisma } from "./prisma.js";
+import { resolveLineSupervisorUserId } from "./kpiResponsibility.js";
 import {
   loadCanonicalFinancialMonths,
   loadCanonicalFinancialMonthsForCorporateKpi
@@ -50,6 +51,8 @@ const isPrismaRecordNotFound = (error: unknown): boolean =>
 export const scorecardToMonths = (sc: IndividualScorecardSelfAssessment): number[] =>
   MONTH_FIELDS.map((key) => Number(sc[key] ?? 0));
 
+export const monthsHaveEntries = (months: number[]): boolean => months.some((value) => value !== 0);
+
 /** Effective moderated months — optionally falls back to self-evaluated values for moderators. */
 export const scorecardToModeratedMonths = (
   sc: IndividualScorecardSelfAssessment,
@@ -84,6 +87,19 @@ const avgNonZero = (values: number[]): number => {
   return nonZero.reduce((a, b) => a + b, 0) / nonZero.length;
 };
 
+/** Average monthly values across assignees (IndependentWeighted manager/CEO roll-up). */
+export const averageAssigneeMonthSeries = (series: number[][], measure: Measure): number[] => {
+  if (series.length === 0) return Array(12).fill(0);
+  if (series.length === 1) return [...series[0]];
+  return Array.from({ length: 12 }, (_, idx) => {
+    const values = series.map((s) => s[idx] ?? 0);
+    if (measure === Measure.Percentage) {
+      return avgNonZero(values);
+    }
+    return avgNonZero(values);
+  });
+};
+
 /** Combine month series from multiple KPI lines (initiatives) into a parent total. */
 export const combineMonthSeries = (series: number[][], measure: Measure): number[] => {
   if (series.length === 0) return Array(12).fill(0);
@@ -111,7 +127,7 @@ export type RollupCorpKpiContext = {
   corporateKpiInitiativeId?: string | null;
 };
 
-export type RollupSource = "canonical" | "processOwner" | "decomposed" | "weighted";
+export type RollupSource = "canonical" | "processOwner" | "decomposed" | "weighted" | "averaged";
 
 export type DepartmentKpiRollupResult = {
   months: number[];
@@ -125,6 +141,80 @@ export const isSharedOutcomeLine = (corp: {
 }): boolean =>
   corp.useCanonicalFinancialValues === true ||
   corp.aggregationMode === KpiAggregationMode.SharedOutcome;
+
+export type LineMonthEntryContext = {
+  lineOwnerUserId: string | null;
+  tcManagerUserId?: string | null;
+  teamSize: number;
+};
+
+export function resolveLineOwnerUserId(
+  corp: { ownerUserId?: string | null },
+  initiative?: { ownerUserId?: string | null } | null
+): string | null {
+  return initiative?.ownerUserId ?? corp.ownerUserId ?? null;
+}
+
+/** Whether monthly self-entry is read-only for this assignment (assignees on owner-led lines, etc.). */
+export function assigneeMonthsReadOnly(
+  corp: {
+    useCanonicalFinancialValues?: boolean;
+    aggregationMode?: KpiAggregationMode;
+    isStandardsKpi?: boolean;
+  },
+  assignment: { isProcessOwner: boolean; userId: string },
+  line: LineMonthEntryContext
+): boolean {
+  if (corp.aggregationMode === KpiAggregationMode.IndependentWeighted) return false;
+  if (corp.useCanonicalFinancialValues && !assignment.isProcessOwner) return true;
+  if (corp.isStandardsKpi) {
+    if (assignment.isProcessOwner) return false;
+    if (line.lineOwnerUserId && assignment.userId === line.lineOwnerUserId) return false;
+    if (line.tcManagerUserId && assignment.userId === line.tcManagerUserId) return false;
+    return true;
+  }
+  if (corp.aggregationMode === KpiAggregationMode.SharedOutcome && !assignment.isProcessOwner) {
+    return true;
+  }
+  if (line.lineOwnerUserId && line.teamSize > 1 && !assignment.isProcessOwner) {
+    if (assignment.userId === line.lineOwnerUserId) return false;
+    return true;
+  }
+  return false;
+}
+
+/** Whether month cells on the individual scorecard grid are read-only. */
+export function scorecardMonthsReadOnly(
+  corp: {
+    useCanonicalFinancialValues?: boolean;
+    aggregationMode?: KpiAggregationMode;
+    isStandardsKpi?: boolean;
+  },
+  assignment: { isProcessOwner: boolean; userId: string },
+  line: LineMonthEntryContext
+): boolean {
+  return assigneeMonthsReadOnly(corp, assignment, line);
+}
+
+/** Copy official months from the process owner to co-assignees after owner saves. */
+export function shouldSyncMonthsToCoAssignees(
+  corp: {
+    useCanonicalFinancialValues?: boolean;
+    aggregationMode?: KpiAggregationMode;
+  },
+  assignment: { isProcessOwner: boolean; userId: string },
+  line: LineMonthEntryContext
+): boolean {
+  if (corp.aggregationMode === KpiAggregationMode.IndependentWeighted) return false;
+  const officialWriter =
+    assignment.isProcessOwner ||
+    (line.lineOwnerUserId != null && assignment.userId === line.lineOwnerUserId) ||
+    (line.tcManagerUserId != null && assignment.userId === line.tcManagerUserId);
+  if (!officialWriter) return false;
+  if (corp.aggregationMode === KpiAggregationMode.SharedOutcome) return true;
+  if (line.lineOwnerUserId && line.teamSize > 1) return true;
+  return false;
+}
 
 export const scorecardToMonthsForRollup = (
   sc: IndividualScorecardSelfAssessment,
@@ -192,17 +282,34 @@ type AssignmentRollupRow = {
   isProcessOwner: boolean;
 };
 
+const monthsEqual = (a: number[], b: number[]): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
+
+/** Drop assignee rows that mirror the process owner (synced SSOT copies). */
+const dedupeSyncedRollupRows = (rows: AssignmentRollupRow[]): AssignmentRollupRow[] => {
+  const owners = rows.filter((row) => row.isProcessOwner);
+  if (owners.length === 0) return rows;
+  const ownerMonths = owners[0]!.months;
+  return rows.filter((row) => row.isProcessOwner || !monthsEqual(row.months, ownerMonths));
+};
+
 async function loadAssignmentRollupRows(
   departmentKpiId: string,
   fiscalYearId: string,
-  signal: PerformanceSignal
+  signal: PerformanceSignal,
+  aggregationMode?: KpiAggregationMode
 ): Promise<AssignmentRollupRow[]> {
+  const supervisorUserId =
+    aggregationMode === KpiAggregationMode.IndependentWeighted
+      ? null
+      : await resolveLineSupervisorUserId(departmentKpiId);
   const assignments = await prisma.individualKPICascaded.findMany({
     where: { departmentKpiId, fiscalYearId, isActive: true },
     include: { scorecards: true }
   });
   return assignments
     .filter((assignment) => assignment.scorecards[0])
+    .filter((assignment) => !supervisorUserId || assignment.userId !== supervisorUserId)
     .map((assignment) => {
       const scorecard = assignment.scorecards[0]!;
       return {
@@ -230,18 +337,20 @@ export async function rollupDepartmentKpiMonths(
           corporateKpiInitiativeId: corp.corporateKpiInitiativeId
         })
       : await loadCanonicalFinancialMonthsForCorporateKpi(corp.corporateKpiId);
-    return { months, rollupSource: "canonical" };
-  }
-
-  const rows = await loadAssignmentRollupRows(departmentKpiId, fiscalYearId, signal);
-  if (rows.length === 0) {
-    return { months: Array(12).fill(0) };
+    if (monthsHaveEntries(months)) {
+      return { months, rollupSource: "canonical" };
+    }
   }
 
   const mode =
     corp.useCanonicalFinancialValues && !corp.corporateKpiId
       ? KpiAggregationMode.SharedOutcome
       : corp.aggregationMode;
+
+  const rows = await loadAssignmentRollupRows(departmentKpiId, fiscalYearId, signal, mode);
+  if (rows.length === 0) {
+    return { months: Array(12).fill(0) };
+  }
 
   if (mode === KpiAggregationMode.SharedOutcome) {
     const owners = rows.filter((row) => row.isProcessOwner);
@@ -256,10 +365,20 @@ export async function rollupDepartmentKpiMonths(
   }
 
   if (mode === KpiAggregationMode.DecomposedSum) {
+    const owners = rows.filter((row) => row.isProcessOwner);
+    const nonOwners = rows.filter((row) => !row.isProcessOwner);
+    if (
+      owners.length > 0 &&
+      nonOwners.length > 0 &&
+      nonOwners.every((row) => monthsEqual(row.months, owners[0]!.months))
+    ) {
+      return { months: [...owners[0]!.months], rollupSource: "processOwner" };
+    }
+    const sumRows = dedupeSyncedRollupRows(rows);
     if (corp.measure === Measure.Percentage) {
       return {
         months: combineMonthSeries(
-          rows.map((row) => row.months),
+          sumRows.map((row) => row.months),
           Measure.Percentage
         ),
         rollupSource: "decomposed"
@@ -267,10 +386,25 @@ export async function rollupDepartmentKpiMonths(
     }
     return {
       months: Array.from({ length: 12 }, (_, idx) =>
-        rows.reduce((total, row) => total + (row.months[idx] ?? 0), 0)
+        sumRows.reduce((total, row) => total + (row.months[idx] ?? 0), 0)
       ),
       rollupSource: "decomposed"
     };
+  }
+
+  if (mode === KpiAggregationMode.IndependentWeighted) {
+    return {
+      months: averageAssigneeMonthSeries(
+        rows.map((row) => row.months),
+        corp.measure
+      ),
+      rollupSource: "averaged"
+    };
+  }
+
+  const owners = rows.filter((row) => row.isProcessOwner);
+  if (owners.length > 0) {
+    return { months: [...owners[0]!.months], rollupSource: "processOwner" };
   }
 
   return {
@@ -471,9 +605,6 @@ export async function alignAssigneeToProcessOwnerMonths(input: {
   measure: Measure;
   corp: { aggregationMode?: KpiAggregationMode; useCanonicalFinancialValues?: boolean };
 }): Promise<boolean> {
-  if (!isSharedOutcomeLine(input.corp) || input.corp.useCanonicalFinancialValues) {
-    return false;
-  }
   const owner = await prisma.individualKPICascaded.findFirst({
     where: {
       departmentKpiId: input.departmentKpiId,

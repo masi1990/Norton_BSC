@@ -1,5 +1,5 @@
 import { StandardsKpiKind, StandardsStage } from "#prisma";
-import { fiscalMonthIndex, dateInFiscalYear } from "./standardsSync.js";
+import { resolveFiscalMonthSlot } from "./standardsSync.js";
 import {
   PIPELINE_STAGE_CATALOG,
   PUBLISHED_STAGE_CATALOG,
@@ -31,7 +31,12 @@ type StageEventLike = {
   changedAt: Date;
 };
 
+type StageEventWithProgress = StageEventLike & {
+  progressId?: string;
+};
+
 type ProjectLike = {
+  id?: string;
   proceduralStage: StandardsStage;
   createdAt: Date;
   publishedAt: Date | null;
@@ -53,15 +58,13 @@ export function buildStageMonthCountsFromEvents(
 ): Record<StandardsStage, number[]> {
   const counts = emptyStageMonths();
   for (const event of events) {
-    if (!dateInFiscalYear(event.changedAt, fiscalYear)) continue;
-    const idx = fiscalMonthIndex(event.changedAt, fiscalYear);
-    if (idx < 0 || idx >= 12) continue;
+    const idx = resolveFiscalMonthSlot(event.changedAt, fiscalYear);
     counts[event.toStage][idx] += 1;
   }
   return counts;
 }
 
-/** Fallback when no events exist: attribute current stage to updated/published month. */
+/** Attribute each project's current stage to its last update (or publication) month. */
 export function buildStageMonthCountsFromProjects(
   projects: ProjectLike[],
   kind: StandardsKpiKind,
@@ -72,16 +75,14 @@ export function buildStageMonthCountsFromProjects(
     if (kind === StandardsKpiKind.SectorDeliverables) {
       if (project.proceduralStage !== StandardsStage.PublishedStandard) continue;
       const when = project.publishedAt ?? project.updatedAt;
-      if (!dateInFiscalYear(when, fiscalYear)) continue;
-      const idx = fiscalMonthIndex(when, fiscalYear);
-      if (idx >= 0 && idx < 12) counts[StandardsStage.PublishedStandard][idx] += 1;
+      if (!when) continue;
+      const idx = resolveFiscalMonthSlot(when, fiscalYear);
+      counts[StandardsStage.PublishedStandard][idx] += 1;
       continue;
     }
     if (project.proceduralStage === StandardsStage.PublishedStandard) continue;
-    const when = project.updatedAt;
-    if (!dateInFiscalYear(when, fiscalYear)) continue;
-    const idx = fiscalMonthIndex(when, fiscalYear);
-    if (idx >= 0 && idx < 12) counts[project.proceduralStage][idx] += 1;
+    const idx = resolveFiscalMonthSlot(project.updatedAt, fiscalYear);
+    counts[project.proceduralStage][idx] += 1;
   }
   return counts;
 }
@@ -120,23 +121,34 @@ function columnTotals(rows: StandardsMonthlyMatrixRow[]): number[] {
 
 export function buildStandardsMonthlyMatrixReport(input: {
   fiscalYear: { year: number; startMonth: number; endMonth: number };
-  events: StageEventLike[];
+  events: StageEventWithProgress[];
   projects: ProjectLike[];
   kinds: StandardsKpiKind[];
+  projectIds?: Set<string>;
 }): StandardsMonthlyMatrixReport {
-  const counts =
-    input.events.length > 0
-      ? buildStageMonthCountsFromEvents(input.events, input.fiscalYear)
-      : buildStageMonthCountsFromProjects(
-          input.projects,
-          input.kinds.includes(StandardsKpiKind.PipelineStatus)
-            ? StandardsKpiKind.PipelineStatus
-            : StandardsKpiKind.SectorDeliverables,
-          input.fiscalYear
-        );
+  const projectFilter = input.projectIds;
+  const projects = projectFilter
+    ? input.projects.filter((project) => project.id != null && projectFilter.has(project.id))
+    : input.projects;
+  const events = projectFilter
+    ? input.events.filter((event) =>
+        event.progressId ? projectFilter.has(event.progressId) : false
+      )
+    : input.events;
 
-  const pipeline = toMatrixRows(PIPELINE_STAGE_CATALOG, counts);
-  const published = toMatrixRows(PUBLISHED_STAGE_CATALOG, counts);
+  const pipelineCounts = buildStageMonthCountsFromProjects(
+    projects,
+    StandardsKpiKind.PipelineStatus,
+    input.fiscalYear
+  );
+  const publishedCounts = buildStageMonthCountsFromProjects(
+    projects,
+    StandardsKpiKind.SectorDeliverables,
+    input.fiscalYear
+  );
+
+  const pipeline = toMatrixRows(PIPELINE_STAGE_CATALOG, pipelineCounts);
+  const published = toMatrixRows(PUBLISHED_STAGE_CATALOG, publishedCounts);
 
   return {
     fiscalYear: input.fiscalYear,

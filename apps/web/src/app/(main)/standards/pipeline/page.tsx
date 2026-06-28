@@ -7,7 +7,11 @@ import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadStandardsPipelinePdf } from "@/lib/scorecardPdfBuilder";
 import { StandardsMonthlyMatrixPanels } from "@/components/StandardsMonthlyMatrixTable";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
+import { ListPanel } from "@/components/ListPanel";
 import type { StandardsMonthlyMatrixReport } from "@/lib/standardsStageCatalog";
+
+type FiscalYear = { id: string; year: number; isActive?: boolean };
 
 type StandardsStage =
   | "Preliminary"
@@ -59,6 +63,8 @@ type ActiveContext = {
   fiscalYear: { id: string; year: number } | null;
 };
 
+const POLL_MS = 60_000;
+
 const STAGE_SHORT: Record<StandardsStage, string> = {
   Preliminary: "0",
   Proposal: "1",
@@ -75,22 +81,27 @@ const fmtDate = (iso: string) =>
 
 export default function StandardsPipelinePage() {
   const [fiscalYearId, setFiscalYearId] = useState<string | null>(null);
+  const [fiscalYears, setFiscalYears] = useState<FiscalYear[]>([]);
   const [report, setReport] = useState<PipelineReport | null>(null);
   const [tcManagers, setTcManagers] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadReport = useCallback(async (fyId: string) => {
-    setLoading(true);
-    setError(null);
+  const loadReport = useCallback(async (fyId: string, options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const data = await apiJson<PipelineReport>(`/api/reports/standards-pipeline?fiscalYearId=${fyId}`);
       setReport(data);
     } catch (err) {
-      setReport(null);
-      setError(err instanceof Error ? err.message : "Failed to load standards pipeline report");
+      if (!options?.silent) {
+        setReport(null);
+        setError(err instanceof Error ? err.message : "Failed to load standards pipeline report");
+      }
     } finally {
-      setLoading(false);
+      if (!options?.silent) setLoading(false);
     }
   }, []);
 
@@ -109,6 +120,9 @@ export default function StandardsPipelinePage() {
   }, []);
 
   useEffect(() => {
+    apiJson<FiscalYear[]>("/api/ref/fiscal-years?all=1")
+      .then(setFiscalYears)
+      .catch(() => setFiscalYears([]));
     apiJson<ActiveContext>("/api/ref/active-context")
       .then((ctx) => {
         if (ctx.fiscalYear?.id) {
@@ -123,6 +137,14 @@ export default function StandardsPipelinePage() {
         setLoading(false);
       });
   }, [loadReport]);
+
+  useEffect(() => {
+    if (!fiscalYearId) return;
+    const id = window.setInterval(() => {
+      void loadReport(fiscalYearId, { silent: true });
+    }, POLL_MS);
+    return () => window.clearInterval(id);
+  }, [fiscalYearId, loadReport]);
 
   const handleExportPdf = useCallback(() => {
     if (!report) return;
@@ -187,6 +209,45 @@ export default function StandardsPipelinePage() {
 
       <CascadeHelpCallout variant="check" />
 
+      <div
+        id="standards-scope"
+        className="scroll-mt-24 flex flex-wrap items-end gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        tabIndex={-1}
+      >
+        <label className="block text-sm">
+          <span className="font-medium text-slate-700">Fiscal year</span>
+          <select
+            className="mt-1 block min-w-[8rem] rounded-md border-2 border-slate-300 bg-white px-3 py-2 text-sm"
+            value={fiscalYearId ?? ""}
+            onChange={(e) => {
+              const next = e.target.value;
+              setFiscalYearId(next);
+              void loadReport(next);
+            }}
+          >
+            {fiscalYears.map((fy) => (
+              <option key={fy.id} value={fy.id}>
+                FY {fy.year}
+                {fy.isActive ? " (active)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="text-xs text-slate-500">Auto-refreshes every 60 seconds while this page is open.</p>
+      </div>
+
+      <SectionJumpNav
+        accent="check"
+        sections={[
+          { id: "standards-scope", label: "Scope" },
+          { id: "standards-summary", label: "Summary" },
+          { id: "standards-matrix", label: "Half-year" },
+          { id: "standards-funnel", label: "Period" },
+          { id: "standards-committees", label: "Committees" },
+          { id: "standards-activity", label: "Activity" }
+        ]}
+      />
+
       {error ? (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
       ) : null}
@@ -195,7 +256,7 @@ export default function StandardsPipelinePage() {
         <p className="text-sm text-slate-500">Loading pipeline report…</p>
       ) : report ? (
         <>
-          <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <section id="standards-summary" className="scroll-mt-24 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" tabIndex={-1}>
             {[
               { label: "In pipeline", value: report.summary.pipelineCount, sub: "Stages 0–6" },
               { label: "Published (FY)", value: report.summary.publishedCount, sub: "Stage 7" },
@@ -218,11 +279,17 @@ export default function StandardsPipelinePage() {
           </section>
 
           {report.monthlyMatrix ? (
-            <StandardsMonthlyMatrixPanels matrix={report.monthlyMatrix} />
+            <div id="standards-matrix" className="scroll-mt-24" tabIndex={-1}>
+              <StandardsMonthlyMatrixPanels matrix={report.monthlyMatrix} />
+            </div>
           ) : null}
 
           <div className="grid gap-6 lg:grid-cols-2">
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section
+              id="standards-funnel"
+              className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+              tabIndex={-1}
+            >
               <h2 className="text-sm font-semibold text-slate-900">Stage funnel</h2>
               <p className="mt-1 text-xs text-slate-500">Count per procedural stage (0–7)</p>
               <ul className="mt-4 space-y-3">
@@ -246,129 +313,98 @@ export default function StandardsPipelinePage() {
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="text-sm font-semibold text-slate-900">By document type</h2>
               <p className="mt-1 text-xs text-slate-500">Pipeline vs published per deliverable type</p>
-              <div className="mt-4 overflow-x-auto">
-                <table className="min-w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                      <th className="pb-2 pr-4 font-medium">Type</th>
-                      <th className="pb-2 pr-4 font-medium">Pipeline</th>
-                      <th className="pb-2 font-medium">Published</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.byDocumentType.length === 0 ? (
-                      <tr>
-                        <td colSpan={3} className="py-4 text-slate-500">
-                          No standards projects recorded this FY.
-                        </td>
-                      </tr>
-                    ) : (
-                      report.byDocumentType.map((row) => (
-                        <tr key={row.documentType} className="border-b border-slate-100">
-                          <td className="py-2 pr-4 font-medium text-slate-800">{row.documentType}</td>
-                          <td className="py-2 pr-4 text-slate-700">{row.pipelineCount}</td>
-                          <td className="py-2 text-slate-700">{row.publishedCount}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+              <div className="mt-4">
+                <ListPanel
+                  items={report.byDocumentType}
+                  accent="check"
+                  searchPlaceholder="Search document type…"
+                  filterItem={(row, q) => row.documentType.toLowerCase().includes(q)}
+                  getItemKey={(row) => row.documentType}
+                  renderItem={(row) => (
+                    <div className="flex justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                      <span className="font-medium text-slate-800">{row.documentType}</span>
+                      <span className="text-slate-600">
+                        Pipeline {row.pipelineCount} · Published {row.publishedCount}
+                      </span>
+                    </div>
+                  )}
+                  emptyMessage="No standards projects recorded this FY."
+                />
               </div>
             </section>
           </div>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <section
+            id="standards-committees"
+            className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+            tabIndex={-1}
+          >
             <h2 className="text-sm font-semibold text-slate-900">By technical committee</h2>
             <p className="mt-1 text-xs text-slate-500">Pipeline and published totals with last SSOT update</p>
-            <div className="mt-4 overflow-x-auto">
-              <table className="min-w-full text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                    <th className="pb-2 pr-4 font-medium">TC</th>
-                    <th className="pb-2 pr-4 font-medium">Name</th>
-                    <th className="pb-2 pr-4 font-medium">TC manager</th>
-                    <th className="pb-2 pr-4 font-medium">Pipeline</th>
-                    <th className="pb-2 pr-4 font-medium">Published</th>
-                    <th className="pb-2 pr-4 font-medium">Projects</th>
-                    <th className="pb-2 font-medium">Last updated</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.byTechnicalCommittee.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-4 text-slate-500">
-                        No committee assignments yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    report.byTechnicalCommittee.map((row) => (
-                      <tr key={row.code} className="border-b border-slate-100">
-                        <td className="py-2 pr-4 font-mono text-xs font-semibold text-indigo-800">{row.code}</td>
-                        <td className="py-2 pr-4 text-slate-800">{row.name}</td>
-                        <td className="py-2 pr-4 text-slate-700">{tcManagers[row.code] ?? "—"}</td>
-                        <td className="py-2 pr-4 text-slate-700">{row.pipelineCount}</td>
-                        <td className="py-2 pr-4 text-slate-700">{row.publishedCount}</td>
-                        <td className="py-2 pr-4 text-slate-700">{row.projectCount}</td>
-                        <td className="py-2 text-xs text-slate-600">
-                          {row.lastUpdatedAt ? (
-                            <>
-                              {fmtDate(row.lastUpdatedAt)}
-                              {row.lastUpdatedBy ? ` · ${row.lastUpdatedBy}` : ""}
-                            </>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+            <div className="mt-4">
+              <ListPanel
+                items={report.byTechnicalCommittee}
+                accent="check"
+                searchPlaceholder="Search TC code or name…"
+                filterItem={(row, q) =>
+                  row.code.toLowerCase().includes(q) || row.name.toLowerCase().includes(q)
+                }
+                getItemKey={(row) => row.code}
+                renderItem={(row) => (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-indigo-800">{row.code}</span>
+                      <span className="text-slate-600">
+                        Pipeline {row.pipelineCount} · Published {row.publishedCount} · Projects {row.projectCount}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-slate-800">{row.name}</p>
+                    <p className="text-xs text-slate-500">
+                      TC manager: {tcManagers[row.code] ?? "—"}
+                      {row.lastUpdatedAt
+                        ? ` · Updated ${fmtDate(row.lastUpdatedAt)}${row.lastUpdatedBy ? ` · ${row.lastUpdatedBy}` : ""}`
+                        : ""}
+                    </p>
+                  </div>
+                )}
+                emptyMessage="No committee assignments yet."
+              />
             </div>
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <section
+            id="standards-activity"
+            className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+            tabIndex={-1}
+          >
             <h2 className="text-sm font-semibold text-slate-900">Recent activity</h2>
             <p className="mt-1 text-xs text-slate-500">Latest standards register updates (SSOT)</p>
-            <div className="mt-4 overflow-x-auto">
-              <table className="min-w-full text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                    <th className="pb-2 pr-4 font-medium">Ref</th>
-                    <th className="pb-2 pr-4 font-medium">Title</th>
-                    <th className="pb-2 pr-4 font-medium">Type</th>
-                    <th className="pb-2 pr-4 font-medium">Stage</th>
-                    <th className="pb-2 pr-4 font-medium">TC</th>
-                    <th className="pb-2 pr-4 font-medium">Updated by</th>
-                    <th className="pb-2 font-medium">When</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.recentActivity.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-4 text-slate-500">
-                        No recent updates.
-                      </td>
-                    </tr>
-                  ) : (
-                    report.recentActivity.map((row) => (
-                      <tr key={row.id} className="border-b border-slate-100">
-                        <td className="py-2 pr-4 font-mono text-xs text-slate-800">{row.projectRef}</td>
-                        <td className="py-2 pr-4 text-slate-800">{row.title ?? "—"}</td>
-                        <td className="py-2 pr-4 text-slate-700">{row.documentType}</td>
-                        <td className="py-2 pr-4 text-slate-700">
-                          {STAGE_SHORT[row.proceduralStage]} — {row.proceduralStage}
-                        </td>
-                        <td className="py-2 pr-4 font-mono text-xs text-slate-600">
-                          {row.technicalCommitteeCode ?? "—"}
-                        </td>
-                        <td className="py-2 pr-4 text-slate-700">{row.enteredByName}</td>
-                        <td className="py-2 text-xs text-slate-600">{fmtDate(row.updatedAt)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+            <div className="mt-4">
+              <ListPanel
+                items={report.recentActivity}
+                accent="check"
+                searchPlaceholder="Search ref, title, or user…"
+                filterItem={(row, q) =>
+                  row.projectRef.toLowerCase().includes(q) ||
+                  (row.title?.toLowerCase().includes(q) ?? false) ||
+                  row.enteredByName.toLowerCase().includes(q)
+                }
+                getItemKey={(row) => row.id}
+                renderItem={(row) => (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-slate-800">{row.projectRef}</span>
+                      <span className="text-xs text-slate-500">{fmtDate(row.updatedAt)}</span>
+                    </div>
+                    <p className="font-medium text-slate-900">{row.title ?? "—"}</p>
+                    <p className="text-xs text-slate-600">
+                      {row.documentType} · Stage {STAGE_SHORT[row.proceduralStage]} · TC{" "}
+                      {row.technicalCommitteeCode ?? "—"} · {row.enteredByName}
+                    </p>
+                  </div>
+                )}
+                emptyMessage="No recent updates."
+              />
             </div>
           </section>
         </>

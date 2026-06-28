@@ -75,7 +75,7 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
     }),
     prisma.standardsStageEvent.findMany({
       where: { progress: { fiscalYearId } },
-      select: { toStage: true, changedAt: true }
+      select: { toStage: true, changedAt: true, progressId: true }
     })
   ]);
 
@@ -201,22 +201,4 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
     })),
     monthlyMatrix
   };
-}
-
-const MANAGER_PLUS = new Set(["Manager", "CEO", "SystemAdmin"]);
-
-export async function canViewStandardsPipeline(userId: string, role: string): Promise<boolean> {
-  if (MANAGER_PLUS.has(role)) return true;
-  const [tcManaged, processOwner] = await Promise.all([
-    prisma.technicalCommittee.count({ where: { tcManagerUserId: userId } }),
-    prisma.individualKPICascaded.count({
-      where: {
-        userId,
-        isProcessOwner: true,
-        isActive: true,
-        departmentKpi: { corporateKpi: { isStandardsKpi: true } }
-      }
-    })
-  ]);
-  return tcManaged > 0 || processOwner > 0;
 }

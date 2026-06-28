@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { BalancedScorecardPerspective, KpiApplicabilityScope } from "#prisma";
-import { TIER_PERSPECTIVE_WEIGHTS, validatePerspectiveAssignmentWeights, WEIGHT_TOLERANCE } from "../src/staffTierPolicy.js";
+import {
+  activePerspectivesFromRows,
+  expectedTotalWeightForTier,
+  TIER_PERSPECTIVE_WEIGHTS,
+  validatePerspectiveAssignmentWeights,
+  WEIGHT_TOLERANCE
+} from "../src/staffTierPolicy.js";
 import { sumWeightsByPerspective, totalLineWeight } from "../src/scorecardWeights.js";
 import { resolveDepartmentsForCascade } from "../src/kpiScope.js";
+
 describe("staff tier perspective validation", () => {
   it("passes for Normal tier when sums match policy", () => {
     const sums: Record<BalancedScorecardPerspective, number> = {
@@ -13,6 +20,49 @@ describe("staff tier perspective validation", () => {
     };
     const v = validatePerspectiveAssignmentWeights(sums, 100, "Normal");
     expect(v.ok).toBe(true);
+    expect(v.expectedTotalWeight).toBe(100);
+  });
+
+  it("passes for Normal tier with no Learning & growth lines (expected total 90%)", () => {
+    const rows = [
+      { perspective: "Financial" as const, weight: 0 },
+      { perspective: "Customer" as const, weight: 15 },
+      { perspective: "InternalProcess" as const, weight: 75 }
+    ];
+    const active = activePerspectivesFromRows(rows);
+    const sums = sumWeightsByPerspective(rows);
+    const total = totalLineWeight(rows);
+    expect(expectedTotalWeightForTier("Normal", active)).toBe(90);
+    const v = validatePerspectiveAssignmentWeights(sums, total, "Normal", active);
+    expect(v.ok).toBe(true);
+    expect(v.expectedTotalWeight).toBe(90);
+  });
+
+  it("fails when Financial weight exceeds Normal tier zero budget", () => {
+    const rows = [
+      { perspective: "Financial" as const, weight: 15 },
+      { perspective: "Customer" as const, weight: 15 },
+      { perspective: "InternalProcess" as const, weight: 75 }
+    ];
+    const active = activePerspectivesFromRows(rows);
+    const sums = sumWeightsByPerspective(rows);
+    const v = validatePerspectiveAssignmentWeights(sums, 105, "Normal", active);
+    expect(v.ok).toBe(false);
+    expect(v.errors.some((e) => e.includes("Financial"))).toBe(true);
+    expect(v.errors.some((e) => e.includes("105"))).toBe(true);
+  });
+
+  it("does not require Learning & growth weight when that perspective has no lines", () => {
+    const rows = [
+      { perspective: "Financial" as const, weight: 0 },
+      { perspective: "Customer" as const, weight: 15 },
+      { perspective: "InternalProcess" as const, weight: 75 }
+    ];
+    const active = activePerspectivesFromRows(rows);
+    const sums = sumWeightsByPerspective(rows);
+    const v = validatePerspectiveAssignmentWeights(sums, 90, "Normal", active);
+    expect(v.ok).toBe(true);
+    expect(v.errors.some((e) => e.includes("LearningAndGrowth"))).toBe(false);
   });
 
   it("fails when a perspective is off (within tolerance check)", () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { portalTabClass } from "@/lib/portalButtonStyles";
 
 export type BalancedCardTab = "corporate" | "department" | "individual";
 
@@ -18,7 +19,7 @@ const tabs: Array<{ key: BalancedCardTab; label: string; href: string }> = [
 export function BalancedCardTabs({ active, className = "mt-3" }: BalancedCardTabsProps) {
   return (
     <nav
-      className={`${className} grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1 sm:max-w-xl`}
+      className={`${className} grid grid-cols-3 gap-1.5 rounded-lg border-2 border-slate-200 bg-slate-100 p-1 sm:max-w-xl`}
       aria-label="BSC levels"
     >
       {tabs.map((tab) => {
@@ -27,11 +28,7 @@ export function BalancedCardTabs({ active, className = "mt-3" }: BalancedCardTab
           <Link
             key={tab.key}
             href={tab.href}
-            className={`min-w-0 truncate rounded-md px-2 py-2 text-center text-sm font-medium transition ${
-              isActive
-                ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
+            className={`min-w-0 truncate text-center ${portalTabClass("plan", isActive)}`}
           >
             {tab.label}
           </Link>

@@ -35,3 +35,8 @@ export function normalizeAppRole(role: string): string {
   const key = role.trim().toLowerCase();
   return LOWER_ALIASES[key] ?? role;
 }
+
+export function isCeoRole(role: string): boolean {
+  const normalized = normalizeAppRole(role);
+  return normalized === "CEO" || normalized === "SystemAdmin";
+}

@@ -1,6 +1,6 @@
 export type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
 
-export type QuadrantViewKey = "Q1" | "Q2" | "Q3" | "Q4" | "allMonths" | "cumulative";
+export type QuadrantViewKey = "Q1" | "Q2" | "Q3" | "Q4" | "halfYear" | "allMonths" | "cumulative";
 
 export type QuadrantPerspectiveRow = {
   perspective: Perspective;
@@ -101,6 +101,7 @@ export const QUADRANT_VIEW_TABS: Array<{
   { key: "Q2", label: "Q2", hint: "M4–6" },
   { key: "Q3", label: "Q3", hint: "M7–9" },
   { key: "Q4", label: "Q4", hint: "M10–12" },
+  { key: "halfYear", label: "Half-year", hint: "M1–6" },
   { key: "allMonths", label: "All months", hint: "M1–12" },
   { key: "cumulative", label: "Cumulative" }
 ];

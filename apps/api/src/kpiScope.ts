@@ -1,5 +1,6 @@
 import type { IndividualScorecardSelfAssessment, KpiApplicabilityScope } from "#prisma";
 import { prisma } from "./prisma.js";
+import { syncIndividualTargetsFromCorporateKpi } from "./corporateTargetCascade.js";
 
 const SCORECARD_MONTH_FIELDS = [
   "month1",
@@ -203,6 +204,8 @@ export async function materializeDepartmentKpiCascades(corporateKpiId: string): 
       await deleteDepartmentKpiCascadeRecords(orphanedDepartmentKpis.map((row) => row.id));
     }
   }
+
+  await syncIndividualTargetsFromCorporateKpi(corporateKpiId);
 
   return touched;
 }

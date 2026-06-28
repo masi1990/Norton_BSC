@@ -1,19 +1,25 @@
 "use client";
 
-import type { StandardsMonthlyMatrixReport } from "@/lib/standardsStageCatalog";
+import type { StandardsMonthlyMatrixReport, StandardsStageKey } from "@/lib/standardsStageCatalog";
 
 function MatrixTable({
   title,
   subtitle,
   rows,
   monthLabels,
-  totals
+  totals,
+  editable,
+  disabled,
+  onMonthChange
 }: {
   title: string;
   subtitle: string;
   rows: StandardsMonthlyMatrixReport["pipeline"];
   monthLabels: string[];
   totals: number[];
+  editable?: boolean;
+  disabled?: boolean;
+  onMonthChange?: (stage: StandardsStageKey, monthIndex: number, value: string) => void;
 }) {
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -45,8 +51,22 @@ function MatrixTable({
                 <td className="p-2 text-slate-700">{row.documentName}</td>
                 <td className="p-2 font-mono text-slate-600">{row.abbreviation}</td>
                 {row.months.map((value, idx) => (
-                  <td key={`${row.stage}-${idx}`} className="p-2 text-center tabular-nums text-slate-800">
-                    {value > 0 ? value : "—"}
+                  <td key={`${row.stage}-${idx}`} className="p-1 text-center tabular-nums">
+                    {editable && onMonthChange ? (
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        disabled={disabled}
+                        className="mx-auto w-full min-w-[2.5rem] max-w-[3.25rem] rounded border border-slate-300 bg-white px-1 py-1 text-center text-xs tabular-nums disabled:bg-slate-50"
+                        value={value > 0 ? value : ""}
+                        placeholder="0"
+                        aria-label={`${row.abbreviation} ${monthLabels[idx]}`}
+                        onChange={(e) => onMonthChange(row.stage, idx, e.target.value)}
+                      />
+                    ) : (
+                      <span className="text-slate-800">{value > 0 ? value : "—"}</span>
+                    )}
                   </td>
                 ))}
                 <td className="p-2 text-center font-semibold tabular-nums text-slate-900">{row.total}</td>
@@ -70,23 +90,65 @@ function MatrixTable({
   );
 }
 
-export function StandardsMonthlyMatrixPanels({ matrix }: { matrix: StandardsMonthlyMatrixReport }) {
+export function StandardsMonthlyMatrixPanels({
+  matrix,
+  showPipeline = true,
+  showPublished = true,
+  editable = false,
+  disabled = false,
+  onMonthChange
+}: {
+  matrix: StandardsMonthlyMatrixReport;
+  showPipeline?: boolean;
+  showPublished?: boolean;
+  editable?: boolean;
+  disabled?: boolean;
+  onMonthChange?: (section: "pipeline" | "published", stage: StandardsStageKey, monthIndex: number, value: string) => void;
+}) {
+  const matrixSubtitle = editable
+    ? "Enter counts per stage and fiscal month. Monthly totals sync to scorecards when you save."
+    : undefined;
+
   return (
     <div className="space-y-6">
-      <MatrixTable
-        title="Status of standards under development"
-        subtitle="Stages 0–6 — counts by procedural stage and fiscal month (from stage history)."
-        rows={matrix.pipeline}
-        monthLabels={matrix.monthLabels}
-        totals={matrix.pipelineTotals}
-      />
-      <MatrixTable
-        title="Develop standards in the following sectors"
-        subtitle="Stage 7 — published African Regional Standards (ARS) by fiscal month."
-        rows={matrix.published}
-        monthLabels={matrix.monthLabels}
-        totals={matrix.publishedTotals}
-      />
+      {showPipeline ? (
+        <MatrixTable
+          title="Status of standards under development"
+          subtitle={
+            matrixSubtitle ??
+            "Stages 0–6 — current pipeline projects by procedural stage and fiscal month of last update."
+          }
+          rows={matrix.pipeline}
+          monthLabels={matrix.monthLabels}
+          totals={matrix.pipelineTotals}
+          editable={editable}
+          disabled={disabled}
+          onMonthChange={
+            onMonthChange
+              ? (stage, monthIndex, value) => onMonthChange("pipeline", stage, monthIndex, value)
+              : undefined
+          }
+        />
+      ) : null}
+      {showPublished ? (
+        <MatrixTable
+          title="Develop standards in the following sectors"
+          subtitle={
+            matrixSubtitle ??
+            "Stage 7 — published African Regional Standards (ARS) by fiscal month."
+          }
+          rows={matrix.published}
+          monthLabels={matrix.monthLabels}
+          totals={matrix.publishedTotals}
+          editable={editable}
+          disabled={disabled}
+          onMonthChange={
+            onMonthChange
+              ? (stage, monthIndex, value) => onMonthChange("published", stage, monthIndex, value)
+              : undefined
+          }
+        />
+      ) : null}
     </div>
   );
 }

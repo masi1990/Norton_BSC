@@ -13,6 +13,7 @@ export type AppNotificationDto = {
   scorecardId: string | null;
   departmentKpiId: string | null;
   individualCardSignatureId: string | null;
+  corporateCardSignatureId: string | null;
   actPerformanceDecisionId: string | null;
   actorId: string | null;
   actorName: string | null;
@@ -30,6 +31,11 @@ export const NOTIFICATION_STAGE_BY_TYPE: Record<AppNotificationType, Notificatio
   IndividualCardManagerApproved: "plan",
   IndividualCardCeoApproved: "plan",
   IndividualCardAmendmentsAddressed: "plan",
+  CorporateCardSigned: "check",
+  CorporateCardReturnedForAmendments: "check",
+  CorporateCardManagerApproved: "check",
+  CorporateCardCeoApproved: "check",
+  CorporateCardAmendmentsAddressed: "check",
   ScorecardSubmitted: "do",
   ReviewSubmitted: "check",
   ReviewClosed: "check",
@@ -131,6 +137,34 @@ const loadSignatureContext = async (signatureId: string): Promise<SignatureConte
   };
 };
 
+type CorporateSignatureContext = {
+  signatureId: string;
+  signedByUserId: string | null;
+  preparerName: string;
+  fiscalYearId: string;
+  fiscalYear: number;
+};
+
+const loadCorporateSignatureContext = async (
+  signatureId: string
+): Promise<CorporateSignatureContext | null> => {
+  const row = await prisma.corporateCardSignature.findUnique({
+    where: { id: signatureId },
+    include: {
+      signedByUser: { select: { id: true, name: true } },
+      fiscalYear: { select: { id: true, year: true } }
+    }
+  });
+  if (!row) return null;
+  return {
+    signatureId: row.id,
+    signedByUserId: row.signedByUserId,
+    preparerName: row.signedByUser?.name ?? row.employeeSignedName ?? "Corporate preparer",
+    fiscalYearId: row.fiscalYearId,
+    fiscalYear: row.fiscalYear.year
+  };
+};
+
 const loadScorecardContext = async (scorecardId: string): Promise<ScorecardContext | null> => {
   const scorecard = await prisma.individualScorecardSelfAssessment.findUnique({
     where: { id: scorecardId },
@@ -195,6 +229,7 @@ export const createAppNotification = async (input: {
   scorecardId?: string | null;
   departmentKpiId?: string | null;
   individualCardSignatureId?: string | null;
+  corporateCardSignatureId?: string | null;
   actPerformanceDecisionId?: string | null;
   actorId?: string | null;
 }) => {
@@ -210,6 +245,7 @@ export const createAppNotification = async (input: {
       scorecardId: input.scorecardId ?? null,
       departmentKpiId: input.departmentKpiId ?? null,
       individualCardSignatureId: input.individualCardSignatureId ?? null,
+      corporateCardSignatureId: input.corporateCardSignatureId ?? null,
       actPerformanceDecisionId: input.actPerformanceDecisionId ?? null,
       actorId: input.actorId ?? null
     }
@@ -397,6 +433,103 @@ export const notifyIndividualCardCeoApproved = async (signatureId: string, actor
   });
 };
 
+export const notifyCorporateCardSigned = async (
+  signatureId: string,
+  actorId: string,
+  options: { wasAmendmentResign: boolean; amendmentRequestedById?: string | null }
+) => {
+  const ctx = await loadCorporateSignatureContext(signatureId);
+  if (!ctx) return;
+  const fyLabel = `FY ${ctx.fiscalYear}`;
+  if (options.wasAmendmentResign && options.amendmentRequestedById) {
+    await createAppNotification({
+      userId: options.amendmentRequestedById,
+      type: "CorporateCardAmendmentsAddressed",
+      title: "Corporate card amendments addressed",
+      message: `${ctx.preparerName} re-signed the moderated corporate card for ${fyLabel} after your amendment request.`,
+      corporateCardSignatureId: ctx.signatureId,
+      actorId
+    });
+    return;
+  }
+
+  const reviewerIds = await listActiveUserIdsByRoles(ELEVATED_ROLE_NAMES, ctx.signedByUserId ?? undefined);
+  await notifyMany(reviewerIds, {
+    type: "CorporateCardSigned",
+    title: "Corporate card signed",
+    message: `${ctx.preparerName} signed the moderated corporate card for ${fyLabel}.`,
+    corporateCardSignatureId: ctx.signatureId,
+    actorId
+  });
+};
+
+export const notifyCorporateCardReturnedForAmendments = async (
+  signatureId: string,
+  actorId: string,
+  comments: string
+) => {
+  const ctx = await loadCorporateSignatureContext(signatureId);
+  if (!ctx || !ctx.signedByUserId) return;
+  if (!(await isUserActiveForProcessing(ctx.signedByUserId))) return;
+  const actor = await prisma.user.findUnique({ where: { id: actorId }, select: { name: true } });
+  const actorName = actor?.name ?? "A reviewer";
+  const preview =
+    comments.length > 120 ? `${comments.slice(0, 117).trimEnd()}…` : comments.trim();
+  await createAppNotification({
+    userId: ctx.signedByUserId,
+    type: "CorporateCardReturnedForAmendments",
+    title: "Corporate card returned for amendments",
+    message: `${actorName} returned the moderated corporate card for ${ctx.fiscalYear} with feedback: "${preview}"`,
+    corporateCardSignatureId: ctx.signatureId,
+    actorId
+  });
+};
+
+export const notifyCorporateCardManagerApproved = async (signatureId: string, actorId: string) => {
+  const ctx = await loadCorporateSignatureContext(signatureId);
+  if (!ctx || !ctx.signedByUserId) return;
+  if (!(await isUserActiveForProcessing(ctx.signedByUserId))) return;
+  const actor = await prisma.user.findUnique({ where: { id: actorId }, select: { name: true } });
+  const actorName = actor?.name ?? "Your manager";
+  const fyLabel = `FY ${ctx.fiscalYear}`;
+
+  await createAppNotification({
+    userId: ctx.signedByUserId,
+    type: "CorporateCardManagerApproved",
+    title: "Manager approved corporate card",
+    message: `${actorName} approved the moderated corporate card for ${fyLabel}.`,
+    corporateCardSignatureId: ctx.signatureId,
+    actorId
+  });
+
+  const ceoIds = await listActiveUserIdsByRoles(CEO_ROLE_NAMES, ctx.signedByUserId);
+  await notifyMany(ceoIds, {
+    type: "CorporateCardManagerApproved",
+    title: "Corporate card ready for CEO approval",
+    message: `${actorName} approved the moderated corporate card for ${fyLabel}. CEO sign-off is now required.`,
+    corporateCardSignatureId: ctx.signatureId,
+    actorId
+  });
+};
+
+export const notifyCorporateCardCeoApproved = async (signatureId: string, actorId: string) => {
+  const ctx = await loadCorporateSignatureContext(signatureId);
+  if (!ctx || !ctx.signedByUserId) return;
+  if (!(await isUserActiveForProcessing(ctx.signedByUserId))) return;
+  const actor = await prisma.user.findUnique({ where: { id: actorId }, select: { name: true } });
+  const actorName = actor?.name ?? "The CEO";
+  const fyLabel = `FY ${ctx.fiscalYear}`;
+
+  await createAppNotification({
+    userId: ctx.signedByUserId,
+    type: "CorporateCardCeoApproved",
+    title: "CEO approved corporate card",
+    message: `${actorName} gave final approval to the moderated corporate card for ${fyLabel}.`,
+    corporateCardSignatureId: ctx.signatureId,
+    actorId
+  });
+};
+
 type ActDecisionContext = {
   decisionId: string;
   userId: string;
@@ -422,9 +555,11 @@ const loadActDecisionContext = async (decisionId: string): Promise<ActDecisionCo
     fiscalYearId: row.fiscalYearId,
     fiscalYear: row.fiscalYear.year,
     decisionLabel:
-      row.managerDecision === "PIP"
-        ? "Performance Improvement Plan (PIP)"
-        : "Individual Development Plan (IDP)"
+      row.managerDecision === "REWARD"
+        ? "Reward"
+        : row.managerDecision === "PIP"
+          ? "Performance Improvement Plan (PIP)"
+          : "Individual Development Plan (IDP)"
   };
 };
 
@@ -580,10 +715,13 @@ const enrichNotifications = async (
   const signatureIds = [
     ...new Set(rows.map((row) => row.individualCardSignatureId).filter((id): id is string => !!id))
   ];
+  const corporateSignatureIds = [
+    ...new Set(rows.map((row) => row.corporateCardSignatureId).filter((id): id is string => !!id))
+  ];
   const actDecisionIds = [
     ...new Set(rows.map((row) => row.actPerformanceDecisionId).filter((id): id is string => !!id))
   ];
-  const [actors, scorecards, signatures, actDecisions] = await Promise.all([
+  const [actors, scorecards, signatures, corporateSignatures, actDecisions] = await Promise.all([
     actorIds.length
       ? prisma.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } })
       : Promise.resolve([]),
@@ -605,6 +743,15 @@ const enrichNotifications = async (
           where: { id: { in: signatureIds } },
           include: {
             user: { select: { name: true } },
+            fiscalYear: { select: { year: true } }
+          }
+        })
+      : Promise.resolve([]),
+    corporateSignatureIds.length
+      ? prisma.corporateCardSignature.findMany({
+          where: { id: { in: corporateSignatureIds } },
+          include: {
+            signedByUser: { select: { name: true } },
             fiscalYear: { select: { year: true } }
           }
         })
@@ -643,6 +790,16 @@ const enrichNotifications = async (
     ] as const)
   );
 
+  const corporateSignatureMeta = new Map(
+    corporateSignatures.map((signature) => [
+      signature.id,
+      {
+        ownerName: signature.signedByUser?.name ?? signature.employeeSignedName ?? "Corporate preparer",
+        fiscalYearLabel: `FY ${signature.fiscalYear.year}`
+      }
+    ] as const)
+  );
+
   const actDecisionMeta = new Map(
     actDecisions.map((decision) => [
       decision.id,
@@ -658,6 +815,9 @@ const enrichNotifications = async (
     const signature = row.individualCardSignatureId
       ? signatureMeta.get(row.individualCardSignatureId)
       : undefined;
+    const corporateSignature = row.corporateCardSignatureId
+      ? corporateSignatureMeta.get(row.corporateCardSignatureId)
+      : undefined;
     const actDecision = row.actPerformanceDecisionId
       ? actDecisionMeta.get(row.actPerformanceDecisionId)
       : undefined;
@@ -670,14 +830,24 @@ const enrichNotifications = async (
       scorecardId: row.scorecardId,
       departmentKpiId: row.departmentKpiId,
       individualCardSignatureId: row.individualCardSignatureId,
+      corporateCardSignatureId: row.corporateCardSignatureId,
       actPerformanceDecisionId: row.actPerformanceDecisionId,
       actorId: row.actorId,
       actorName: row.actorId ? actorNameById.get(row.actorId) ?? null : null,
       readAt: row.readAt?.toISOString() ?? null,
       createdAt: row.createdAt.toISOString(),
       kpiTitle: scorecard?.kpiTitle ?? null,
-      scorecardOwnerName: scorecard?.ownerName ?? signature?.ownerName ?? actDecision?.ownerName ?? null,
-      fiscalYearLabel: signature?.fiscalYearLabel ?? actDecision?.fiscalYearLabel ?? null,
+      scorecardOwnerName:
+        scorecard?.ownerName ??
+        signature?.ownerName ??
+        corporateSignature?.ownerName ??
+        actDecision?.ownerName ??
+        null,
+      fiscalYearLabel:
+        signature?.fiscalYearLabel ??
+        corporateSignature?.fiscalYearLabel ??
+        actDecision?.fiscalYearLabel ??
+        null,
       stage: NOTIFICATION_STAGE_BY_TYPE[row.type]
     };
   });

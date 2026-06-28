@@ -12,6 +12,11 @@ import {
   type KriStatus
 } from "@/lib/kri";
 import { AdoptedActScorecardBanner, type AdoptedActDecision } from "@/components/AdoptedActScorecardBanner";
+import { IndividualCardSignatureSection } from "@/components/IndividualCardSignatureSection";
+import type { IndividualCardSignatureRecord } from "@/components/DigitalSignaturePad";
+import { SIGNATURE_SCOPE_LABEL } from "@/lib/signatureScope";
+import type { PerformanceReviewPhase } from "@/lib/performanceReviewBands";
+import { tabPanelProps } from "@/lib/accessibleTabs";
 import { ScorecardKpiPager } from "@/components/ScorecardKpiPager";
 import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
 import {
@@ -23,8 +28,50 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadModeratedScorecardPdf } from "@/lib/scorecardPdfBuilder";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import {
+  IndividualPerformancePeriodTabs,
+  IndividualPerformanceSourceLegend
+} from "@/components/IndividualPerformancePeriodTabs";
+import {
+  ACT_PERIOD_TABS,
+  CHECK_DEFAULT_PERIOD,
+  CHECK_PERIOD_TABS,
+  MONTH_KEYS,
+  type IndividualPerformancePeriod,
+  type MonthKey,
+  periodMetricsFromPerformance,
+  quadrantCardsForPhase,
+  visibleMonthsForPeriod,
+  isQuarterPeriod
+} from "@/lib/individualPerformanceMetrics";
+import { HalfYearLiveSummary } from "@/components/HalfYearLiveSummary";
+import { ScorecardToolbar } from "@/components/ScorecardToolbar";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
+import { portalChipClass, portalTabClass } from "@/lib/portalButtonStyles";
+import { highlightJumpTarget } from "@/lib/sectionJumpHighlight";
+import {
+  DEFAULT_LINE_FILTERS,
+  filterScorecardRows,
+  type ScorecardLineFilterState
+} from "@/lib/scorecardLineFilters";
 
 type Me = { id: string; name: string; role: string };
+
+const CHECK_ACCEPTANCE_TABS = [
+  {
+    key: "halfYear" as const,
+    label: SIGNATURE_SCOPE_LABEL.MidYearModerated,
+    hint: "M1–6",
+    description: "Sign to acknowledge moderated performance for months 1–6."
+  },
+  {
+    key: "cumulative" as const,
+    label: SIGNATURE_SCOPE_LABEL.YearEndModerated,
+    hint: "Full year",
+    description: "Sign to acknowledge moderated performance for the full fiscal year."
+  }
+] as const;
+
 type Fy = { id: string; year: number; isActive?: boolean };
 type UserOption = {
   id: string;
@@ -33,8 +80,7 @@ type UserOption = {
 };
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
-type PerformanceTab = "Q1" | "Q2" | "Q3" | "Q4" | "all" | "cumulative";
-type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
+type PerformanceTab = IndividualPerformancePeriod;
 
 type ScorecardPerformance = {
   scorecardId: string | null;
@@ -94,6 +140,8 @@ type ScorecardGridResponse = { rows: ScorecardGridRow[]; userId?: string };
 type AdoptedScorecardResponse = {
   adopted: boolean;
   fiscalYearId: string;
+  reviewPhase?: "MidYear" | "YearEnd";
+  reviewPhaseLabel?: string;
   userId: string;
   fiscalYear: { id: string; year: number } | null;
   user: { id: string; name: string; department: string | null } | null;
@@ -147,32 +195,6 @@ const PERSPECTIVE_STYLES: Record<
     swatch: "bg-violet-400"
   }
 };
-
-const MONTH_KEYS = [
-  "month1", "month2", "month3", "month4", "month5", "month6",
-  "month7", "month8", "month9", "month10", "month11", "month12"
-] as const;
-
-type MonthKey = (typeof MONTH_KEYS)[number];
-
-const PERFORMANCE_TABS: Array<{ key: PerformanceTab; label: string; hint?: string }> = [
-  { key: "Q1", label: "Q1", hint: "M1–3" },
-  { key: "Q2", label: "Q2", hint: "M4–6" },
-  { key: "Q3", label: "Q3", hint: "M7–9" },
-  { key: "Q4", label: "Q4", hint: "M10–12" },
-  { key: "all", label: "All months", hint: "M1–12" },
-  { key: "cumulative", label: "Cumulative" }
-];
-
-const QUARTER_MONTHS: Record<QuarterKey, MonthKey[]> = {
-  Q1: ["month1", "month2", "month3"],
-  Q2: ["month4", "month5", "month6"],
-  Q3: ["month7", "month8", "month9"],
-  Q4: ["month10", "month11", "month12"]
-};
-
-const isQuarterTab = (tab: PerformanceTab): tab is QuarterKey =>
-  tab === "Q1" || tab === "Q2" || tab === "Q3" || tab === "Q4";
 
 const fmt = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "—");
 
@@ -272,25 +294,6 @@ const sumGrandAggregate = (
     emptyPerspectiveAggregate()
   );
 
-const QUADRANT_TOTAL_CARDS: Array<{
-  key: string;
-  label: string;
-  hint?: string;
-  value: (aggregate: PerspectiveAggregate) => number;
-}> = [
-  { key: "Q1", label: "Q1", hint: "M1–3", value: (a) => a.q1Weighted },
-  { key: "Q2", label: "Q2", hint: "M4–6", value: (a) => a.q2Weighted },
-  { key: "Q3", label: "Q3", hint: "M7–9", value: (a) => a.q3Weighted },
-  { key: "Q4", label: "Q4", hint: "M10–12", value: (a) => a.q4Weighted },
-  {
-    key: "all",
-    label: "All months",
-    hint: "M1–12",
-    value: (a) => a.cumulativeWeighted
-  },
-  { key: "cumulative", label: "Cumulative", value: (a) => a.cumulativeWeighted }
-];
-
 /** Fixed width for Self / Moderated / Delta so columns align across all cards. */
 const QUADRANT_TOTALS_GRID = "grid grid-cols-[1fr_4rem_4rem_4rem] gap-x-2";
 const QUADRANT_SCORE_CELL = "w-16 shrink-0 text-right tabular-nums";
@@ -350,16 +353,10 @@ function PerformanceRow({
     );
   }
 
-  const quarter = isQuarterTab(performanceTab) ? performanceTab : null;
-  const total = quarter
-    ? perf[`${quarter.toLowerCase()}Total` as "q1Total"]
-    : perf.cumulativeTotal;
-  const achieve = quarter
-    ? perf[`${quarter.toLowerCase()}Achieve` as "q1Achieve"]
-    : perf.cumulativeAchieve;
-  const weighted = quarter
-    ? perf[`${quarter.toLowerCase()}Weighted` as "q1Weighted"]
-    : perf.cumulativeWeighted;
+  const metrics = periodMetricsFromPerformance(perf, performanceTab, row.weight);
+  const total = metrics.total;
+  const achieve = metrics.achieve;
+  const weighted = metrics.weighted;
 
   return (
     <tr className={rowClass}>
@@ -403,19 +400,21 @@ function KpiLineCard({
   row,
   performanceTab,
   visibleMonths,
-  nested = false
+  nested = false,
+  moderatedLabel = "Moderated"
 }: {
   row: ScorecardGridRow;
   performanceTab: PerformanceTab;
   visibleMonths: MonthKey[];
   nested?: boolean;
+  moderatedLabel?: string;
 }) {
   const selfPerf = row.selfPerformance;
   const modPerf = row.performance;
+  /** Same gate as moderation portal: show moderated row once self-evaluation is submitted. */
   const hasModerated =
-    modPerf &&
-    (["Moderated", "Approved", "Locked"].includes(modPerf.status ?? "") ||
-      MONTH_KEYS.some((key) => Number(modPerf[key]) !== 0));
+    !!modPerf &&
+    ["Submitted", "Moderated", "Approved", "Locked"].includes(modPerf.status ?? "");
 
   return (
     <article
@@ -477,7 +476,11 @@ function KpiLineCard({
                 </>
               ) : (
                 <th className="p-2 font-medium">
-                  {isQuarterTab(performanceTab) ? `${performanceTab} total` : "M1–12 total"}
+                  {performanceTab === "halfYear"
+                    ? "Half-year total"
+                    : isQuarterPeriod(performanceTab)
+                      ? `${performanceTab} total`
+                      : "Period total"}
                 </th>
               )}
               <th className="p-2 font-medium">KRI</th>
@@ -495,7 +498,7 @@ function KpiLineCard({
               tone="self"
             />
             <PerformanceRow
-              label="Moderated"
+              label={moderatedLabel}
               perf={hasModerated ? modPerf : null}
               row={row}
               performanceTab={performanceTab}
@@ -519,11 +522,13 @@ function KpiLineCard({
 function KpiParentGroupCard({
   group,
   performanceTab,
-  visibleMonths
+  visibleMonths,
+  moderatedLabel = "Moderated"
 }: {
   group: ScorecardRowGroup<ScorecardGridRow>;
   performanceTab: PerformanceTab;
   visibleMonths: MonthKey[];
+  moderatedLabel?: string;
 }) {
   const { parent, children } = group;
   const isStandalone = children.length === 0 && !!parent.departmentKpiId;
@@ -532,9 +537,13 @@ function KpiParentGroupCard({
   const parentAchieve =
     performanceTab === "cumulative"
       ? modPerf?.cumulativeAchieve
-      : isQuarterTab(performanceTab)
+      : isQuarterPeriod(performanceTab)
         ? modPerf?.[`${performanceTab.toLowerCase()}Achieve` as "q1Achieve"]
-        : modPerf?.cumulativeAchieve;
+        : performanceTab === "halfYear" && modPerf
+          ? parent.weight > 0
+            ? ((modPerf.q1Weighted + modPerf.q2Weighted) / parent.weight) * 100
+            : 0
+          : modPerf?.cumulativeAchieve;
 
   return (
     <article className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -568,7 +577,12 @@ function KpiParentGroupCard({
       </header>
       <div className="space-y-3 p-4">
         {isStandalone ? (
-          <KpiLineCard row={parent} performanceTab={performanceTab} visibleMonths={visibleMonths} />
+          <KpiLineCard
+            row={parent}
+            performanceTab={performanceTab}
+            visibleMonths={visibleMonths}
+            moderatedLabel={moderatedLabel}
+          />
         ) : (
           children.map((child) => (
             <KpiLineCard
@@ -577,6 +591,7 @@ function KpiParentGroupCard({
               performanceTab={performanceTab}
               visibleMonths={visibleMonths}
               nested
+              moderatedLabel={moderatedLabel}
             />
           ))
         )}
@@ -596,7 +611,9 @@ export default function StaffCheckPage() {
   const [fyId, setFyId] = useState(searchParams.get("fiscalYearId") ?? "");
   const [users, setUsers] = useState<UserOption[]>([]);
   const [selectedUserId, setSelectedUserId] = useState(searchParams.get("userId") ?? "");
-  const [performanceTab, setPerformanceTab] = useState<PerformanceTab>("Q1");
+  const [performanceTab, setPerformanceTab] = useState<PerformanceTab>(
+    pathname.includes("/staff/act") ? "cumulative" : CHECK_DEFAULT_PERIOD
+  );
   const [perspectivePages, setPerspectivePages] = useState<Record<Perspective, number>>({
     Financial: 0,
     Customer: 0,
@@ -605,12 +622,31 @@ export default function StaffCheckPage() {
   });
   const [grid, setGrid] = useState<ScorecardGridResponse | null>(null);
   const [loadingGrid, setLoadingGrid] = useState(false);
+  const [refreshingGrid, setRefreshingGrid] = useState(false);
+  const [gridRefreshedAt, setGridRefreshedAt] = useState<Date | null>(null);
+  const [lineFilters, setLineFilters] = useState<ScorecardLineFilterState>(DEFAULT_LINE_FILTERS);
   const [adoption, setAdoption] = useState<AdoptedScorecardResponse | null>(null);
   const [loadingAdoption, setLoadingAdoption] = useState(false);
+  const [midYearSignature, setMidYearSignature] = useState<IndividualCardSignatureRecord | null>(null);
+  const [yearEndSignature, setYearEndSignature] = useState<IndividualCardSignatureRecord | null>(null);
+  const [acceptancePhase, setAcceptancePhase] = useState<PerformanceReviewPhase>("MidYear");
+  const reviewPhase =
+    searchParams.get("reviewPhase") === "MidYear" ? "MidYear" : "YearEnd";
 
   const isElevated = roleHasAtLeast(me?.role, "Manager");
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
   const selectedUser = users.find((u) => u.id === selectedUserId);
+  const periodTabs = isActView ? ACT_PERIOD_TABS : CHECK_PERIOD_TABS;
+  const quadrantTotalCards = useMemo(
+    () => quadrantCardsForPhase(isActView ? "act" : "check"),
+    [isActView]
+  );
+
+  useEffect(() => {
+    if (!periodTabs.some((tab) => tab.key === performanceTab)) {
+      setPerformanceTab(isActView ? "cumulative" : CHECK_DEFAULT_PERIOD);
+    }
+  }, [isActView, performanceTab, periodTabs]);
 
   const loadInitial = useCallback(async () => {
     setLoading(true);
@@ -649,7 +685,7 @@ export default function StaffCheckPage() {
     if (!userId) return;
     setLoadingAdoption(true);
     try {
-      const params = new URLSearchParams({ fiscalYearId: fyId, userId });
+      const params = new URLSearchParams({ fiscalYearId: fyId, userId, reviewPhase });
       const data = await apiJson<AdoptedScorecardResponse>(
         `/api/act/adopted-scorecard?${params.toString()}`
       );
@@ -659,17 +695,50 @@ export default function StaffCheckPage() {
     } finally {
       setLoadingAdoption(false);
     }
-  }, [fyId, me?.id, selectedUserId]);
+  }, [fyId, me?.id, selectedUserId, reviewPhase]);
 
-  const loadGrid = useCallback(async () => {
+  const loadModeratedSignatures = useCallback(async () => {
+    if (!fyId || !viewingSelf || isActView) {
+      setMidYearSignature(null);
+      setYearEndSignature(null);
+      return;
+    }
+    const userId = selectedUserId || me?.id;
+    if (!userId) return;
+    try {
+      const [mid, end] = await Promise.all([
+        apiJson<IndividualCardSignatureRecord | null>(
+          `/api/individual-card-signatures?userId=${encodeURIComponent(userId)}&fiscalYearId=${encodeURIComponent(fyId)}&reviewPhase=MidYear`
+        ).catch(() => null),
+        apiJson<IndividualCardSignatureRecord | null>(
+          `/api/individual-card-signatures?userId=${encodeURIComponent(userId)}&fiscalYearId=${encodeURIComponent(fyId)}&reviewPhase=YearEnd`
+        ).catch(() => null)
+      ]);
+      setMidYearSignature(mid);
+      setYearEndSignature(end);
+    } catch {
+      setMidYearSignature(null);
+      setYearEndSignature(null);
+    }
+  }, [fyId, isActView, me?.id, selectedUserId, viewingSelf]);
+
+  useEffect(() => {
+    void loadModeratedSignatures();
+  }, [loadModeratedSignatures]);
+
+  const loadGrid = useCallback(async (options?: { silent?: boolean }) => {
     if (!fyId) {
       setGrid(null);
       return;
     }
     const userId = selectedUserId || me?.id;
     if (!userId) return;
-    setLoadingGrid(true);
-    setError(null);
+    if (options?.silent) {
+      setRefreshingGrid(true);
+    } else {
+      setLoadingGrid(true);
+      setError(null);
+    }
     try {
       const params = new URLSearchParams({
         level: "individual",
@@ -679,11 +748,18 @@ export default function StaffCheckPage() {
       });
       const data = await apiJson<ScorecardGridResponse>(`/api/scorecards/grid?${params.toString()}`);
       setGrid(data);
+      setGridRefreshedAt(new Date());
     } catch (e) {
-      setError((e as Error).message);
-      setGrid(null);
+      if (!options?.silent) {
+        setError((e as Error).message);
+        setGrid(null);
+      }
     } finally {
-      setLoadingGrid(false);
+      if (options?.silent) {
+        setRefreshingGrid(false);
+      } else {
+        setLoadingGrid(false);
+      }
     }
   }, [fyId, me?.id, selectedUserId]);
 
@@ -698,12 +774,26 @@ export default function StaffCheckPage() {
 
   useEffect(() => {
     if (!fyId || !me) return;
-    if (isActView && !adoption?.adopted && !loadingAdoption) {
+    if (isActView && !adoption?.adopted && !loadingAdoption && !isElevated) {
       setGrid(null);
       return;
     }
     void Promise.resolve().then(() => loadGrid());
-  }, [fyId, me, loadGrid, isActView, adoption?.adopted, loadingAdoption]);
+  }, [fyId, me, loadGrid, isActView, adoption?.adopted, loadingAdoption, isElevated]);
+
+  useEffect(() => {
+    if (isActView || !fyId || !me) return;
+    const refresh = () => void loadGrid({ silent: true });
+    const intervalId = window.setInterval(refresh, 30_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [fyId, isActView, loadGrid, me, selectedUserId]);
 
   useEffect(() => {
     setPerspectivePages({
@@ -714,22 +804,30 @@ export default function StaffCheckPage() {
     });
   }, [fyId, performanceTab, selectedUserId]);
 
-  const visibleMonths: MonthKey[] = useMemo(() => {
-    if (performanceTab === "all") return [...MONTH_KEYS];
-    if (isQuarterTab(performanceTab)) return QUARTER_MONTHS[performanceTab];
-    return [];
-  }, [performanceTab]);
+  const visibleMonths: MonthKey[] = useMemo(
+    () => visibleMonthsForPeriod(performanceTab),
+    [performanceTab]
+  );
+
+  useEffect(() => {
+    setLineFilters(DEFAULT_LINE_FILTERS);
+  }, [fyId, selectedUserId, isActView]);
+
+  const filteredRows = useMemo(
+    () => filterScorecardRows(grid?.rows ?? [], lineFilters),
+    [grid?.rows, lineFilters]
+  );
 
   const groupedByPerspective = useMemo(() => {
     const map = new Map<Perspective, ScorecardGridRow[]>();
     for (const p of PERSPECTIVE_ORDER) map.set(p, []);
-    for (const row of grid?.rows ?? []) {
+    for (const row of filteredRows) {
       const list = map.get(row.perspective) ?? [];
       list.push(row);
       map.set(row.perspective, list);
     }
     return map;
-  }, [grid?.rows]);
+  }, [filteredRows]);
 
   const selfPerspectiveAggregates = useMemo(
     () => buildSelfPerspectiveAggregates(grid?.rows ?? []),
@@ -751,12 +849,49 @@ export default function StaffCheckPage() {
     [moderatedPerspectiveAggregates]
   );
 
+  const halfYearSelfWeighted = selfGrandAggregate.q1Weighted + selfGrandAggregate.q2Weighted;
+  const halfYearModeratedWeighted =
+    moderatedGrandAggregate.q1Weighted + moderatedGrandAggregate.q2Weighted;
+  const yearEndSelfWeighted = selfGrandAggregate.cumulativeWeighted;
+  const yearEndModeratedWeighted = moderatedGrandAggregate.cumulativeWeighted;
+  const acceptancePeriodKey = acceptancePhase === "MidYear" ? "halfYear" : "cumulative";
+
   const fiscalYearLabel = adoption?.fiscalYear ? `FY ${adoption.fiscalYear.year}` : "this fiscal year";
   const displayName =
     adoption?.user?.name ?? selectedUser?.name ?? (viewingSelf ? me?.name : "Employee") ?? "Employee";
-  const showScorecardGrid = !isActView || adoption?.adopted;
+  const showScorecardGrid = !isActView || adoption?.adopted || isElevated;
+  const actPreviewMode = isActView && !adoption?.adopted && isElevated;
+  const moderatedRowLabel = isActView
+    ? adoption?.adopted
+      ? "CEO-adopted"
+      : "Moderated (preview)"
+    : "Moderated";
+  const moderatedColumnLabel = isActView ? (adoption?.adopted ? "Adopted" : "Preview") : "Moderated";
 
-  const activeTabLabel = PERFORMANCE_TABS.find((tab) => tab.key === performanceTab)?.label ?? performanceTab;
+  const jumpToKpiLines = () => {
+    document.getElementById("check-kpi-lines")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const jumpSections = useMemo(
+    () => [
+      { id: "check-scope", label: "Scope" },
+      { id: "workspace-filters", label: "Search" },
+      ...(showScorecardGrid && grid && grid.rows.length > 0 && !isActView && !viewingSelf
+        ? [{ id: "check-half-year-summary", label: "Half-year" }]
+        : []),
+      { id: "check-performance", label: "Period" },
+      ...(showScorecardGrid && grid && grid.rows.length > 0
+        ? [
+            { id: "check-quadrant-totals", label: "Quadrants" },
+            { id: "check-kpi-lines", label: "KPI lines", badge: String(filteredRows.length) }
+          ]
+        : []),
+      ...(!isActView && viewingSelf ? [{ id: "check-acceptance", label: "Acceptance" }] : [])
+    ],
+    [filteredRows.length, grid, isActView, showScorecardGrid, viewingSelf]
+  );
+
+  const activeTabLabel = periodTabs.find((tab) => tab.key === performanceTab)?.label ?? performanceTab;
   const selectedFy = fys.find((fy) => fy.id === fyId);
   const printDepartment =
     adoption?.user?.department ??
@@ -875,6 +1010,7 @@ export default function StaffCheckPage() {
           decision={adoption.decision}
           employeeName={displayName}
           fiscalYearLabel={fiscalYearLabel}
+          reviewPhaseLabel={adoption.reviewPhaseLabel}
           variant={isActView ? "full" : "banner"}
           actView={isActView}
         />
@@ -910,31 +1046,19 @@ export default function StaffCheckPage() {
         </section>
       ) : null}
 
+      <SectionJumpNav sections={jumpSections} accent={isActView ? "act" : "check"} />
+
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <nav className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" aria-label="Scorecard view">
           {isActView ? (
-            <span className="rounded-md bg-emerald-800 px-3 py-2 text-sm font-medium text-white">
-              CEO-adopted scorecard
-            </span>
+            <span className={portalTabClass("act", true)}>CEO-adopted scorecard</span>
           ) : (
-            <span className="rounded-md bg-amber-800 px-3 py-2 text-sm font-medium text-white">
-              Individual moderated scorecard
-            </span>
+            <span className={portalTabClass("check", true)}>Individual moderated scorecard</span>
           )}
           {isActView ? (
-            <Link
-              href="/staff/check"
-              className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100"
-            >
-              Check view
-            </Link>
+            <Link href="/staff/check" className={portalTabClass("check", false)}>Check view</Link>
           ) : (
-            <Link
-              href="/staff/act"
-              className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100"
-            >
-              Act view
-            </Link>
+            <Link href="/staff/act" className={portalTabClass("act", false)}>Act view</Link>
           )}
         </nav>
         {!viewingSelf && selectedUser ? (
@@ -945,9 +1069,13 @@ export default function StaffCheckPage() {
         ) : null}
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Filters</h2>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <section
+        id="check-scope"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        tabIndex={-1}
+      >
+        <h2 className="text-base font-semibold text-slate-900">Scope</h2>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <label className="text-sm">
             <span className="mb-1 block text-slate-700">Fiscal year</span>
             <select
@@ -983,7 +1111,40 @@ export default function StaffCheckPage() {
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <ScorecardToolbar
+        filters={lineFilters}
+        onChange={setLineFilters}
+        onSearch={jumpToKpiLines}
+        resultCount={filteredRows.length}
+        totalCount={grid?.rows.length ?? 0}
+      />
+
+      {!isActView && showScorecardGrid && grid && grid.rows.length > 0 && !viewingSelf ? (
+        <div id="check-half-year-summary" className="scroll-mt-24" tabIndex={-1}>
+          <HalfYearLiveSummary
+            selfWeighted={halfYearSelfWeighted}
+            moderatedWeighted={halfYearModeratedWeighted}
+            refreshing={refreshingGrid}
+            refreshedAt={gridRefreshedAt}
+          />
+        </div>
+      ) : null}
+
+      {actPreviewMode ? (
+        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950">
+          <h2 className="font-semibold">Preview — not yet CEO-adopted</h2>
+          <p className="mt-1 text-sm">
+            Moderated values below are shown for manager review. The official Act record is published only after
+            CEO adoption.
+          </p>
+        </section>
+      ) : null}
+
+      <section
+        id="check-performance"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h2 className="text-lg font-semibold text-slate-900">Performance view</h2>
           {showScorecardGrid && grid && grid.rows.length > 0 ? (
@@ -993,30 +1154,51 @@ export default function StaffCheckPage() {
             />
           ) : null}
         </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {PERFORMANCE_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setPerformanceTab(tab.key)}
-              className={
-                performanceTab === tab.key
-                  ? "rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white"
-                  : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
-              }
-            >
-              {tab.label}
-              {tab.hint ? <span className="ml-1 text-xs opacity-80">({tab.hint})</span> : null}
-            </button>
-          ))}
+        <div className="mt-4">
+          <IndividualPerformancePeriodTabs
+            tabs={periodTabs}
+            active={performanceTab}
+            onChange={setPerformanceTab}
+            accent={isActView ? "emerald" : "amber"}
+            idPrefix="staff-check-period"
+          />
         </div>
+        <div className="mt-4">
+          <IndividualPerformanceSourceLegend variant={isActView ? "act" : "check"} />
+        </div>
+        {showScorecardGrid && grid && grid.rows.length > 0 ? (
+          <nav className="mt-4 flex flex-wrap gap-1.5" aria-label="Quadrant jump links">
+            {PERSPECTIVE_ORDER.map((perspective) => {
+              const hasLines = (groupedByPerspective.get(perspective) ?? []).some((r) => r.rowType === "parent");
+              if (!hasLines) return null;
+              return (
+                <button
+                  key={perspective}
+                  type="button"
+                  className={portalChipClass(isActView ? "act" : "check", false)}
+                  onClick={() => {
+                    const id = `check-quadrant-${perspective}`;
+                    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    highlightJumpTarget(id);
+                  }}
+                >
+                  {PERSP_LABEL[perspective]}
+                </button>
+              );
+            })}
+          </nav>
+        ) : null}
       </section>
 
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
       {loadingGrid && showScorecardGrid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
 
       {showScorecardGrid && !loadingGrid && grid && grid.rows.length > 0 ? (
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <section
+          id="check-quadrant-totals"
+          className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+          tabIndex={-1}
+        >
           <h2 className="text-lg font-semibold text-slate-900">Quadrant totals</h2>
           <p className="mt-1 text-sm text-slate-600">
             {isActView
@@ -1045,7 +1227,7 @@ export default function StaffCheckPage() {
             </span>
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {QUADRANT_TOTAL_CARDS.map((card) => (
+            {quadrantTotalCards.map((card) => (
               <div key={card.key} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
                 <p className="text-sm font-semibold text-slate-900">
                   {card.label}
@@ -1056,7 +1238,7 @@ export default function StaffCheckPage() {
                   <span>Quadrant</span>
                   <span className={QUADRANT_SCORE_CELL}>Self</span>
                   <span className={`border-l border-slate-300 pl-2 ${QUADRANT_SCORE_CELL} text-violet-800`}>
-                    Moderated
+                    {moderatedColumnLabel}
                   </span>
                   <span className={`border-l border-slate-300 pl-2 ${QUADRANT_SCORE_CELL}`}>Delta</span>
                 </div>
@@ -1112,8 +1294,9 @@ export default function StaffCheckPage() {
         </section>
       ) : null}
 
-      {showScorecardGrid && !loadingGrid && grid
-        ? PERSPECTIVE_ORDER.map((perspective) => {
+      {showScorecardGrid && !loadingGrid && grid ? (
+        <div id="check-kpi-lines" className="scroll-mt-24 space-y-4" tabIndex={-1}>
+        {PERSPECTIVE_ORDER.map((perspective) => {
             const allRows = groupedByPerspective.get(perspective) ?? [];
             const kpiGroups = groupScorecardRowsByParent(allRows);
             const parentCount = kpiGroups.length;
@@ -1123,7 +1306,9 @@ export default function StaffCheckPage() {
             return (
               <section
                 key={perspective}
-                className={`overflow-hidden rounded-xl border ${style.border} shadow-sm`}
+                id={`check-quadrant-${perspective}`}
+                className={`scroll-mt-24 overflow-hidden rounded-xl border ${style.border} shadow-sm`}
+                tabIndex={-1}
               >
                 <header className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 ${style.header}`}>
                   <h2 className={`flex items-center gap-2 text-lg font-semibold ${style.pillText}`}>
@@ -1157,17 +1342,106 @@ export default function StaffCheckPage() {
                         group={group}
                         performanceTab={performanceTab}
                         visibleMonths={visibleMonths}
+                        moderatedLabel={moderatedRowLabel}
                       />
                     ))
                   )}
                 </div>
               </section>
             );
-          })
-        : null}
+          })}
+        </div>
+      ) : null}
 
       {showScorecardGrid && !loadingGrid && grid && grid.rows.length === 0 ? (
         <p className="text-sm text-slate-600">No individual scorecard lines for this selection.</p>
+      ) : null}
+
+      {!isActView && viewingSelf && me ? (
+        <section
+          id="check-acceptance"
+          className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+          tabIndex={-1}
+        >
+          <h2 className="text-lg font-semibold text-slate-900">Moderated acceptance</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Half-year and year-end moderated scores each have a separate signature and approval workflow.
+          </p>
+          <div className="mt-4">
+            <IndividualPerformancePeriodTabs
+              tabs={[...CHECK_ACCEPTANCE_TABS]}
+              active={acceptancePeriodKey}
+              onChange={(key) => setAcceptancePhase(key === "halfYear" ? "MidYear" : "YearEnd")}
+              accent="amber"
+              idPrefix="staff-check-acceptance"
+              showPanel={false}
+            />
+          </div>
+          <div
+            {...tabPanelProps("staff-check-acceptance", acceptancePeriodKey, "staff-check-acceptance-panel")}
+            className="mt-4 space-y-5"
+          >
+            {acceptancePhase === "MidYear" ? (
+              <>
+                {showScorecardGrid && grid && grid.rows.length > 0 ? (
+                  <HalfYearLiveSummary
+                    variant="halfYear"
+                    selfWeighted={halfYearSelfWeighted}
+                    moderatedWeighted={halfYearModeratedWeighted}
+                    refreshing={refreshingGrid}
+                    refreshedAt={gridRefreshedAt}
+                  />
+                ) : null}
+                <IndividualCardSignatureSection
+                  fiscalYearId={fyId}
+                  userName={displayName}
+                  department={selectedUser?.department?.name ?? "—"}
+                  reviewPhase="MidYear"
+                  scopeLabel={SIGNATURE_SCOPE_LABEL.MidYearModerated}
+                  canSign={
+                    !midYearSignature ||
+                    midYearSignature.status === "PendingEmployee" ||
+                    midYearSignature.status === "ReturnedForAmendments"
+                  }
+                  canResubmit={midYearSignature?.canResubmit ?? false}
+                  signature={midYearSignature}
+                  onSigned={setMidYearSignature}
+                  onResubmitted={setMidYearSignature}
+                  onApproved={setMidYearSignature}
+                />
+              </>
+            ) : (
+              <>
+                {showScorecardGrid && grid && grid.rows.length > 0 ? (
+                  <HalfYearLiveSummary
+                    variant="yearEnd"
+                    selfWeighted={yearEndSelfWeighted}
+                    moderatedWeighted={yearEndModeratedWeighted}
+                    refreshing={refreshingGrid}
+                    refreshedAt={gridRefreshedAt}
+                  />
+                ) : null}
+                <IndividualCardSignatureSection
+                  fiscalYearId={fyId}
+                  userName={displayName}
+                  department={selectedUser?.department?.name ?? "—"}
+                  reviewPhase="YearEnd"
+                  scopeLabel={SIGNATURE_SCOPE_LABEL.YearEndModerated}
+                  canSign={
+                    !yearEndSignature ||
+                    yearEndSignature.status === "PendingEmployee" ||
+                    yearEndSignature.status === "ReturnedForAmendments"
+                  }
+                  canResubmit={yearEndSignature?.canResubmit ?? false}
+                  signature={yearEndSignature}
+                  onSigned={setYearEndSignature}
+                  onResubmitted={setYearEndSignature}
+                  onApproved={setYearEndSignature}
+                />
+              </>
+            )}
+          </div>
+        </section>
       ) : null}
     </div>
   );

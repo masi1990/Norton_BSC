@@ -44,13 +44,25 @@ export const PORTAL_NAV: readonly PortalNavItem[] = [
     href: "/individual-scorecard",
     label: "Individual Card",
     step: 6,
-    roles: ["Employee"]
+    roles: ["Employee", "CEO"]
   },
   {
     href: "/individual-card-approvals",
     label: "Card approvals",
     step: 6,
     roles: ["Manager", "CEO", "SystemAdmin"]
+  },
+  {
+    href: "/corporate-card-approvals",
+    label: "Corporate card approvals",
+    step: 6,
+    roles: ["Manager", "CEO", "SystemAdmin"]
+  },
+  {
+    href: "/corporate-scorecard/performance",
+    label: "Corporate Scorecard",
+    step: 7,
+    roles: ALL
   },
   { href: "/dashboard", label: "Performance dashboard", step: 7, roles: ["Manager", "CEO", "SystemAdmin"] },
   {
@@ -59,7 +71,7 @@ export const PORTAL_NAV: readonly PortalNavItem[] = [
     step: 7,
     roles: ["Manager", "CEO", "SystemAdmin", "Employee"]
   },
-  { href: "/staff", label: "Individual workspace", step: 8, roles: ["Employee", "SystemAdmin"] },
+  { href: "/staff", label: "Individual workspace", step: 8, roles: ["Employee", "CEO", "SystemAdmin"] },
   { href: "/staff/check", label: "Individual moderated scorecard", step: 8, roles: ["Employee", "Manager", "CEO", "SystemAdmin"] },
   { href: "/staff/act", label: "CEO-adopted scorecard (Act)", step: 11, roles: ALL },
   { href: "/manager", label: "Manager workspace", step: 9, roles: ["Manager", "SystemAdmin"] },

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { BalancedCardTab } from "@/components/BalancedCardTabs";
+import { portalTabClass } from "@/lib/portalButtonStyles";
 
 export type PlanPerformanceMode = "plan" | "performance";
 
@@ -35,7 +36,7 @@ export function PlanPerformanceTabs({ level, active, className = "mt-3" }: PlanP
 
   return (
     <nav
-      className={`${className} grid grid-cols-2 gap-1 rounded-lg border border-cyan-200 bg-cyan-50/80 p-1 sm:max-w-xs`}
+      className={`${className} grid grid-cols-2 gap-1.5 rounded-lg border-2 border-cyan-200 bg-cyan-50/60 p-1 sm:max-w-xs`}
       aria-label="Plan vs Performance"
     >
       {tabs.map((tab) => {
@@ -44,11 +45,7 @@ export function PlanPerformanceTabs({ level, active, className = "mt-3" }: PlanP
           <Link
             key={tab.key}
             href={tab.href}
-            className={`min-w-0 truncate rounded-md px-3 py-1.5 text-center text-sm font-medium transition ${
-              isActive
-                ? "bg-cyan-900 text-white shadow-sm"
-                : "text-cyan-900 hover:bg-cyan-100"
-            }`}
+            className={`min-w-0 truncate text-center ${portalTabClass("do", isActive)}`}
           >
             {tab.label}
           </Link>

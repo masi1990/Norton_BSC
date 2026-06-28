@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { Measure } from "#prisma";
 import {
   calculateScorecard,
+  capPercentageMeasureValue,
   deriveCumulativeKri,
   deriveKriBand,
   deriveQuarterKri,
   deriveTargetProximityWarning,
+  MAX_PERCENTAGE_MEASURE_VALUE,
   quarterKriThreshold
 } from "../src/calculation.js";
 
@@ -57,6 +59,19 @@ describe("calculateScorecard", () => {
     expect(quarterKriThreshold(374_204)).toBeCloseTo(84_195.9, 1);
   });
 
+  it("caps Percentage measure achievement at 100%", () => {
+    const result = calculateScorecard({
+      measure: Measure.Percentage,
+      targetOutput: 50,
+      weight: 10,
+      months: [100, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    });
+
+    expect(result.q1.total).toBe(100);
+    expect(result.q1.achieve).toBe(100);
+    expect(result.q1.weighted).toBe(10);
+  });
+
   it("caps weighted score at line weight when achievement exceeds 100%", () => {
     const result = calculateScorecard({
       measure: Measure.Currency,
@@ -89,5 +104,14 @@ describe("calculateScorecard", () => {
     expect(deriveQuarterKri(20, 100)).toBe("ADDRESS");
     expect(deriveCumulativeKri(89, 100)).toBe("ADDRESS");
     expect(deriveCumulativeKri(90, 100)).toBe("OK");
+  });
+});
+
+describe("capPercentageMeasureValue", () => {
+  it("clamps percentage targets and monthly actuals to 0–100", () => {
+    expect(MAX_PERCENTAGE_MEASURE_VALUE).toBe(100);
+    expect(capPercentageMeasureValue(1000)).toBe(100);
+    expect(capPercentageMeasureValue(-5)).toBe(0);
+    expect(capPercentageMeasureValue(72.5)).toBe(72.5);
   });
 });

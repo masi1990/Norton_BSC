@@ -2,20 +2,32 @@
 
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { apiBlob, apiJson, apiUrl } from "@/lib/api";
+import { useRouter, useSearchParams } from "next/navigation";
+import { apiJson } from "@/lib/api";
 import { StatusBadge, scorecardStatusLabel } from "@/components/StatusBadge";
-import {
-  EvidencePreview,
-  type EvidenceArtifact,
-  type NarrativeEntry
-} from "@/components/EvidenceModal";
-import { attachmentsForScorecard, NarrativeEntryView } from "@/components/EvidenceNarrativeEntry";
+import { EvidenceViewSection } from "@/components/EvidenceViewSection";
 import { KpiNotificationBadge, useNotificationSummary } from "@/components/NotificationsPanel";
 import {
   PreliminaryReviewPanel,
   type PreliminaryReview
 } from "@/components/PreliminaryReviewPanel";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { IndividualPerformancePeriodTabs } from "@/components/IndividualPerformancePeriodTabs";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
+import {
+  achieveForReviewView,
+  quartersForReviewView,
+  REVIEW_PERIOD_TABS,
+  reviewViewLabel,
+  type ReviewPerformanceView,
+  type ReviewQuarterKey,
+  weightedForReviewView
+} from "@/lib/reviewPerformanceView";
+import { ActPerformanceDecisionsPanel } from "@/components/ActPerformanceDecisionsPanel";
+import { ManagerKpiAssigneesPanel } from "@/components/ManagerKpiAssigneesPanel";
+import { WorkspaceQuickLinkCard, WorkspaceTabNav } from "@/components/WorkspaceTabNav";
+import { tabPanelProps } from "@/lib/accessibleTabs";
+import { ResponsibilitySummary, type ResolvedResponsibility } from "@/lib/kpiResponsibility";
 import {
   achievementPercentClass,
   deriveAchievementStatus,
@@ -23,8 +35,8 @@ import {
 } from "@/lib/kri";
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
-type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
-type PerformanceView = QuarterKey | "cumulative";
+type QuarterKey = ReviewQuarterKey;
+type PerformanceView = ReviewPerformanceView;
 
 type Fy = { id: string; year: number; isActive?: boolean };
 
@@ -60,6 +72,7 @@ type PerformanceItem = {
   q4Weighted: number;
   cumulativeAchieve: number;
   cumulativeWeighted: number;
+  kpiResponsibility?: ResolvedResponsibility;
 };
 
 type OverviewResponse = {
@@ -80,12 +93,7 @@ type KpiGroup = {
   kpiNo: number;
   perspective: Perspective;
   employees: PerformanceItem[];
-};
-
-type EvidenceBundle = {
-  kpiTitle: string;
-  artifacts: EvidenceArtifact[];
-  narratives?: NarrativeEntry[];
+  responsibility: ResolvedResponsibility | null;
 };
 
 type ReviewSummary = { open: number; total: number };
@@ -138,15 +146,16 @@ const PERSPECTIVE_STYLES: Record<
   }
 };
 
-const QUARTER_TABS: Array<{ key: PerformanceView; label: string; hint?: string }> = [
-  { key: "Q1", label: "Q1", hint: "M1–3" },
-  { key: "Q2", label: "Q2", hint: "M4–6" },
-  { key: "Q3", label: "Q3", hint: "M7–9" },
-  { key: "Q4", label: "Q4", hint: "M10–12" },
-  { key: "cumulative", label: "Cumulative" }
-];
+const MANAGER_WORKSPACE_TABS = [
+  { key: "dashboard", label: "Dashboard" },
+  { key: "kpi-reassignment", label: "KPI reassignment" },
+  { key: "preliminary-reviews", label: "Preliminary reviews" },
+  { key: "midyear-decisions", label: "Half-year decisions", hint: "M1–6" },
+  { key: "yearend-decisions", label: "Year-end decisions" }
+] as const;
 
-/** Month indexes (0-based into PerformanceItem.months) per quarter. */
+type ManagerWorkspaceTab = (typeof MANAGER_WORKSPACE_TABS)[number]["key"];
+
 const QUARTER_MONTH_INDEXES: Record<QuarterKey, number[]> = {
   Q1: [0, 1, 2],
   Q2: [3, 4, 5],
@@ -156,27 +165,13 @@ const QUARTER_MONTH_INDEXES: Record<QuarterKey, number[]> = {
 
 const STATUS_FILTER_OPTIONS = ["Draft", "Submitted", "Moderated", "Approved", "Locked"] as const;
 
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 5;
 
-const achieveFor = (item: PerformanceItem, view: PerformanceView): number => {
-  switch (view) {
-    case "Q1": return Number(item.q1Achieve) || 0;
-    case "Q2": return Number(item.q2Achieve) || 0;
-    case "Q3": return Number(item.q3Achieve) || 0;
-    case "Q4": return Number(item.q4Achieve) || 0;
-    case "cumulative": return Number(item.cumulativeAchieve) || 0;
-  }
-};
+const achieveFor = (item: PerformanceItem, view: PerformanceView): number =>
+  achieveForReviewView(item, view);
 
-const weightedFor = (item: PerformanceItem, view: PerformanceView): number => {
-  switch (view) {
-    case "Q1": return Number(item.q1Weighted) || 0;
-    case "Q2": return Number(item.q2Weighted) || 0;
-    case "Q3": return Number(item.q3Weighted) || 0;
-    case "Q4": return Number(item.q4Weighted) || 0;
-    case "cumulative": return Number(item.cumulativeWeighted) || 0;
-  }
-};
+const weightedFor = (item: PerformanceItem, view: PerformanceView): number =>
+  weightedForReviewView(item, view);
 
 const totalFor = (item: PerformanceItem, quarter: QuarterKey): number => {
   switch (quarter) {
@@ -213,158 +208,9 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-/** Full evidence list for one scorecard — same fields as the evidence modal, view-only. */
-function EvidenceSection({ scorecardId }: { scorecardId: string }) {
-  const [open, setOpen] = useState(false);
-  const [bundle, setBundle] = useState<EvidenceBundle | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
-
-  const toggle = async () => {
-    const next = !open;
-    setOpen(next);
-    if (!next || bundle || loading) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiJson<EvidenceBundle>(`/api/scorecards/${scorecardId}/evidence`);
-      setBundle(data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load evidence");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const downloadArtifact = async (artifact: EvidenceArtifact) => {
-    try {
-      const path = artifact.fileUrl.startsWith("http")
-        ? artifact.fileUrl.replace(apiUrl(""), "")
-        : artifact.fileUrl;
-      const blob = await apiBlob(path);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = artifact.fileName;
-      anchor.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Download failed");
-    }
-  };
-
-  return (
-    <div>
-      <button
-        type="button"
-        onClick={() => void toggle()}
-        className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 hover:text-slate-700"
-        aria-expanded={open}
-      >
-        <Chevron open={open} />
-        Evidence
-        {bundle ? (
-          <span className="text-xs font-normal text-slate-500">
-            ({bundle.artifacts.length} attachment{bundle.artifacts.length === 1 ? "" : "s"} ·{" "}
-            {bundle.narratives?.length ?? 0} narrative{(bundle.narratives?.length ?? 0) === 1 ? "" : "s"})
-          </span>
-        ) : null}
-      </button>
-
-      {open ? (
-        <div className="mt-2 space-y-4">
-          {loading ? <p className="text-xs text-slate-500">Loading evidence…</p> : null}
-          {error ? <p className="text-xs text-rose-600">{error}</p> : null}
-
-          {bundle ? (
-            <>
-              <section>
-                <h5 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Attachments ({bundle.artifacts.length})
-                </h5>
-                {bundle.artifacts.length === 0 ? (
-                  <p className="mt-1 text-xs text-slate-500">No evidence uploaded yet on this KPI line.</p>
-                ) : (
-                  <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
-                    {bundle.artifacts.map((artifact) => (
-                      <li key={artifact.id} className="px-3 py-2.5 text-sm">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewArtifactId((current) =>
-                                  current === artifact.id ? null : artifact.id
-                                )
-                              }
-                              className="font-medium text-indigo-700 underline"
-                            >
-                              {artifact.fileName}
-                            </button>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              {artifact.owner.name}
-                              {" · "}
-                              {new Date(artifact.createdAt).toLocaleDateString()}
-                              {artifact.mimeType ? ` · ${artifact.mimeType}` : ""}
-                              {Number.isFinite(artifact.confidence) && artifact.confidence > 0
-                                ? ` · confidence ${(artifact.confidence * 100).toFixed(0)}%`
-                                : ""}
-                            </p>
-                            {previewArtifactId === artifact.id ? (
-                              <EvidencePreview artifact={artifact} />
-                            ) : null}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void downloadArtifact(artifact)}
-                            className="shrink-0 rounded border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-50"
-                          >
-                            Download
-                          </button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              <section>
-                <h5 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Narratives ({bundle.narratives?.length ?? 0})
-                </h5>
-                {!bundle.narratives?.length ? (
-                  <p className="mt-1 text-xs text-slate-500">No narratives saved yet on this KPI line.</p>
-                ) : (
-                  <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
-                    {bundle.narratives.map((entry) => (
-                      <li key={entry.scorecardId} className="px-3 py-2.5">
-                        <NarrativeEntryView
-                          entry={{
-                            ...entry,
-                            attachments: attachmentsForScorecard(bundle.artifacts, entry.scorecardId)
-                          }}
-                          onDownloadAttachment={(attachment) => {
-                            const artifact = bundle.artifacts.find((row) => row.id === attachment.id);
-                            if (artifact) void downloadArtifact(artifact);
-                          }}
-                        />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            </>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 /** Per-quarter months, individual target and weight for one employee line. */
 function MonthsTable({ item, view }: { item: PerformanceItem; view: PerformanceView }) {
-  const quarters: QuarterKey[] = view === "cumulative" ? ["Q1", "Q2", "Q3", "Q4"] : [view];
+  const quarters = quartersForReviewView(view);
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[36rem] text-left text-xs">
@@ -381,7 +227,7 @@ function MonthsTable({ item, view }: { item: PerformanceItem; view: PerformanceV
               <th key={`${q}-total`} className="py-1 pr-3 font-medium">{q} total</th>
             ))}
             <th className="py-1 pr-3 font-medium">
-              {view === "cumulative" ? "Cumulative" : view} achievement
+              {reviewViewLabel(view)} achievement
             </th>
             <th className="py-1 font-medium">Weighted</th>
           </tr>
@@ -433,7 +279,7 @@ function EmployeeDetail({
         </div>
       </section>
 
-      <EvidenceSection scorecardId={item.scorecardId} />
+      <EvidenceViewSection scorecardId={item.scorecardId} />
 
       <PreliminaryReviewPanel
         scorecardId={item.scorecardId}
@@ -616,6 +462,18 @@ function KpiGroupCard({
               <span className="text-sky-700">{selfEvaluatedCount} self evaluated</span>
             ) : null}
           </div>
+          {group.responsibility ? (
+            <div className="mt-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+              <ResponsibilitySummary responsibility={group.responsibility} />
+              {addressCount > 0 && group.responsibility.owner ? (
+                <p className="mt-1.5 text-xs text-amber-800">
+                  Ask{" "}
+                  <span className="font-medium">{group.responsibility.owner.name}</span> to update
+                  official monthly performance on this line.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -655,6 +513,8 @@ function KpiGroupCard({
 }
 
 export default function ManagerPortalPage() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
   const [fiscalYears, setFiscalYears] = useState<Fy[]>([]);
   const [fyId, setFyId] = useState("");
   const [me, setMe] = useState<Me | null>(null);
@@ -675,6 +535,23 @@ export default function ManagerPortalPage() {
   const [expandedScorecardId, setExpandedScorecardId] = useState<string | null>(null);
   const [reviewSummaries, setReviewSummaries] = useState<Record<string, ReviewSummary>>({});
   const { summary: notificationSummary, reload: reloadNotifications } = useNotificationSummary(fyId || undefined);
+
+  const activeTab = useMemo((): ManagerWorkspaceTab => {
+    const tab = searchParams.get("tab");
+    if (tab && MANAGER_WORKSPACE_TABS.some((entry) => entry.key === tab)) {
+      return tab as ManagerWorkspaceTab;
+    }
+    return "dashboard";
+  }, [searchParams]);
+
+  const setActiveTab = useCallback(
+    (tab: string) => {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("tab", tab);
+      router.replace(`/manager?${params.toString()}`, { scroll: false });
+    },
+    [router, searchParams]
+  );
 
   const loadReviewSummaries = useCallback(async (fiscalYearId: string) => {
     try {
@@ -804,7 +681,8 @@ export default function ManagerPortalPage() {
           kpiTitle: sorted[0]!.kpiTitle,
           kpiNo: sorted[0]!.kpiNo,
           perspective,
-          employees: sorted
+          employees: sorted,
+          responsibility: sorted[0]!.kpiResponsibility ?? null
         };
       });
       kpiGroups.sort((a, b) => a.kpiNo - b.kpiNo);
@@ -850,31 +728,69 @@ export default function ManagerPortalPage() {
     resetPaging();
   };
 
-  const viewLabel = view === "cumulative" ? "cumulative" : view;
+  const viewLabel = reviewViewLabel(view);
+  const activeFy = fiscalYears.find((fy) => fy.id === fyId);
+
+  const jumpSections = useMemo(() => {
+    if (activeTab === "dashboard") {
+      return [
+        { id: "manager-dashboard-stats", label: "Overview" },
+        { id: "manager-quick-links", label: "Actions" }
+      ];
+    }
+    if (activeTab === "kpi-reassignment") {
+      return [{ id: "manager-kpi-reassignment", label: "Reassignment" }];
+    }
+    if (activeTab === "preliminary-reviews") {
+      return [
+        { id: "manager-review-filters", label: "Filters" },
+        { id: "manager-review-queue", label: "Queue", badge: String(filteredItems.length) }
+      ];
+    }
+    if (activeTab === "midyear-decisions") {
+      return [{ id: "manager-midyear-decisions", label: "Half-year decisions" }];
+    }
+    if (activeTab === "yearend-decisions") {
+      return [{ id: "manager-yearend-decisions", label: "Year-end decisions" }];
+    }
+    return [];
+  }, [activeTab, filteredItems.length]);
 
   return (
     <div className="space-y-6">
       <header className="space-y-1">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-semibold text-slate-900">Manager portal</h1>
+            <h1 className="text-2xl font-semibold text-slate-900">Manager workspace</h1>
             <p className="text-slate-600">
-              {overview?.scope === "org" ? (
-                <>Organisation-wide performance view.</>
-              ) : (
+              {activeTab === "dashboard" ? (
+                <>Overview of your team, KPI assignments, preliminary reviews, and performance decisions.</>
+              ) : activeTab === "kpi-reassignment" ? (
+                <>Add or remove assignees on KPI lines you supervise.</>
+              ) : activeTab === "preliminary-reviews" ? (
                 <>
-                  My team
-                  {overview?.directReportCount != null
-                    ? ` (${overview.directReportCount} direct report${overview.directReportCount === 1 ? "" : "s"})`
-                    : ""}
-                  {overview?.submittedCount != null && overview.submittedCount > 0
-                    ? ` · ${overview.submittedCount} awaiting review`
-                    : ""}
-                  .
+                  {overview?.scope === "org" ? (
+                    <>Organisation-wide performance view.</>
+                  ) : (
+                    <>
+                      My team
+                      {overview?.directReportCount != null
+                        ? ` (${overview.directReportCount} direct report${overview.directReportCount === 1 ? "" : "s"})`
+                        : ""}
+                      {overview?.submittedCount != null && overview.submittedCount > 0
+                        ? ` · ${overview.submittedCount} awaiting review`
+                        : ""}
+                      .
+                    </>
+                  )}{" "}
+                  PDCA · Check — team KPI performance by quadrant. Open a line&apos;s details for monthly figures,
+                  evidence, and preliminary-review feedback.
                 </>
-              )}{" "}
-              PDCA · Check — team KPI performance by balanced-scorecard quadrant. Open a line&apos;s details to see
-              monthly figures, evidence, and to leave optional preliminary-review feedback before moderation.
+              ) : activeTab === "midyear-decisions" ? (
+                <>Submit Reward, IDP, or PIP recommendations based on half-year moderated scores.</>
+              ) : (
+                <>Submit Reward, IDP, or PIP recommendations based on cumulative moderated scores.</>
+              )}
             </p>
           </div>
           {(notificationSummary?.unreadTotal ?? 0) > 0 ? (
@@ -889,296 +805,432 @@ export default function ManagerPortalPage() {
         </div>
       </header>
 
-      <CascadeHelpCallout variant="do" className="mt-0" />
+      <WorkspaceTabNav
+        tabs={[...MANAGER_WORKSPACE_TABS]}
+        active={activeTab}
+        onChange={setActiveTab}
+        className="mt-0"
+        ariaLabel="Manager workspace sections"
+        idPrefix="manager-workspace"
+        showPanel={false}
+      />
 
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex flex-wrap items-end gap-4">
-          <label className="block text-sm">
-            <span className="font-medium text-slate-700">Fiscal year</span>
-            <select
-              className="mt-1 block min-w-[8rem] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={fyId}
+      <SectionJumpNav sections={jumpSections} />
+
+      <div
+        id="manager-scope-filters"
+        className="scroll-mt-24 flex flex-wrap items-end gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        tabIndex={-1}
+      >
+        <label className="block text-sm">
+          <span className="font-medium text-slate-700">Fiscal year</span>
+          <select
+            className="mt-1 block min-w-[8rem] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+            value={fyId}
+            onChange={(e) => {
+              setFyId(e.target.value);
+              resetPaging();
+            }}
+          >
+            {fiscalYears.map((fy) => (
+              <option key={fy.id} value={fy.id}>
+                FY {fy.year}
+                {fy.isActive ? " (active)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {activeTab === "preliminary-reviews" && canOrgWide ? (
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              className="rounded border-slate-300"
+              checked={orgWide}
               onChange={(e) => {
-                setFyId(e.target.value);
+                setOrgWide(e.target.checked);
                 resetPaging();
               }}
-            >
-              {fiscalYears.map((fy) => (
-                <option key={fy.id} value={fy.id}>
-                  FY {fy.year}
-                  {fy.isActive ? " (active)" : ""}
-                </option>
-              ))}
-            </select>
+            />
+            Organisation-wide view
           </label>
+        ) : null}
+      </div>
 
-          {canOrgWide ? (
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                className="rounded border-slate-300"
-                checked={orgWide}
-                onChange={(e) => {
-                  setOrgWide(e.target.checked);
-                  resetPaging();
-                }}
-              />
-              Organisation-wide view
-            </label>
-          ) : null}
-
-          <div className="flex-1">
-            <span className="text-sm font-medium text-slate-700">Performance period</span>
-            <div className="mt-1 flex flex-wrap gap-2">
-              {QUARTER_TABS.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => {
-                    setView(tab.key);
-                    resetPaging();
-                  }}
-                  className={
-                    view === tab.key
-                      ? "rounded-md bg-cyan-800 px-3 py-1.5 text-sm font-medium text-white"
-                      : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
-                  }
-                >
-                  {tab.label}
-                  {tab.hint ? <span className="ml-1 text-xs opacity-80">({tab.hint})</span> : null}
-                </button>
-              ))}
+      <div {...tabPanelProps("manager-workspace", activeTab)} className="space-y-6">
+      {activeTab === "dashboard" ? (
+        <>
+          <CascadeHelpCallout variant="do" className="mt-0" />
+          <div id="manager-dashboard-stats" className="scroll-mt-24 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" tabIndex={-1}>
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-medium text-slate-500">Direct reports</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">
+                {overview?.directReportCount ?? "—"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-medium text-slate-500">Scorecard lines</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">
+                {overview?.count ?? "—"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-medium text-slate-500">Self evaluated</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-sky-800">{selfEvaluatedCount}</p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-xs font-medium text-slate-500">Open preliminary reviews</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums text-amber-800">{openReviewCount}</p>
             </div>
           </div>
-
-          <div className="text-right text-sm text-slate-600">
-            {overview ? (
-              <>
-                <div className="tabular-nums font-medium text-slate-900">
-                  {filteredItems.length} scorecard line{filteredItems.length === 1 ? "" : "s"}
-                </div>
-                {selfEvaluatedCount > 0 ? (
-                  <div className="text-sky-700">{selfEvaluatedCount} self evaluated</div>
-                ) : null}
-                {openReviewCount > 0 ? (
-                  <div className="text-amber-700">{openReviewCount} open review{openReviewCount === 1 ? "" : "s"}</div>
-                ) : null}
-              </>
-            ) : null}
+          <div id="manager-quick-links" className="scroll-mt-24 grid gap-3 sm:grid-cols-2" tabIndex={-1}>
+            <WorkspaceQuickLinkCard
+              title="KPI reassignment"
+              description="Add or remove assignees on KPI lines you supervise. Changes sync to the corporate scorecard."
+              onClick={() => setActiveTab("kpi-reassignment")}
+            />
+            <WorkspaceQuickLinkCard
+              title="Preliminary reviews"
+              description="Review team KPI achievement by quadrant, monthly figures, evidence, and optional manager feedback."
+              badge={openReviewCount > 0 ? `${openReviewCount} open` : undefined}
+              onClick={() => setActiveTab("preliminary-reviews")}
+            />
+            <WorkspaceQuickLinkCard
+              title="Half-year performance decisions"
+              description="Submit Reward, IDP, or PIP recommendations based on half-year moderated scores (M1–6)."
+              onClick={() => setActiveTab("midyear-decisions")}
+            />
+            <WorkspaceQuickLinkCard
+              title="Year-end performance decisions"
+              description="Submit Reward, IDP, or PIP recommendations based on cumulative moderated scores."
+              onClick={() => setActiveTab("yearend-decisions")}
+            />
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-4">
-          <form onSubmit={applySearch} className="flex min-w-[16rem] flex-1 items-end gap-2">
-            <label className="block flex-1 text-sm">
-              <span className="font-medium text-slate-700">Search</span>
-              <input
-                type="search"
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                placeholder="Employee, department, or KPI…"
-                value={searchDraft}
-                onChange={(e) => setSearchDraft(e.target.value)}
-              />
-            </label>
-            <button
-              type="submit"
-              className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
-            >
-              Search
-            </button>
-            {search ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearch("");
-                  setSearchDraft("");
-                  resetPaging();
-                }}
-                className="rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50"
-              >
-                Clear
-              </button>
-            ) : null}
-          </form>
-
-          <label className="block text-sm">
-            <span className="font-medium text-slate-700">Quadrant view</span>
-            <select
-              className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={quadrant}
-              onChange={(e) => {
-                setQuadrant(e.target.value as "all" | Perspective);
-                resetPaging();
-              }}
-            >
-              <option value="all">All quadrants</option>
-              {PERSPECTIVE_ORDER.map((perspective) => (
-                <option key={perspective} value={perspective}>
-                  {PERSP_LABEL[perspective]} only
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block text-sm">
-            <span className="font-medium text-slate-700">Department</span>
-            <select
-              className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={departmentFilter}
-              onChange={(e) => {
-                setDepartmentFilter(e.target.value);
-                resetPaging();
-              }}
-            >
-              <option value="all">All departments</option>
-              {departments.map((name) => (
-                <option key={name} value={name}>{name}</option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block text-sm">
-            <span className="font-medium text-slate-700">Status</span>
-            <select
-              className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                resetPaging();
-              }}
-            >
-              <option value="all">All statuses</option>
-              {STATUS_FILTER_OPTIONS.map((status) => (
-                <option key={status} value={status}>{scorecardStatusLabel(status)}</option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block text-sm">
-            <span className="font-medium text-slate-700">KRI</span>
-            <select
-              className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-              value={kriFilter}
-              onChange={(e) => {
-                setKriFilter(e.target.value as "all" | "OK" | "ADDRESS");
-                resetPaging();
-              }}
-            >
-              <option value="all">All KRI</option>
-              <option value="OK">OK</option>
-              <option value="ADDRESS">ADDRESS</option>
-            </select>
-          </label>
-        </div>
-      </section>
-
-      {err ? (
-        <p className="text-sm text-rose-700" role="alert">
-          {err}{" "}
-          <Link className="underline" href="/login">
-            Sign in
-          </Link>{" "}
-          (Manager+).
-        </p>
+          {activeFy ? (
+            <p className="text-sm text-slate-500">
+              Showing FY {activeFy.year}
+              {activeFy.isActive ? " (active fiscal year)" : ""}.
+            </p>
+          ) : null}
+        </>
       ) : null}
 
-      {loading ? <p className="text-sm text-slate-600">Loading team performance…</p> : null}
-
-      {!loading && overview && overview.count === 0 ? (
-        <p className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-sm">
-          No individual scorecard lines found for FY {overview.fiscalYear}. Assign KPIs in the Plan phase first.
-        </p>
-      ) : null}
-
-      {!loading && overview && overview.count > 0 && flatGroups.length === 0 ? (
-        <p className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-sm">
-          No KPI lines match the current search or filters.
-        </p>
-      ) : null}
-
-      {!loading && overview && pageSections.length > 0 ? (
-        <div className="space-y-5">
-          {pageSections.map((section, sectionIdx) => {
-            const style = PERSPECTIVE_STYLES[section.perspective];
-            return (
-              <section
-                key={`${section.perspective}-${sectionIdx}`}
-                className={`overflow-hidden rounded-xl border ${style.border} shadow-sm`}
-              >
-                <header className={`flex items-center justify-between px-4 py-3 ${style.header}`}>
-                  <h2 className={`flex items-center gap-2 text-lg font-semibold ${style.pillText}`}>
-                    <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
-                    {PERSP_LABEL[section.perspective]}
-                  </h2>
-                  <span className={`text-sm ${style.pillText}`}>
-                    {section.groups.length} KPI{section.groups.length === 1 ? "" : "s"} on this page
-                  </span>
-                </header>
-
-                <div className={`space-y-3 p-4 ${style.surface}`}>
-                  <p className="text-xs text-slate-600">
-                    Showing {viewLabel} achievement %, weighted score, and KRI for each line. Open Details for
-                    months, evidence, and preliminary reviews.
-                  </p>
-                  {section.groups.map((group) => (
-                    <KpiGroupCard
-                      key={group.groupKey}
-                      group={group}
-                      view={view}
-                      defaultOpen={group.employees.length <= 3}
-                      reviewSummaries={reviewSummaries}
-                      notificationByScorecard={notificationSummary?.byScorecard ?? {}}
-                      expandedScorecardId={expandedScorecardId}
-                      onToggleDetails={(id) =>
-                        setExpandedScorecardId((current) => (current === id ? null : id))
-                      }
-                      onReviewsChanged={onReviewsChanged}
-                    />
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {!loading && overview && flatGroups.length > 0 ? (
-        <nav
-          className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm"
-          aria-label="Pagination"
+      {activeTab === "kpi-reassignment" ? (
+        <section
+          id="manager-kpi-reassignment"
+          className="scroll-mt-24 rounded-xl border border-cyan-200 bg-white p-5 shadow-sm"
+          tabIndex={-1}
         >
-          <span className="text-slate-600">
-            Page <span className="font-medium tabular-nums">{currentPage}</span> of{" "}
-            <span className="font-medium tabular-nums">{totalPages}</span>
-            {" · "}
-            {flatGroups.length} KPI line{flatGroups.length === 1 ? "" : "s"}
-          </span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={currentPage <= 1}
-              onClick={() => {
-                setPage((p) => Math.max(1, p - 1));
-                setExpandedScorecardId(null);
-              }}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-40"
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              disabled={currentPage >= totalPages}
-              onClick={() => {
-                setPage((p) => Math.min(totalPages, p + 1));
-                setExpandedScorecardId(null);
-              }}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-40"
-            >
-              Next
-            </button>
+          <div className="mb-4">
+            <h2 className="text-lg font-semibold text-slate-900">KPI reassignment</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Add or remove assignees on KPI lines you supervise. Changes sync to the corporate scorecard.
+            </p>
           </div>
-        </nav>
+          <ManagerKpiAssigneesPanel fiscalYearId={fyId || undefined} />
+        </section>
       ) : null}
+
+      {activeTab === "preliminary-reviews" ? (
+        <>
+          <section
+            id="manager-review-filters"
+            className="scroll-mt-24 space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+            tabIndex={-1}
+          >
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="w-full">
+                <IndividualPerformancePeriodTabs
+                  tabs={REVIEW_PERIOD_TABS}
+                  active={view}
+                  onChange={(next) => {
+                    if (next === "all") return;
+                    setView(next);
+                    resetPaging();
+                  }}
+                  accent="cyan"
+                  idPrefix="manager-review-period"
+                  panelId="manager-review-queue"
+                  showPanel={false}
+                />
+              </div>
+
+              <div className="ml-auto text-right text-sm text-slate-600">
+                {overview ? (
+                  <>
+                    <div className="tabular-nums font-medium text-slate-900">
+                      {filteredItems.length} scorecard line{filteredItems.length === 1 ? "" : "s"}
+                    </div>
+                    {selfEvaluatedCount > 0 ? (
+                      <div className="text-sky-700">{selfEvaluatedCount} self evaluated</div>
+                    ) : null}
+                    {openReviewCount > 0 ? (
+                      <div className="text-amber-700">
+                        {openReviewCount} open review{openReviewCount === 1 ? "" : "s"}
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-4">
+              <form onSubmit={applySearch} className="flex min-w-[16rem] flex-1 items-end gap-2">
+                <label className="block flex-1 text-sm">
+                  <span className="font-medium text-slate-700">Search</span>
+                  <input
+                    type="search"
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                    placeholder="Employee, department, or KPI…"
+                    value={searchDraft}
+                    onChange={(e) => setSearchDraft(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                >
+                  Search
+                </button>
+                {search ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch("");
+                      setSearchDraft("");
+                      resetPaging();
+                    }}
+                    className="rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50"
+                  >
+                    Clear
+                  </button>
+                ) : null}
+              </form>
+
+              <label className="block text-sm">
+                <span className="font-medium text-slate-700">Quadrant view</span>
+                <select
+                  className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  value={quadrant}
+                  onChange={(e) => {
+                    setQuadrant(e.target.value as "all" | Perspective);
+                    resetPaging();
+                  }}
+                >
+                  <option value="all">All quadrants</option>
+                  {PERSPECTIVE_ORDER.map((perspective) => (
+                    <option key={perspective} value={perspective}>
+                      {PERSP_LABEL[perspective]} only
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block text-sm">
+                <span className="font-medium text-slate-700">Department</span>
+                <select
+                  className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  value={departmentFilter}
+                  onChange={(e) => {
+                    setDepartmentFilter(e.target.value);
+                    resetPaging();
+                  }}
+                >
+                  <option value="all">All departments</option>
+                  {departments.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block text-sm">
+                <span className="font-medium text-slate-700">Status</span>
+                <select
+                  className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    resetPaging();
+                  }}
+                >
+                  <option value="all">All statuses</option>
+                  {STATUS_FILTER_OPTIONS.map((status) => (
+                    <option key={status} value={status}>
+                      {scorecardStatusLabel(status)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block text-sm">
+                <span className="font-medium text-slate-700">KRI</span>
+                <select
+                  className="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  value={kriFilter}
+                  onChange={(e) => {
+                    setKriFilter(e.target.value as "all" | "OK" | "ADDRESS");
+                    resetPaging();
+                  }}
+                >
+                  <option value="all">All KRI</option>
+                  <option value="OK">OK</option>
+                  <option value="ADDRESS">ADDRESS</option>
+                </select>
+              </label>
+            </div>
+          </section>
+
+          {err ? (
+            <p className="text-sm text-rose-700" role="alert">
+              {err}{" "}
+              <Link className="underline" href="/login">
+                Sign in
+              </Link>{" "}
+              (Manager+).
+            </p>
+          ) : null}
+
+          {loading ? <p className="text-sm text-slate-600">Loading team performance…</p> : null}
+
+          {!loading && overview && overview.count === 0 ? (
+            <p className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-sm">
+              No individual scorecard lines found for FY {overview.fiscalYear}. Assign KPIs in the Plan phase first.
+            </p>
+          ) : null}
+
+          {!loading && overview && overview.count > 0 && flatGroups.length === 0 ? (
+            <p className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600 shadow-sm">
+              No KPI lines match the current search or filters.
+            </p>
+          ) : null}
+
+          {!loading && overview && pageSections.length > 0 ? (
+            <div className="scroll-mt-24 space-y-5" {...tabPanelProps("manager-review-period", view, "manager-review-queue")}>
+              {pageSections.map((section, sectionIdx) => {
+                const style = PERSPECTIVE_STYLES[section.perspective];
+                return (
+                  <section
+                    key={`${section.perspective}-${sectionIdx}`}
+                    className={`overflow-hidden rounded-xl border ${style.border} shadow-sm`}
+                  >
+                    <header className={`flex items-center justify-between px-4 py-3 ${style.header}`}>
+                      <h2 className={`flex items-center gap-2 text-lg font-semibold ${style.pillText}`}>
+                        <span className={`inline-block h-2.5 w-2.5 rounded-full ${style.swatch}`} aria-hidden="true" />
+                        {PERSP_LABEL[section.perspective]}
+                      </h2>
+                      <span className={`text-sm ${style.pillText}`}>
+                        {section.groups.length} KPI{section.groups.length === 1 ? "" : "s"} on this page
+                      </span>
+                    </header>
+
+                    <div className={`space-y-3 p-4 ${style.surface}`}>
+                      <p className="text-xs text-slate-600">
+                        Showing {viewLabel} achievement %, weighted score, and KRI for each line. Open Details for
+                        months, evidence, and preliminary reviews.
+                      </p>
+                      {section.groups.map((group) => (
+                        <KpiGroupCard
+                          key={group.groupKey}
+                          group={group}
+                          view={view}
+                          defaultOpen={group.employees.length <= 3}
+                          reviewSummaries={reviewSummaries}
+                          notificationByScorecard={notificationSummary?.byScorecard ?? {}}
+                          expandedScorecardId={expandedScorecardId}
+                          onToggleDetails={(id) =>
+                            setExpandedScorecardId((current) => (current === id ? null : id))
+                          }
+                          onReviewsChanged={onReviewsChanged}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {!loading && overview && flatGroups.length > 0 ? (
+            <nav
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm"
+              aria-label="Pagination"
+            >
+              <span className="text-slate-600">
+                Page <span className="font-medium tabular-nums">{currentPage}</span> of{" "}
+                <span className="font-medium tabular-nums">{totalPages}</span>
+                {" · "}
+                {flatGroups.length} KPI line{flatGroups.length === 1 ? "" : "s"}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => {
+                    setPage((p) => Math.max(1, p - 1));
+                    setExpandedScorecardId(null);
+                  }}
+                  className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => {
+                    setPage((p) => Math.min(totalPages, p + 1));
+                    setExpandedScorecardId(null);
+                  }}
+                  className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
+          ) : null}
+        </>
+      ) : null}
+
+      {activeTab === "midyear-decisions" ? (
+        <section
+          id="manager-midyear-decisions"
+          className="scroll-mt-24 rounded-xl border border-sky-200 bg-white p-5 shadow-sm"
+          tabIndex={-1}
+        >
+          <div className="mb-4">
+            <h2 className="text-lg font-semibold text-slate-900">Half-year performance decisions (M1–6)</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Submit Reward, IDP, or PIP recommendations based on half-year moderated scores for your team.
+            </p>
+          </div>
+          <ActPerformanceDecisionsPanel
+            fiscalYearId={fyId || undefined}
+            reviewPhase="MidYear"
+            showWorkflowHelp={false}
+          />
+        </section>
+      ) : null}
+
+      {activeTab === "yearend-decisions" ? (
+        <section
+          id="manager-yearend-decisions"
+          className="scroll-mt-24 rounded-xl border border-violet-200 bg-white p-5 shadow-sm"
+          tabIndex={-1}
+        >
+          <div className="mb-4">
+            <h2 className="text-lg font-semibold text-slate-900">Year-end performance decisions</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Submit Reward, IDP, or PIP recommendations based on cumulative moderated scores for your team.
+            </p>
+          </div>
+          <ActPerformanceDecisionsPanel
+            fiscalYearId={fyId || undefined}
+            reviewPhase="YearEnd"
+            showWorkflowHelp={false}
+          />
+        </section>
+      ) : null}
+      </div>
     </div>
   );
 }

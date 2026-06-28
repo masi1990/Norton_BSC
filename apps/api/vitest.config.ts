@@ -10,6 +10,7 @@ export default defineConfig({
   test: {
     environment: "node",
     fileParallelism: false,
+    include: ["tests/**/*.test.ts"],
     env: {
       JWT_SECRET: "test-jwt-secret-16char-min"
     }

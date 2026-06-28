@@ -24,6 +24,44 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.skip-to-main {
+  position: absolute;
+  left: -9999px;
+  top: auto;
+  z-index: 100;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.skip-to-main:focus {
+  left: 1rem;
+  top: 1rem;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  border-radius: 0.5rem;
+  background: #1e3a8a;
+  color: #fff;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* If Tailwind/@import layer fails, keep a readable, stacked layout. */
@@ -63,4 +101,33 @@ textarea:disabled {
 :focus-visible {
   outline: 2px solid #1d4ed8;
   outline-offset: 2px;
+}
+
+/* Section jump nav — 5s border pulse on scroll target */
+.section-jump-highlight {
+  animation: section-jump-pulse 5s ease-out;
+}
+
+@keyframes section-jump-pulse {
+  0%,
+  15% {
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55);
+    border-color: rgb(37, 99, 235);
+  }
+  30% {
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35);
+    border-color: rgb(59, 130, 246);
+  }
+  45% {
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55);
+    border-color: rgb(37, 99, 235);
+  }
+  60% {
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+    border-color: rgb(96, 165, 250);
+  }
+  100% {
+    box-shadow: none;
+    border-color: inherit;
+  }
 }

@@ -63,22 +63,26 @@ type ColumnStyle = { cellWidth: number; overflow: "linebreak"; valign: "top" };
 /** Base column widths (mm) before scaling to fit the printable area. */
 const headerBaseWidth = (header: string): number => {
   const h = header.trim();
-  if (/^no(\.\/sr)?\.?$/i.test(h)) return 10;
-  if (/strategic/i.test(h)) return 28;
-  if (/specific/i.test(h)) return 46;
-  if (/^dept$/i.test(h)) return 14;
-  if (/^measure$/i.test(h)) return 16;
-  if (/^target$/i.test(h)) return 11;
-  if (/^wt%?$/i.test(h)) return 9;
-  if (/responsibility/i.test(h)) return 16;
-  if (/^m\d{1,2}$/i.test(h)) return 7;
-  if (/kri.*ach/i.test(h)) return 13;
-  if (/^kri$/i.test(h)) return 10;
-  if (/%\s*ach/i.test(h)) return 10;
-  if (/total/i.test(h)) return 10;
-  if (/wtd/i.test(h)) return 9;
-  return 10;
+  if (/^no\.?$/i.test(h)) return 5;
+  if (/^sr$/i.test(h)) return 5;
+  if (/strategic/i.test(h)) return 17;
+  if (/specific/i.test(h)) return 22;
+  if (/^dept$/i.test(h)) return 10;
+  if (/^measure$/i.test(h)) return 8;
+  if (/^target$/i.test(h)) return 9;
+  if (/^wt%?$/i.test(h)) return 7;
+  if (/responsibility/i.test(h)) return 14;
+  if (/^m\d{1,2}$/i.test(h)) return 9.5;
+  if (/^kri$/i.test(h)) return 8;
+  if (/%\s*ach/i.test(h)) return 8;
+  if (/total/i.test(h)) return 9;
+  if (/wtd/i.test(h)) return 8;
+  if (/^q\d\s*wtd$/i.test(h)) return 8;
+  return 9;
 };
+
+const monthColumnIndices = (headers: string[]) =>
+  headers.map((header, index) => (/^m\d{1,2}$/i.test(header.trim()) ? index : -1)).filter((index) => index >= 0);
 
 const buildColumnStyles = (headers: string[], tableWidth: number): Record<number, ColumnStyle> => {
   const baseWidths = headers.map(headerBaseWidth);
@@ -87,10 +91,23 @@ const buildColumnStyles = (headers: string[], tableWidth: number): Record<number
   const scaled = baseWidths.map((w) => w * scale);
   const rounded = scaled.map((w) => Math.floor(w * 10) / 10);
 
-  const diff = Math.round((tableWidth - rounded.reduce((sum, w) => sum + w, 0)) * 10) / 10;
-  const specificIdx = headers.findIndex((h) => /specific/i.test(h));
-  const adjustIdx = specificIdx >= 0 ? specificIdx : 0;
-  rounded[adjustIdx] = Math.round((rounded[adjustIdx] + diff) * 10) / 10;
+  let diff = Math.round((tableWidth - rounded.reduce((sum, w) => sum + w, 0)) * 10) / 10;
+  const monthIndices = monthColumnIndices(headers);
+  if (monthIndices.length > 0 && diff > 0) {
+    const perMonth = Math.floor((diff / monthIndices.length) * 10) / 10;
+    for (const idx of monthIndices) {
+      rounded[idx] = Math.round((rounded[idx] + perMonth) * 10) / 10;
+      diff = Math.round((diff - perMonth) * 10) / 10;
+    }
+    if (diff !== 0) {
+      rounded[monthIndices[monthIndices.length - 1]!] =
+        Math.round((rounded[monthIndices[monthIndices.length - 1]!] + diff) * 10) / 10;
+    }
+  } else {
+    const specificIdx = headers.findIndex((h) => /specific/i.test(h));
+    const adjustIdx = specificIdx >= 0 ? specificIdx : 0;
+    rounded[adjustIdx] = Math.round((rounded[adjustIdx] + diff) * 10) / 10;
+  }
 
   const styles: Record<number, ColumnStyle> = {};
   headers.forEach((_, idx) => {
@@ -327,6 +344,9 @@ export function downloadScorecardPdf({ fileName, metadata, sections, weightSumma
     const colCount = section.headers.length;
     const tableFontSize = colCount > 18 ? 6 : colCount > 14 ? 6.5 : 7;
     const { strategicIdx, specificIdx } = objectiveColumnIndices(section.headers);
+    const monthIdxs = monthColumnIndices(section.headers);
+    const noIdx = section.headers.findIndex((h) => /^no\.?$/i.test(h.trim()));
+    const srIdx = section.headers.findIndex((h) => /^sr$/i.test(h.trim()));
     const columnStyles = buildColumnStyles(section.headers, tableWidth);
     const weightIdx = weightColumnIndex(section.headers);
     const foot =
@@ -392,7 +412,14 @@ export function downloadScorecardPdf({ fileName, metadata, sections, weightSumma
           }
         }
         if (data.column.index === strategicIdx || data.column.index === specificIdx) {
-          data.cell.styles.cellPadding = colCount > 14 ? 1 : 1.4;
+          data.cell.styles.cellPadding = colCount > 14 ? 0.8 : 1;
+          data.cell.styles.fontSize = tableFontSize;
+        }
+        if (monthIdxs.includes(data.column.index)) {
+          data.cell.styles.halign = "right";
+        }
+        if (data.column.index === noIdx || data.column.index === srIdx) {
+          data.cell.styles.halign = "center";
         }
       }
     });

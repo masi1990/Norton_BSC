@@ -34,6 +34,7 @@ export type UserOptionRow = {
   department: { id: string; name: string } | null;
   role: { name: string };
   staffScorecardTier: StaffScorecardTier;
+  reportingManagerUserId: string | null;
 };
 
 const refUserInclude = {
@@ -81,7 +82,8 @@ export function serializeUserOption(row: UserOptionRow) {
     departmentId: row.departmentId,
     department: row.department,
     role: normalizeRoleName(row.role.name),
-    staffScorecardTier: row.staffScorecardTier
+    staffScorecardTier: row.staffScorecardTier,
+    reportingManagerUserId: row.reportingManagerUserId
   };
 }
 
@@ -167,7 +169,8 @@ export async function listActiveUserOptions(): Promise<UserOptionRow[]> {
       departmentId: true,
       department: { select: { id: true, name: true } },
       role: { select: { name: true } },
-      staffScorecardTier: true
+      staffScorecardTier: true,
+      reportingManagerUserId: true
     }
   });
   return rows as UserOptionRow[];

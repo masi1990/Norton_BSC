@@ -1,5 +1,6 @@
 "use client";
 
+import { useId, useState } from "react";
 import {
   aggregationModeDescription,
   aggregationModeShortLabel,
@@ -7,6 +8,7 @@ import {
   rollupSourceLabel,
   type CascadeAggregationMode
 } from "@/lib/cascadePresentation";
+import { KPI_OWNER_LABEL } from "@/lib/kpiLineTerminology";
 
 const badgeBase = "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold leading-tight";
 
@@ -39,7 +41,7 @@ export function AggregationModeBadge({
 
 export function ProcessOwnerBadge({
   isProcessOwner,
-  label = "TC manager",
+  label = KPI_OWNER_LABEL,
   className = ""
 }: {
   isProcessOwner?: boolean;
@@ -50,7 +52,7 @@ export function ProcessOwnerBadge({
   return (
     <span
       className={`${badgeBase} bg-amber-100 text-amber-950 ring-1 ring-amber-200 ${className}`}
-      title="Sole writer for official outcome / standards SSOT on this line"
+      title="Sole writer for official monthly performance on this line"
     >
       {label}
     </span>
@@ -61,7 +63,7 @@ export function StandardsKpiBadge({ className = "" }: { className?: string }) {
   return (
     <span
       className={`${badgeBase} bg-indigo-100 text-indigo-900 ring-1 ring-indigo-200 ${className}`}
-      title="Standards development KPI — TC manager maintains stage counts"
+      title="Standards development KPI — KPI owner maintains stage counts"
     >
       Standards
     </span>
@@ -72,24 +74,28 @@ export function ReadOnlyOutcomeBadge({
   readOnlyMonths,
   pendingProcessOwner,
   rollupSource,
+  isStandardsKpi,
   className = ""
 }: {
   readOnlyMonths?: boolean;
   pendingProcessOwner?: boolean;
   rollupSource?: string | null;
+  isStandardsKpi?: boolean;
   className?: string;
 }) {
   if (!readOnlyMonths && !pendingProcessOwner) return null;
   const source = rollupSourceLabel(rollupSource);
   const title = pendingProcessOwner
-    ? "Assign a process owner (TC manager) on the Individual Card before official entry"
-    : source ?? "Synced / SSOT outcome — months are read-only";
+    ? "Designate a KPI owner on the Individual Card before official monthly entry"
+    : isStandardsKpi
+      ? "Counts sync from the Standards register when the KPI owner saves"
+      : source ?? "Synced outcome — months are read-only on this line";
   return (
     <span
       className={`${badgeBase} bg-slate-100 text-slate-700 ring-1 ring-slate-200 ${className}`}
       title={title}
     >
-      {pendingProcessOwner ? "Awaiting owner" : "Read-only outcome"}
+      {pendingProcessOwner ? "Awaiting KPI owner" : isStandardsKpi ? "Register-driven" : "Read-only months"}
     </span>
   );
 }
@@ -153,6 +159,7 @@ export function CascadeLineIndicators({
   readOnlyMonths,
   pendingProcessOwner,
   rollupSource,
+  useCanonicalFinancialValues,
   reviewingManagerName,
   matrixReviewerOverride,
   crossDept,
@@ -165,6 +172,7 @@ export function CascadeLineIndicators({
   readOnlyMonths?: boolean;
   pendingProcessOwner?: boolean;
   rollupSource?: string | null;
+  useCanonicalFinancialValues?: boolean;
   reviewingManagerName?: string | null;
   matrixReviewerOverride?: boolean;
   crossDept?: boolean;
@@ -174,28 +182,64 @@ export function CascadeLineIndicators({
     aggregationMode,
     isProcessOwner,
     readOnlyMonths,
-    isStandardsKpi
+    isStandardsKpi,
+    useCanonicalFinancialValues
   });
   return (
     <div className={`flex flex-wrap items-center gap-1 ${className}`}>
       <AggregationModeBadge mode={aggregationMode} />
       {isStandardsKpi ? <StandardsKpiBadge /> : null}
-      <ProcessOwnerBadge isProcessOwner={isProcessOwner} />
+      {isProcessOwner ? <ProcessOwnerBadge isProcessOwner={isProcessOwner} /> : null}
       <TechnicalCommitteeBadge code={technicalCommittee?.code} name={technicalCommittee?.name} />
       <ReadOnlyOutcomeBadge
         readOnlyMonths={readOnlyMonths}
         pendingProcessOwner={pendingProcessOwner}
         rollupSource={rollupSource}
+        isStandardsKpi={isStandardsKpi}
       />
       {crossDept ? <CrossDeptBadge /> : null}
       {reviewingManagerName ? (
         <MatrixReviewerBadge reviewerName={reviewingManagerName} isOverride={matrixReviewerOverride} />
       ) : null}
       {hint ? (
-        <span className="w-full text-[11px] leading-snug text-slate-500" title={hint}>
-          {hint}
+        <span className="w-full">
+          <EntryHintTrigger hint={hint} />
         </span>
       ) : null}
     </div>
+  );
+}
+
+function EntryHintTrigger({ hint }: { hint: string }) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+
+  return (
+    <span className="inline-flex max-w-[14rem] flex-col items-start gap-1">
+      <button
+        type="button"
+        className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-400"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span
+          className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[9px] font-bold leading-none text-slate-700"
+          aria-hidden="true"
+        >
+          i
+        </span>
+        {open ? "Hide" : "Why?"}
+      </button>
+      {open ? (
+        <p
+          id={panelId}
+          role="note"
+          className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] leading-snug text-slate-700 shadow-sm"
+        >
+          {hint}
+        </p>
+      ) : null}
+    </span>
   );
 }

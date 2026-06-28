@@ -23,6 +23,7 @@ type Props = {
   fiscalYearId?: string;
   departmentId?: string;
   initialPerspective?: Perspective;
+  initialActiveView?: QuadrantViewKey;
   onFiscalYearResolved?: (id: string) => void;
 };
 
@@ -282,6 +283,7 @@ export function QuadrantTotalsReportPanel({
   fiscalYearId: fiscalYearIdProp,
   departmentId: departmentIdProp,
   initialPerspective,
+  initialActiveView = "cumulative",
   onFiscalYearResolved
 }: Props) {
   const [data, setData] = useState<QuadrantTotalsReportResponse | null>(null);
@@ -291,7 +293,11 @@ export function QuadrantTotalsReportPanel({
   const [selectedPerspective, setSelectedPerspective] = useState<"all" | Perspective>(
     initialPerspective ?? "all"
   );
-  const [activeView, setActiveView] = useState<QuadrantViewKey>("cumulative");
+  const [activeView, setActiveView] = useState<QuadrantViewKey>(initialActiveView);
+
+  useEffect(() => {
+    setActiveView(initialActiveView);
+  }, [initialActiveView, selectedFiscalYearId]);
 
   useEffect(() => {
     if (fiscalYearIdProp) setSelectedFiscalYearId(fiscalYearIdProp);

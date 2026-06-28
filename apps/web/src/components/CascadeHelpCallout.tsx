@@ -32,14 +32,14 @@ const variantCopy: Record<
       },
       {
         strong: "Shared outcome:",
-        text: "One official number — designate exactly one process owner / TC manager per line on the Individual Card."
+        text: "One official number — designate exactly one KPI owner per line on the Individual Card."
       },
       {
         strong: "Matrix org:",
         text: "Set each person’s reporting manager in Setup; override per-line reviewers on the Individual Card when needed."
       },
       {
-        text: "Standards KPIs link to a Technical Committee — the TC manager is the sole SSOT writer for stage counts."
+        text: "Standards KPIs link to a Technical Committee — the KPI owner maintains official stage counts; the TC manager is configured in Setup."
       }
     ]
   },
@@ -48,7 +48,7 @@ const variantCopy: Record<
     bullets: [
       {
         strong: "Shared outcome / standards:",
-        text: "Only the process owner or TC manager edits official months; teammates see synced read-only values."
+        text: "Only the KPI owner edits official months; assignees and supervisors see synced read-only values."
       },
       {
         strong: "Decomposed sum:",
@@ -59,7 +59,7 @@ const variantCopy: Record<
         text: "Reviews people (direct reports + matrix assignments), not team totals on shared KPIs."
       },
       {
-        text: "Attach contribution evidence on shared lines even when months are read-only."
+        text: "Attach contribution evidence on shared lines even when months are read-only — owners, assignees, and supervisors may all contribute."
       }
     ]
   },
@@ -117,7 +117,7 @@ export function CascadeHelpCallout({
           <Link href="/setup" className="font-medium text-indigo-700 hover:underline">
             Setup hub
           </Link>
-          ; assign process owners on{" "}
+          ; designate KPI owners on{" "}
           <Link href="/individual-scorecard" className="font-medium text-indigo-700 hover:underline">
             Individual Card
           </Link>

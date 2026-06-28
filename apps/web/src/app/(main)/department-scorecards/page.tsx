@@ -5,9 +5,18 @@ import { apiJson } from "@/lib/api";
 import { roleHasAtLeast } from "@/lib/app-roles";
 import { BalancedCardTabs } from "@/components/BalancedCardTabs";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
 import { CascadeLineIndicators } from "@/components/CascadeIndicators";
 import { PlanPerformanceTabs } from "@/components/PlanPerformanceTabs";
 import { EvidenceModal } from "@/components/EvidenceModal";
+import { ScorecardObjectivePinControl } from "@/components/ScorecardObjectivePinControl";
+import { scorecardIdentityCellProps } from "@/lib/scorecardIdentityCell";
+import { type ScorecardFreezeTier } from "@/lib/scorecardTableLayout";
+import { useScorecardObjectivePin } from "@/lib/useScorecardObjectivePin";
+import { useTableContainerWidth } from "@/lib/useTableContainerWidth";
+
+const objectiveTextClamp = (tier: ScorecardFreezeTier) =>
+  tier === "compact" || tier === "minimal" ? "line-clamp-3" : "";
 
 type Me = { id: string; role: string };
 type Department = { id: string; name: string };
@@ -55,8 +64,8 @@ const perspectiveLabel: Record<(typeof perspectiveOrder)[number], string> = {
 };
 const perspectiveTargetWeights: Record<(typeof perspectiveOrder)[number], number> = {
   Financial: 15,
-  Customer: 20,
-  InternalProcess: 55,
+  Customer: 15,
+  InternalProcess: 60,
   LearningAndGrowth: 10
 };
 
@@ -78,6 +87,10 @@ export default function DepartmentScorecardsPage() {
   const [kpis, setKpis] = useState<DepartmentKpi[]>([]);
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   const [objectiveDetailsRow, setObjectiveDetailsRow] = useState<DepartmentKpi | null>(null);
+  const { containerWidth, attachTableContainerRef } = useTableContainerWidth();
+  const { pinObjectives, setPinObjectives, freezeTier, freezeTierMessage } = useScorecardObjectivePin({
+    containerWidth
+  });
   const [responsibilityDetailsRow, setResponsibilityDetailsRow] = useState<DepartmentKpi | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingKpis, setLoadingKpis] = useState(false);
@@ -300,7 +313,23 @@ export default function DepartmentScorecardsPage() {
         <CascadeHelpCallout variant="plan" />
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <SectionJumpNav
+        sections={[
+          { id: "dept-plan-filters", label: "Filters" },
+          { id: "dept-plan-summary", label: "Summary" },
+          { id: "dept-plan-weights", label: "Weights" },
+          ...(kpis.length > 0
+            ? [{ id: "dept-plan-kpi-lines", label: "KPI lines", badge: String(kpis.length) }]
+            : [])
+        ]}
+        accent="plan"
+      />
+
+      <section
+        id="dept-plan-filters"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <h2 className="text-lg font-semibold text-slate-900">Filters</h2>
         <p className="mt-1 text-sm text-slate-600">
           Choose a department and fiscal year to view applicable KPI lines.
@@ -340,7 +369,11 @@ export default function DepartmentScorecardsPage() {
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section
+        id="dept-plan-summary"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <h2 className="text-lg font-semibold text-slate-900">Department Summary</h2>
         <div className="mt-3 grid gap-3 sm:grid-cols-4">
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -358,7 +391,11 @@ export default function DepartmentScorecardsPage() {
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section
+        id="dept-plan-weights"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <h2 className="text-lg font-semibold text-slate-900">Perspective Weight Distribution</h2>
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {perspectiveDistributionCards.map((item) => (
@@ -372,31 +409,64 @@ export default function DepartmentScorecardsPage() {
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <section
+        id="dept-plan-kpi-lines"
+        className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        tabIndex={-1}
+      >
         <h2 className="text-lg font-semibold text-slate-900">KPI Lines by Perspective</h2>
         {error ? <p className="mt-2 text-sm text-rose-700">{error}</p> : null}
         {loadingKpis ? <p className="mt-2 text-sm text-slate-600">Loading KPI lines...</p> : null}
         {!loadingKpis && kpis.length === 0 ? (
           <p className="mt-2 text-sm text-slate-600">No KPI lines found for this department and fiscal year.</p>
         ) : null}
-        <div className="mt-4 space-y-4">
+        <div className="mt-4">
+          <ScorecardObjectivePinControl
+            pinned={pinObjectives}
+            onPinnedChange={setPinObjectives}
+            freezeTierMessage={freezeTierMessage}
+          />
+        </div>
+        <div ref={attachTableContainerRef} className="mt-4 space-y-4">
           {perspectiveOrder.map((perspective) => {
             const items = groupedByPerspective.get(perspective) ?? [];
             if (items.length === 0) return null;
             return (
               <article key={perspective} className="overflow-hidden rounded-lg border border-slate-200">
-                <header className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2">
+                <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
                   <h3 className="font-semibold text-slate-900">{perspectiveLabel[perspective]}</h3>
-                  <span className="text-xs text-slate-600">{items.length} line(s)</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-slate-600">{items.length} line(s)</span>
+                    <ScorecardObjectivePinControl
+                      variant="button"
+                      pinned={pinObjectives}
+                      onPinnedChange={setPinObjectives}
+                    />
+                  </div>
                 </header>
-                <div className="overflow-x-auto">
+                <div
+                  className="overflow-x-auto"
+                  tabIndex={0}
+                  role="region"
+                  aria-label={`${perspectiveLabel[perspective]} KPI lines`}
+                >
                   <table className="w-full min-w-[1050px] table-fixed break-words text-left text-sm">
-                    <thead className="bg-slate-50">
+                    <thead className="sticky top-0 z-20 bg-slate-50">
                       <tr>
-                        <th className="w-12 p-2 text-left align-top">No.</th>
-                        <th className="w-16 p-2 text-left align-top">SR No.</th>
-                        <th className="w-40 p-2 text-left align-top">Strategic Objective</th>
-                        <th className="p-2 text-left align-top">Specific objective/Performance Indicator</th>
+                        <th scope="col" className="w-12 p-2 text-left align-top">No.</th>
+                        <th scope="col" className="w-16 p-2 text-left align-top">SR No.</th>
+                        <th
+                          scope="col"
+                          {...scorecardIdentityCellProps(2, freezeTier, { isHeader: true, background: "bg-slate-50" })}
+                        >
+                          Strategic Objective
+                        </th>
+                        <th
+                          scope="col"
+                          {...scorecardIdentityCellProps(3, freezeTier, { isHeader: true, background: "bg-slate-50" })}
+                        >
+                          Specific objective/Performance Indicator
+                        </th>
                         <th className="w-20 whitespace-nowrap p-2 text-left align-top">Weight</th>
                         <th className="w-24 p-2 text-left align-top">Measure</th>
                         <th className="w-20 p-2 text-left align-top">Target Output</th>
@@ -421,16 +491,20 @@ export default function DepartmentScorecardsPage() {
                             <tr className="border-t border-slate-100 align-top">
                               <td className="p-2 font-semibold text-slate-900">{kpi.no}</td>
                               <td className="p-2">{kpi.srNo || "—"}</td>
-                              <td className="p-2">
+                              <td {...scorecardIdentityCellProps(2, freezeTier, { background: "bg-white" })}>
                                 <button
                                   type="button"
-                                  className="text-left text-indigo-700 underline hover:text-indigo-900"
+                                  className={`text-left text-indigo-700 underline hover:text-indigo-900 ${objectiveTextClamp(freezeTier)}`}
                                   onClick={() => setObjectiveDetailsRow(kpi)}
                                 >
                                   {kpi.strategicObjective || "Not specified"}
                                 </button>
                               </td>
-                              <td className="p-2">{kpi.specificObjective || kpi.title}</td>
+                              <td {...scorecardIdentityCellProps(3, freezeTier, { background: "bg-white" })}>
+                                <span className={`block break-words ${objectiveTextClamp(freezeTier)}`}>
+                                  {kpi.specificObjective || kpi.title}
+                                </span>
+                              </td>
                               <td className="p-2">
                                 <span className="font-medium text-slate-900">
                                   {(redistributedWeightByKpiId[kpi.id] ?? 0).toFixed(2)}

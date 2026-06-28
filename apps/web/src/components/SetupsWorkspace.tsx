@@ -1243,10 +1243,45 @@ function UserFormModal({
   const [password, setPassword] = useState("");
   const [departmentId, setDepartmentId] = useState<string>(user?.departmentId ?? "");
   const [reportingManagerUserId, setReportingManagerUserId] = useState<string>(
-    user?.reportingManagerUserId ?? ""
+    user?.reportingManagerUserId ?? user?.reportingManager?.id ?? ""
   );
   const [tier, setTier] = useState<string>(user?.staffScorecardTier ?? "Normal");
   const [isActive, setIsActive] = useState(user?.isActive !== false);
+
+  useEffect(() => {
+    setReportingManagerUserId(user?.reportingManagerUserId ?? user?.reportingManager?.id ?? "");
+  }, [user?.id, user?.reportingManagerUserId, user?.reportingManager?.id]);
+
+  const reportingManagerOptions = useMemo(() => {
+    const candidates = users.filter((u) => u.id !== user?.id);
+    const assignedId = user?.reportingManagerUserId ?? user?.reportingManager?.id;
+    if (assignedId && user?.reportingManager && !candidates.some((u) => u.id === assignedId)) {
+      return [
+        ...candidates,
+        {
+          id: assignedId,
+          name: user.reportingManager.name,
+          email: "",
+          roleId: "",
+          role: "",
+          staffScorecardTier: null,
+          isActive: true,
+          departmentId: null,
+          department: null,
+          reportingManagerUserId: null,
+          reportingManager: null
+        }
+      ];
+    }
+    return candidates;
+  }, [user?.id, user?.reportingManager, user?.reportingManagerUserId, users]);
+
+  const assignedReportingManagerName = useMemo(() => {
+    const assignedId = reportingManagerUserId || user?.reportingManagerUserId || user?.reportingManager?.id;
+    if (!assignedId) return null;
+    if (user?.reportingManager?.id === assignedId) return user.reportingManager.name;
+    return users.find((u) => u.id === assignedId)?.name ?? user?.reportingManager?.name ?? null;
+  }, [reportingManagerUserId, user?.reportingManager, user?.reportingManagerUserId, users]);
 
   useEffect(() => {
     if (sortedRoles.length === 0) return;
@@ -1328,20 +1363,24 @@ function UserFormModal({
         </label>
         <label className={labelClass}>
           Reporting manager
+          {assignedReportingManagerName ? (
+            <p className="mb-2 rounded-md border border-indigo-100 bg-indigo-50 px-3 py-2 text-sm text-indigo-950">
+              <span className="font-medium">Currently assigned:</span> {assignedReportingManagerName}
+            </p>
+          ) : null}
           <select
             className={inputClass}
             value={reportingManagerUserId}
             onChange={(e) => setReportingManagerUserId(e.target.value)}
           >
             <option value="">None</option>
-            {users
-              .filter((u) => u.id !== user?.id)
-              .map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                  {u.department?.name ? ` · ${u.department.name}` : ""}
-                </option>
-              ))}
+            {reportingManagerOptions.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name}
+                {u.department?.name ? ` · ${u.department.name}` : ""}
+                {u.isActive === false ? " (inactive)" : ""}
+              </option>
+            ))}
           </select>
           <span className="mt-1 block text-xs text-slate-500">
             Manager workspace scopes to direct reports on this line.

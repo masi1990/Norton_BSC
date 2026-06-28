@@ -3,11 +3,25 @@
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
-import { apiJson, ApiRequestError } from "@/lib/api";
+import { IndividualPerformancePeriodTabs } from "@/components/IndividualPerformancePeriodTabs";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
+import { VersionConflictBanner } from "@/components/VersionConflictBanner";
 import {
-  type EvidenceArtifact,
-  type NarrativeEntry
-} from "@/components/EvidenceModal";
+  achieveForReviewView,
+  diffAchieveForReviewView,
+  diffWeightedForReviewView,
+  quartersForReviewView,
+  REVIEW_PERIOD_TABS,
+  reviewFields,
+  reviewViewLabel,
+  type ReviewPerformanceFields,
+  type ReviewPerformanceView,
+  type ReviewQuarterKey,
+  weightedForReviewView
+} from "@/lib/reviewPerformanceView";
+import { tabPanelProps } from "@/lib/accessibleTabs";
+import { apiJson, ApiRequestError } from "@/lib/api";
+import { EvidenceViewSection } from "@/components/EvidenceViewSection";
 import {
   achievementPercentClass,
   deriveAchievementStatus,
@@ -15,8 +29,8 @@ import {
 } from "@/lib/kri";
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
-type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
-type PerformanceView = QuarterKey | "cumulative";
+type QuarterKey = ReviewQuarterKey;
+type PerformanceView = ReviewPerformanceView;
 
 type Fy = { id: string; year: number; isActive?: boolean };
 
@@ -106,12 +120,6 @@ type KpiGroup = {
   employees: ModerationItem[];
 };
 
-type EvidenceBundle = {
-  kpiTitle: string;
-  artifacts: EvidenceArtifact[];
-  narratives?: NarrativeEntry[];
-};
-
 const MONTH_KEYS = [
   "month1", "month2", "month3", "month4", "month5", "month6",
   "month7", "month8", "month9", "month10", "month11", "month12"
@@ -165,14 +173,6 @@ const PERSPECTIVE_STYLES: Record<
   }
 };
 
-const QUARTER_TABS: Array<{ key: PerformanceView; label: string; hint?: string }> = [
-  { key: "Q1", label: "Q1", hint: "M1–3" },
-  { key: "Q2", label: "Q2", hint: "M4–6" },
-  { key: "Q3", label: "Q3", hint: "M7–9" },
-  { key: "Q4", label: "Q4", hint: "M10–12" },
-  { key: "cumulative", label: "Cumulative" }
-];
-
 const QUARTER_MONTH_INDEXES: Record<QuarterKey, number[]> = {
   Q1: [0, 1, 2],
   Q2: [3, 4, 5],
@@ -181,7 +181,7 @@ const QUARTER_MONTH_INDEXES: Record<QuarterKey, number[]> = {
 };
 
 const STATUS_FILTER_OPTIONS = ["Draft", "Submitted", "Moderated", "Approved", "Locked"] as const;
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 5;
 
 const fmt = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "—");
 
@@ -191,25 +191,11 @@ const fmtDiff = (value: number) => {
   return `${sign}${value.toFixed(2)}`;
 };
 
-const achieveFor = (item: ModerationItem, view: PerformanceView): number => {
-  switch (view) {
-    case "Q1": return item.q1Achieve;
-    case "Q2": return item.q2Achieve;
-    case "Q3": return item.q3Achieve;
-    case "Q4": return item.q4Achieve;
-    case "cumulative": return item.cumulativeAchieve;
-  }
-};
+const achieveFor = (item: ModerationItem, view: PerformanceView): number =>
+  achieveForReviewView(item, view);
 
-const weightedFor = (item: ModerationItem, view: PerformanceView): number => {
-  switch (view) {
-    case "Q1": return item.q1Weighted;
-    case "Q2": return item.q2Weighted;
-    case "Q3": return item.q3Weighted;
-    case "Q4": return item.q4Weighted;
-    case "cumulative": return item.cumulativeWeighted;
-  }
-};
+const weightedFor = (item: ModerationItem, view: PerformanceView): number =>
+  weightedForReviewView(item, view);
 
 const selfTotalFor = (item: ModerationItem, quarter: QuarterKey) => {
   switch (quarter) {
@@ -295,52 +281,6 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-function EvidenceSection({ scorecardId }: { scorecardId: string }) {
-  const [open, setOpen] = useState(false);
-  const [bundle, setBundle] = useState<EvidenceBundle | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const toggle = async () => {
-    const next = !open;
-    setOpen(next);
-    if (!next || bundle || loading) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiJson<EvidenceBundle>(`/api/scorecards/${scorecardId}/evidence`);
-      setBundle(data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load evidence");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div>
-      <button
-        type="button"
-        onClick={() => void toggle()}
-        className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 hover:text-slate-700"
-        aria-expanded={open}
-      >
-        <Chevron open={open} />
-        Evidence
-      </button>
-      {open ? (
-        <div className="mt-2 space-y-2">
-          {loading ? <p className="text-xs text-slate-500">Loading evidence…</p> : null}
-          {error ? <p className="text-xs text-rose-600">{error}</p> : null}
-          {bundle && bundle.artifacts.length === 0 && !bundle.narratives?.length ? (
-            <p className="text-xs text-slate-500">No evidence uploaded yet.</p>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function ModerationPerformanceTable({
   item,
   view,
@@ -356,15 +296,23 @@ function ModerationPerformanceTable({
   canEdit: boolean;
   inputsDisabled?: boolean;
 }) {
-  const quarters: QuarterKey[] = view === "cumulative" ? ["Q1", "Q2", "Q3", "Q4"] : [view];
-  const diffAchieve =
-    view === "cumulative"
-      ? item.difference.cumulativeAchieve
-      : item.difference[`${view.toLowerCase()}Achieve` as "q1Achieve"];
-  const diffWeighted =
-    view === "cumulative"
-      ? item.difference.cumulativeWeighted
-      : item.difference[`${view.toLowerCase()}Weighted` as "q1Weighted"];
+  const quarters = quartersForReviewView(view);
+  const moderatedFields: ReviewPerformanceFields = {
+    weight: item.weight,
+    q1Achieve: item.q1Achieve,
+    q2Achieve: item.q2Achieve,
+    q3Achieve: item.q3Achieve,
+    q4Achieve: item.q4Achieve,
+    q1Weighted: item.q1Weighted,
+    q2Weighted: item.q2Weighted,
+    q3Weighted: item.q3Weighted,
+    q4Weighted: item.q4Weighted,
+    cumulativeAchieve: item.cumulativeAchieve,
+    cumulativeWeighted: item.cumulativeWeighted
+  };
+  const diffAchieve = diffAchieveForReviewView(moderatedFields, item.self, view);
+  const diffWeighted = diffWeightedForReviewView(moderatedFields, item.self, view);
+  const selfFields = reviewFields(item.self, item.weight);
 
   return (
     <div className="overflow-x-auto">
@@ -386,9 +334,7 @@ function ModerationPerformanceTable({
                 {q} total
               </th>
             ))}
-            <th className="py-1 pr-3 font-medium">
-              {view === "cumulative" ? "Cumulative" : view} achievement
-            </th>
+            <th className="py-1 pr-3 font-medium">{reviewViewLabel(view)} achievement</th>
             <th className="py-1 font-medium">Weighted</th>
           </tr>
         </thead>
@@ -410,26 +356,11 @@ function ModerationPerformanceTable({
               </td>
             ))}
             <td className="py-2 pr-3 tabular-nums">
-              <span
-                className={achievementPercentClass(
-                  view === "cumulative" ? item.self.cumulativeAchieve : item.self[`${view.toLowerCase()}Achieve` as "q1Achieve"]
-                )}
-              >
-                {fmt(
-                  view === "cumulative"
-                    ? item.self.cumulativeAchieve
-                    : item.self[`${view.toLowerCase()}Achieve` as "q1Achieve"]
-                )}
-                %
+              <span className={achievementPercentClass(achieveForReviewView(selfFields, view))}>
+                {fmt(achieveForReviewView(selfFields, view))}%
               </span>
             </td>
-            <td className="py-2 tabular-nums font-medium">
-              {fmt(
-                view === "cumulative"
-                  ? item.self.cumulativeWeighted
-                  : item.self[`${view.toLowerCase()}Weighted` as "q1Weighted"]
-              )}
-            </td>
+            <td className="py-2 tabular-nums font-medium">{fmt(weightedForReviewView(selfFields, view))}</td>
           </tr>
           <tr className="border-t border-amber-200 bg-amber-50/60 text-slate-900">
             <td className="py-2 pr-3 font-semibold text-amber-900">Moderated</td>
@@ -482,11 +413,13 @@ function ModerationPerformanceTable({
 function ModerationDetail({
   item,
   view,
-  onSaved
+  onSaved,
+  onVersionConflict
 }: {
   item: ModerationItem;
   view: PerformanceView;
   onSaved: () => void;
+  onVersionConflict?: (label: string) => void;
 }) {
   const [draftMonths, setDraftMonths] = useState<string[]>(() =>
     item.moderated.months.map((value) => String(value))
@@ -535,8 +468,12 @@ function ModerationDetail({
       setMessage(options?.copyFromSelf ? "Moderated values copied from self-evaluation and saved." : "Moderated performance saved.");
       onSaved();
     } catch (e) {
-      if (e instanceof ApiRequestError && e.code === "VERSION_CONFLICT") {
-        setError("This scorecard was updated elsewhere. Reload moderation data and try again.");
+      const isConflict =
+        e instanceof ApiRequestError && (e.code === "VERSION_CONFLICT" || e.status === 409);
+      if (isConflict) {
+        onVersionConflict?.(`${item.userName} · ${item.kpiTitle}`);
+        onSaved();
+        setError("This scorecard was updated elsewhere — latest values loaded. Review your edits and save again.");
       } else {
         setError(e instanceof Error ? e.message : "Save failed");
       }
@@ -579,7 +516,12 @@ function ModerationDetail({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h4 className="text-sm font-semibold text-slate-900">
-              {view === "cumulative" ? "All months" : `${view} months`} — self-evaluated vs moderated
+              {view === "cumulative"
+                ? "All months"
+                : view === "halfYear"
+                  ? "Half-year months (M1–6)"
+                  : `${view} months`}{" "}
+              — self-evaluated vs moderated
             </h4>
             <p className="mt-1 text-xs text-slate-600">
               Target and weight are unchanged. Self-evaluated values are read-only; enter moderated monthly
@@ -638,7 +580,7 @@ function ModerationDetail({
             type="button"
             disabled={saving}
             onClick={() => void save(sameAsSelf ? { copyFromSelf: true } : undefined)}
-            className="rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-900 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="border-2 border-amber-600 bg-amber-50 px-3 py-1.5 text-sm font-medium text-amber-950 hover:bg-amber-100 disabled:opacity-50"
           >
             {saving ? "Saving…" : "Save moderated"}
           </button>
@@ -664,7 +606,7 @@ function ModerationDetail({
       {error ? <p className="text-xs text-rose-700">{error}</p> : null}
       {message ? <p className="text-xs text-emerald-700">{message}</p> : null}
 
-      <EvidenceSection scorecardId={item.scorecardId} />
+      <EvidenceViewSection scorecardId={item.scorecardId} />
 
       {finalizeOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
@@ -707,7 +649,8 @@ function EmployeeRow({
   selected,
   onToggleSelect,
   onToggleDetails,
-  onSaved
+  onSaved,
+  onVersionConflict
 }: {
   item: ModerationItem;
   view: PerformanceView;
@@ -716,12 +659,12 @@ function EmployeeRow({
   onToggleSelect: (scorecardId: string) => void;
   onToggleDetails: (scorecardId: string) => void;
   onSaved: () => void;
+  onVersionConflict?: (label: string) => void;
 }) {
   const achieve = achieveFor(item, view);
   const weighted = weightedFor(item, view);
   const kri = kriFor(item, view);
-  const selfAchieve =
-    view === "cumulative" ? item.self.cumulativeAchieve : item.self[`${view.toLowerCase()}Achieve` as "q1Achieve"];
+  const selfAchieve = achieveForReviewView(reviewFields(item.self, item.weight), view);
   const hasDiff = Math.abs(achieve - selfAchieve) >= 0.05;
   const selectable = isBulkSelectable(item);
 
@@ -778,7 +721,12 @@ function EmployeeRow({
       {expanded ? (
         <tr className="border-t border-slate-100/80 bg-white/40">
           <td colSpan={8} className="px-4 py-3">
-            <ModerationDetail item={item} view={view} onSaved={onSaved} />
+            <ModerationDetail
+              item={item}
+              view={view}
+              onSaved={onSaved}
+              onVersionConflict={onVersionConflict}
+            />
           </td>
         </tr>
       ) : null}
@@ -795,7 +743,8 @@ function KpiGroupCard({
   selectedIds,
   onToggleSelect,
   onToggleDetails,
-  onSaved
+  onSaved,
+  onVersionConflict
 }: {
   group: KpiGroup;
   view: PerformanceView;
@@ -806,6 +755,7 @@ function KpiGroupCard({
   onToggleSelect: (scorecardId: string) => void;
   onToggleDetails: (scorecardId: string) => void;
   onSaved: () => void;
+  onVersionConflict?: (label: string) => void;
 }) {
   const employees = group.employees;
   const count = employees.length;
@@ -880,6 +830,7 @@ function KpiGroupCard({
                   onToggleSelect={onToggleSelect}
                   onToggleDetails={onToggleDetails}
                   onSaved={onSaved}
+                  onVersionConflict={onVersionConflict}
                 />
               ))}
             </tbody>
@@ -913,6 +864,13 @@ export default function ModerationPortalPage() {
   const [bulkRationale, setBulkRationale] = useState("");
   const [bulkWorking, setBulkWorking] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
+  const [versionConflict, setVersionConflict] = useState<{ labels: string[] } | null>(null);
+
+  const reportVersionConflict = useCallback((label: string) => {
+    setVersionConflict((prev) => ({
+      labels: [...new Set([...(prev?.labels ?? []), label])]
+    }));
+  }, []);
 
   const loadOverview = useCallback(async (fiscalYearId: string, options?: { silent?: boolean }) => {
     if (!fiscalYearId) return;
@@ -1127,7 +1085,22 @@ export default function ModerationPortalPage() {
       clearSelection();
       await refreshOverview();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Bulk save failed");
+      const isConflict =
+        e instanceof ApiRequestError && (e.code === "VERSION_CONFLICT" || e.status === 409);
+      if (isConflict) {
+        await refreshOverview();
+        setVersionConflict((prev) => ({
+          labels: [
+            ...new Set([
+              ...(prev?.labels ?? []),
+              ...selectedItems.map((item) => `${item.userName} · ${item.kpiTitle}`)
+            ])
+          ]
+        }));
+        setErr("One or more scorecards were updated elsewhere — latest values loaded. Review and try again.");
+      } else {
+        setErr(e instanceof Error ? e.message : "Bulk save failed");
+      }
     } finally {
       setBulkWorking(false);
     }
@@ -1168,7 +1141,7 @@ export default function ModerationPortalPage() {
     resetPaging();
   };
 
-  const viewLabel = view === "cumulative" ? "cumulative" : view;
+  const viewLabel = reviewViewLabel(view);
 
   return (
     <div className="space-y-6">
@@ -1182,9 +1155,33 @@ export default function ModerationPortalPage() {
         </p>
       </header>
 
+      {versionConflict ? (
+        <VersionConflictBanner
+          lineLabels={versionConflict.labels}
+          message="One or more scorecards were updated elsewhere while you were editing. Latest values were loaded — review your changes and save again."
+          onDismiss={() => setVersionConflict(null)}
+          onReload={() => {
+            setVersionConflict(null);
+            void loadOverview(fyId);
+          }}
+        />
+      ) : null}
+
+      <SectionJumpNav
+        sections={[
+          { id: "moderation-filters", label: "Filters" },
+          { id: "moderation-queue", label: "Queue", badge: String(filteredItems.length) }
+        ]}
+        accent="check"
+      />
+
       <CascadeHelpCallout variant="check" className="mt-0" />
 
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <section
+        id="moderation-filters"
+        className="scroll-mt-24 space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+        tabIndex={-1}
+      >
         <div className="flex flex-wrap items-end gap-4">
           <label className="block text-sm">
             <span className="font-medium text-slate-700">Fiscal year</span>
@@ -1205,28 +1202,20 @@ export default function ModerationPortalPage() {
             </select>
           </label>
 
-          <div className="flex-1">
-            <span className="text-sm font-medium text-slate-700">Performance period</span>
-            <div className="mt-1 flex flex-wrap gap-2">
-              {QUARTER_TABS.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => {
-                    setView(tab.key);
-                    resetPaging();
-                  }}
-                  className={
-                    view === tab.key
-                      ? "rounded-md bg-amber-800 px-3 py-1.5 text-sm font-medium text-white"
-                      : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
-                  }
-                >
-                  {tab.label}
-                  {tab.hint ? <span className="ml-1 text-xs opacity-80">({tab.hint})</span> : null}
-                </button>
-              ))}
-            </div>
+          <div className="w-full flex-1">
+            <IndividualPerformancePeriodTabs
+              tabs={REVIEW_PERIOD_TABS}
+              active={view}
+              onChange={(next) => {
+                if (next === "all") return;
+                setView(next);
+                resetPaging();
+              }}
+              accent="amber"
+              idPrefix="moderation-period"
+              panelId="moderation-queue"
+              showPanel={false}
+            />
           </div>
 
           <div className="text-right text-sm text-slate-600">
@@ -1429,7 +1418,7 @@ export default function ModerationPortalPage() {
       ) : null}
 
       {!loading && overview && pageSections.length > 0 ? (
-        <div className="space-y-5">
+        <div className="scroll-mt-24 space-y-5" {...tabPanelProps("moderation-period", view, "moderation-queue")}>
           {pageSections.map((section, sectionIdx) => {
             const style = PERSPECTIVE_STYLES[section.perspective];
             return (
@@ -1464,6 +1453,7 @@ export default function ModerationPortalPage() {
                       onToggleSelect={toggleSelect}
                       onToggleDetails={(id) => openDetails(id, group)}
                       onSaved={() => void refreshOverview()}
+                      onVersionConflict={reportVersionConflict}
                     />
                   ))}
                 </div>

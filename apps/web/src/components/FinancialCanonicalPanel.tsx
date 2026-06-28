@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
+import { ListPanel } from "@/components/ListPanel";
 
 type FinancialCanonicalReport = {
   fiscalYearId: string;
@@ -102,13 +103,16 @@ export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props)
               </p>
             </div>
           </div>
-          {report.lines.length > 0 ? (
-            <ul className="mt-4 space-y-2 text-sm">
-              {report.lines.slice(0, 5).map((line) => (
-                <li
-                  key={line.corporateKpiId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2"
-                >
+          <div className="mt-4">
+            <ListPanel
+              items={report.lines}
+              accent="do"
+              searchPlaceholder="Search KPI line title…"
+              filterItem={(line, q) => line.title.toLowerCase().includes(q)}
+              getItemKey={(line) => line.corporateKpiId}
+              emptyMessage="No canonical financial KPI lines for this fiscal year yet."
+              renderItem={(line) => (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm">
                   <span className="font-medium text-slate-900">{line.title}</span>
                   <span className="text-xs tabular-nums text-slate-600">
                     {line.fiscalYearTotal.toLocaleString(undefined, { maximumFractionDigits: 0 })} /{" "}
@@ -116,12 +120,10 @@ export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props)
                     {line.measure}
                     {line.initiativeCount > 0 ? ` · ${line.initiativeCount} lines` : ""}
                   </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-3 text-sm text-slate-600">No canonical financial KPI lines for this fiscal year yet.</p>
-          )}
+                </div>
+              )}
+            />
+          </div>
         </>
       ) : null}
     </section>

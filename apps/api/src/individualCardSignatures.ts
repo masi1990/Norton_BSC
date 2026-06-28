@@ -1,12 +1,16 @@
-import type { IndividualCardSignatureStatus, Prisma } from "#prisma";
+import type { IndividualCardSignatureStatus, Prisma, ScorecardSignatureScope } from "#prisma";
 import { prisma } from "./prisma.js";
 import { normalizeRoleName } from "./auth.js";
 import { isUserActiveForProcessing } from "./userAccount.js";
+import { reviewPhaseFromSignatureScope, signatureScopeLabel } from "./signatureScope.js";
 
 export type IndividualCardSignatureDto = {
   id: string;
   userId: string;
   fiscalYearId: string;
+  signatureScope: ScorecardSignatureScope;
+  signatureScopeLabel: string;
+  reviewPhase: "MidYear" | "YearEnd" | null;
   status: IndividualCardSignatureStatus;
   employeeSignedAt: string | null;
   employeeSignedName: string | null;
@@ -118,6 +122,9 @@ export const serializeIndividualCardSignature = (
     id: row.id,
     userId: row.userId,
     fiscalYearId: row.fiscalYearId,
+    signatureScope: row.signatureScope,
+    signatureScopeLabel: signatureScopeLabel(row.signatureScope),
+    reviewPhase: reviewPhaseFromSignatureScope(row.signatureScope),
     status: row.status,
     employeeSignedAt: row.employeeSignedAt?.toISOString() ?? null,
     employeeSignedName: row.employeeSignedName,
@@ -175,10 +182,11 @@ export const serializeIndividualCardSignature = (
 
 export const loadIndividualCardSignature = async (
   userId: string,
-  fiscalYearId: string
+  fiscalYearId: string,
+  signatureScope: ScorecardSignatureScope = "Plan"
 ): Promise<IndividualCardSignatureWithRelations | null> =>
   prisma.individualCardSignature.findUnique({
-    where: { userId_fiscalYearId: { userId, fiscalYearId } },
+    where: { userId_fiscalYearId_signatureScope: { userId, fiscalYearId, signatureScope } },
     include: signatureInclude
   });
 
@@ -193,9 +201,10 @@ export const loadIndividualCardSignatureById = async (
 /** Clears employee/manager/CEO sign-off so the owner can edit weights and sign again. */
 export const resetIndividualCardSignatureForResubmit = async (
   userId: string,
-  fiscalYearId: string
+  fiscalYearId: string,
+  signatureScope: ScorecardSignatureScope = "Plan"
 ): Promise<IndividualCardSignatureWithRelations | null> => {
-  const existing = await loadIndividualCardSignature(userId, fiscalYearId);
+  const existing = await loadIndividualCardSignature(userId, fiscalYearId, signatureScope);
   if (!existing || existing.status === "PendingEmployee") {
     return existing;
   }
@@ -285,7 +294,8 @@ export const clearAmendmentCycleFields = () => ({
 
 export const listIndividualCardSignaturesForReview = async (
   fiscalYearId: string,
-  viewerRole: string
+  viewerRole: string,
+  signatureScope?: ScorecardSignatureScope
 ): Promise<IndividualCardSignatureWithRelations[]> => {
   const normalized = normalizeRoleName(viewerRole);
   const statuses: IndividualCardSignatureStatus[] =
@@ -296,10 +306,11 @@ export const listIndividualCardSignaturesForReview = async (
   return prisma.individualCardSignature.findMany({
     where: {
       fiscalYearId,
+      signatureScope: signatureScope ?? { in: ["Plan", "MidYearModerated", "YearEndModerated"] },
       status: { in: statuses }
     },
     include: signatureInclude,
-    orderBy: [{ status: "asc" }, { employeeSignedAt: "desc" }]
+    orderBy: [{ signatureScope: "asc" }, { status: "asc" }, { employeeSignedAt: "desc" }]
   });
 };
 

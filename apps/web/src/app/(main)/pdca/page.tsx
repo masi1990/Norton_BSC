@@ -13,7 +13,7 @@ const PDCA_STAGE_LINKS = [
       { href: "/pdca", label: "PDCA Cycle", lens: "Corporate" as const },
       { href: "/setup", label: "Setup hub", lens: "Corporate" as const },
       { href: "/corporate-scorecard", label: "Corporate Strategy Hierarchy", lens: "Corporate" as const },
-      { href: "/corporate-scorecard/kpis", label: "Corporate Card", lens: "Corporate" as const },
+      { href: "/corporate-scorecard/kpis", label: "Corporate Card (all KPIs)", lens: "Corporate" as const },
       { href: "/department-scorecards", label: "Department Card", lens: "Departmental" as const },
       { href: "/individual-scorecard", label: "Individual Card", lens: "Individual" as const },
       { href: "/individual-card-approvals", label: "Card approvals", lens: "Individual" as const }
@@ -37,7 +37,9 @@ const PDCA_STAGE_LINKS = [
     links: [
       { href: "/dashboard", label: "Performance dashboard", lens: "Corporate" as const },
       { href: "/standards/pipeline", label: "Standards pipeline", lens: "Corporate" as const },
+      { href: "/corporate-scorecard/performance", label: "Corporate Scorecard", lens: "Corporate" as const },
       { href: "/staff/check", label: "Individual moderated scorecard", lens: "Individual" as const },
+      { href: "/corporate-card-approvals", label: "Corporate card approvals", lens: "Corporate" as const },
       { href: "/moderation", label: "Moderation", lens: "Departmental" as const },
       { href: "/notifications", label: "Notifications", lens: "Corporate" as const }
     ]
@@ -47,6 +49,7 @@ const PDCA_STAGE_LINKS = [
     tone: "border-emerald-200 bg-emerald-50 text-emerald-950",
     description: "Apply governance and strategic adjustments — executive decisions loop back into Plan.",
     links: [
+      { href: "/corporate-scorecard/performance", label: "CEO-approved corporate scorecard (Act)", lens: "Corporate" as const },
       { href: "/staff/act", label: "CEO-adopted scorecard (Act)", lens: "Individual" as const },
       { href: "/executive", label: "Executive decisions (Act)", lens: "Corporate" as const }
     ]
@@ -83,7 +86,7 @@ export default function PdcaPage() {
                   <Link
                     key={`${stage.stage}-${item.label}`}
                     href={item.href}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-current/30 bg-white/80 px-3 py-1.5 text-xs font-semibold hover:bg-white"
+                    className="inline-flex items-center gap-1.5 rounded-md border-2 border-current/40 bg-white/90 px-3 py-1.5 text-xs font-semibold hover:bg-white"
                   >
                     {item.label}
                     <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${lensClass[item.lens]}`}>

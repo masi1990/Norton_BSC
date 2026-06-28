@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { apiJson } from "@/lib/api";
+import { SectionJumpNav } from "@/components/SectionJumpNav";
+import { ListPanel } from "@/components/ListPanel";
+import { portalChipClass } from "@/lib/portalButtonStyles";
 
 export type AppNotificationType =
   | "ReviewSubmitted"
@@ -237,6 +240,8 @@ export function NotificationsList({
   const [items, setItems] = useState<AppNotification[] | null>(null);
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [stageFilter, setStageFilter] = useState<"all" | NotificationStage>("all");
+  const [searchDraft, setSearchDraft] = useState("");
+  const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -289,28 +294,51 @@ export function NotificationsList({
   };
 
   const unreadCount = items?.filter((item) => !item.readAt).length ?? 0;
-  const visibleItems =
+  const stageFiltered =
     items?.filter((item) => (stageFilter === "all" ? true : item.stage === stageFilter)) ?? null;
+  const visibleItems = useMemo(() => {
+    if (!stageFiltered) return null;
+    const q = search.trim().toLowerCase();
+    if (!q) return stageFiltered;
+    return stageFiltered.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.message.toLowerCase().includes(q) ||
+        (item.actorName?.toLowerCase().includes(q) ?? false) ||
+        (item.kpiTitle?.toLowerCase().includes(q) ?? false)
+    );
+  }, [stageFiltered, search]);
+
+  const applySearch = (e: FormEvent) => {
+    e.preventDefault();
+    setSearch(searchDraft);
+  };
 
   return (
     <div className={compact ? "space-y-3" : "space-y-4"}>
+      {!compact ? (
+        <SectionJumpNav
+          accent="check"
+          sections={[
+            { id: "notifications-filters", label: "Filters" },
+            { id: "notifications-inbox", label: "Inbox", badge: String(visibleItems?.length ?? 0) }
+          ]}
+        />
+      ) : null}
+      <div id="notifications-filters" className={compact ? "" : "scroll-mt-24"} tabIndex={compact ? undefined : -1}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setFilter("all")}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-              filter === "all" ? "bg-slate-900 text-white" : "border border-slate-200 bg-white text-slate-700"
-            }`}
+            className={portalChipClass("check", filter === "all")}
           >
             All
           </button>
           <button
             type="button"
             onClick={() => setFilter("unread")}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-              filter === "unread" ? "bg-slate-900 text-white" : "border border-slate-200 bg-white text-slate-700"
-            }`}
+            className={portalChipClass("check", filter === "unread")}
           >
             Unread
           </button>
@@ -319,11 +347,18 @@ export function NotificationsList({
               key={stage}
               type="button"
               onClick={() => setStageFilter(stage)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+              className={portalChipClass(
+                stage === "plan"
+                  ? "plan"
+                  : stage === "do"
+                    ? "do"
+                    : stage === "check"
+                      ? "check"
+                      : stage === "act"
+                        ? "act"
+                        : "neutral",
                 stageFilter === stage
-                  ? "bg-indigo-700 text-white"
-                  : "border border-slate-200 bg-white text-slate-700"
-              }`}
+              )}
             >
               {stage === "all" ? "All stages" : STAGE_LABEL[stage]}
             </button>
@@ -340,13 +375,32 @@ export function NotificationsList({
           </button>
         ) : null}
       </div>
+      {!compact ? (
+        <form onSubmit={applySearch} className="mt-3 flex flex-wrap items-end gap-2">
+          <label className="block min-w-[12rem] flex-1 text-sm">
+            <span className="font-medium text-slate-700">Search</span>
+            <input
+              type="search"
+              className="mt-1 w-full rounded-md border-2 border-slate-300 px-3 py-2 text-sm"
+              placeholder="Title, message, actor, or KPI…"
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
+            />
+          </label>
+          <button type="submit" className="rounded-md border-2 border-amber-700 bg-amber-700 px-3 py-2 text-sm font-medium text-white">
+            Search
+          </button>
+        </form>
+      ) : null}
+      </div>
 
+      <div id={compact ? undefined : "notifications-inbox"} className={compact ? "" : "scroll-mt-24"} tabIndex={compact ? undefined : -1}>
       {error ? <p className="text-xs text-rose-600">{error}</p> : null}
       {!visibleItems ? <p className="text-sm text-slate-500">Loading notifications…</p> : null}
       {visibleItems && visibleItems.length === 0 ? (
-        <p className="text-sm text-slate-500">No notifications yet.</p>
+        <p className="text-sm text-slate-500">No notifications match your filters.</p>
       ) : null}
-      {visibleItems && visibleItems.length > 0 ? (
+      {visibleItems && visibleItems.length > 0 && compact ? (
         <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
           {visibleItems.map((item) => {
             const actionLink = notificationActionLink(item);
@@ -354,6 +408,47 @@ export function NotificationsList({
               <li
                 key={item.id}
                 className={`px-4 py-3 ${item.readAt ? "bg-white" : "bg-indigo-50/40"}`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <NotificationStagePill stage={item.stage} />
+                      <NotificationTypePill type={item.type} />
+                      {!item.readAt ? (
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
+                          New
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-sm font-medium text-slate-900">{item.title}</p>
+                    <p className="text-sm text-slate-700">{item.message}</p>
+                  </div>
+                  <span className="shrink-0 text-xs tabular-nums text-slate-400">
+                    {fmtDateTime(item.createdAt)}
+                  </span>
+                </div>
+                {actionLink ? (
+                  <Link href={actionLink.href} className="mt-2 text-xs font-medium text-indigo-700 hover:underline">
+                    {actionLink.label}
+                  </Link>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {visibleItems && visibleItems.length > 0 && !compact ? (
+        <ListPanel
+          items={visibleItems}
+          accent="check"
+          getItemKey={(item) => item.id}
+          renderItem={(item) => {
+            const actionLink = notificationActionLink(item);
+            return (
+              <div
+                className={`rounded-lg border px-4 py-3 ${
+                  item.readAt ? "border-slate-200 bg-white" : "border-indigo-200 bg-indigo-50/40"
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 space-y-1">
@@ -405,11 +500,12 @@ export function NotificationsList({
                     </button>
                   ) : null}
                 </div>
-              </li>
+              </div>
             );
-          })}
-        </ul>
+          }}
+        />
       ) : null}
+      </div>
     </div>
   );
 }

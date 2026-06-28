@@ -1,22 +1,53 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { apiJson } from "@/lib/api";
+import {
+  BSC_PERSPECTIVE_ACCENT,
+  BSC_PERSPECTIVE_LABELS,
+  BSC_PERSPECTIVE_ORDER,
+  BSC_PERSPECTIVE_SHORT_LABELS,
+  BSC_PERSPECTIVE_TARGET_WEIGHTS,
+  type BscPerspective
+} from "@/lib/bscPerspectives";
 import { achievementPercentClass, deriveAchievementStatus, kriStatusClass } from "@/lib/kri";
 import {
   groupScorecardRowsByParent,
-  paginateScorecardGroups
+  paginateScorecardGroups,
+  type ScorecardFreezeTier,
+  type ScorecardRowGroup
 } from "@/lib/scorecardTableLayout";
+import { scorecardIdentityCellProps } from "@/lib/scorecardIdentityCell";
+import { useScorecardObjectivePin } from "@/lib/useScorecardObjectivePin";
+import { useTableContainerWidth } from "@/lib/useTableContainerWidth";
 import { ScorecardKpiPager } from "@/components/ScorecardKpiPager";
+import { IndividualPerformancePeriodTabs } from "@/components/IndividualPerformancePeriodTabs";
+import { ScorecardToolbar } from "@/components/ScorecardToolbar";
+import {
+  DEFAULT_LINE_FILTERS,
+  filterScorecardRows,
+  type ScorecardLineFilterState
+} from "@/lib/scorecardLineFilters";
+import {
+  ROLLUP_PERIOD_TABS,
+  type IndividualPerformancePeriod,
+  visibleMonthsForPeriod as visibleMonthsForPerformancePeriod,
+  isQuarterPeriod as isPerformanceQuarter,
+  quadrantCardsForPhase,
+  type PerspectiveWeightedSlice
+} from "@/lib/individualPerformanceMetrics";
+import { ScorecardObjectivePinControl } from "@/components/ScorecardObjectivePinControl";
 import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadRollupScorecardPdf, type PerformanceTab as PdfPerformanceTab } from "@/lib/scorecardPdfBuilder";
 
-type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
+type Perspective = BscPerspective;
 type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
-type PerformanceTab = QuarterKey | "cumulative";
+type PerformanceTab = IndividualPerformancePeriod;
 
 type ScorecardPerformance = {
+  status?: string | null;
   month1: number;
   month2: number;
   month3: number;
@@ -81,21 +112,14 @@ export type ScorecardPerformanceGridProps = {
   fiscalYearLabel?: string;
   departmentName?: string;
   strategicPeriodLabel?: string;
+  defaultPerformanceTab?: PerformanceTab;
 };
 
-const PERSPECTIVE_ORDER: readonly Perspective[] = [
-  "Financial",
-  "Customer",
-  "InternalProcess",
-  "LearningAndGrowth"
-];
-
-const PERSP_LABEL: Record<Perspective, string> = {
-  Financial: "Financial",
-  Customer: "Customer",
-  InternalProcess: "Internal process",
-  LearningAndGrowth: "Learning & growth"
-};
+const PERSPECTIVE_ORDER = BSC_PERSPECTIVE_ORDER;
+const PERSP_LABEL = BSC_PERSPECTIVE_SHORT_LABELS;
+const PERSPECTIVE_FULL_LABEL = BSC_PERSPECTIVE_LABELS;
+const PERSPECTIVE_ACCENT = BSC_PERSPECTIVE_ACCENT;
+const PERSPECTIVE_TARGET_WEIGHTS = BSC_PERSPECTIVE_TARGET_WEIGHTS;
 
 const PERSPECTIVE_STYLES: Record<
   Perspective,
@@ -138,25 +162,63 @@ const MONTH_KEYS = [
 
 type MonthKey = (typeof MONTH_KEYS)[number];
 
-const PERFORMANCE_TABS: Array<{ key: PerformanceTab; label: string; hint?: string }> = [
-  { key: "Q1", label: "Q1", hint: "M1–3" },
-  { key: "Q2", label: "Q2", hint: "M4–6" },
-  { key: "Q3", label: "Q3", hint: "M7–9" },
-  { key: "Q4", label: "Q4", hint: "M10–12" },
-  { key: "cumulative", label: "Cumulative" }
-];
+const PERFORMANCE_TABS = ROLLUP_PERIOD_TABS;
 
-const QUARTER_MONTHS: Record<QuarterKey, MonthKey[]> = {
-  Q1: ["month1", "month2", "month3"],
-  Q2: ["month4", "month5", "month6"],
-  Q3: ["month7", "month8", "month9"],
-  Q4: ["month10", "month11", "month12"]
-};
-
-const isQuarterTab = (tab: PerformanceTab): tab is QuarterKey =>
-  tab === "Q1" || tab === "Q2" || tab === "Q3" || tab === "Q4";
+const isQuarterTab = (tab: PerformanceTab): tab is QuarterKey => isPerformanceQuarter(tab);
 
 const fmt = (value: number, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : "—");
+
+type PerspectiveAggregate = PerspectiveWeightedSlice & { weight: number };
+
+const emptyPerspectiveAggregate = (): PerspectiveAggregate => ({
+  weight: 0,
+  q1Weighted: 0,
+  q2Weighted: 0,
+  q3Weighted: 0,
+  q4Weighted: 0,
+  cumulativeWeighted: 0
+});
+
+const buildPerspectiveAggregates = (
+  rows: ScorecardGridRow[]
+): Record<Perspective, PerspectiveAggregate> => {
+  const agg: Record<Perspective, PerspectiveAggregate> = {
+    Financial: emptyPerspectiveAggregate(),
+    Customer: emptyPerspectiveAggregate(),
+    InternalProcess: emptyPerspectiveAggregate(),
+    LearningAndGrowth: emptyPerspectiveAggregate()
+  };
+  for (const row of rows) {
+    if (row.rowType !== "parent") continue;
+    const bucket = agg[row.perspective];
+    bucket.weight += Number(row.weight) || 0;
+    const perf = row.performance;
+    if (!perf) continue;
+    bucket.q1Weighted += Number(perf.q1Weighted) || 0;
+    bucket.q2Weighted += Number(perf.q2Weighted) || 0;
+    bucket.q3Weighted += Number(perf.q3Weighted) || 0;
+    bucket.q4Weighted += Number(perf.q4Weighted) || 0;
+    bucket.cumulativeWeighted += Number(perf.cumulativeWeighted) || 0;
+  }
+  return agg;
+};
+
+const sumGrandAggregate = (
+  perspectiveAggregates: Record<Perspective, PerspectiveAggregate>
+): PerspectiveAggregate =>
+  PERSPECTIVE_ORDER.reduce<PerspectiveAggregate>(
+    (total, perspective) => {
+      const row = perspectiveAggregates[perspective];
+      total.weight += row.weight;
+      total.q1Weighted += row.q1Weighted;
+      total.q2Weighted += row.q2Weighted;
+      total.q3Weighted += row.q3Weighted;
+      total.q4Weighted += row.q4Weighted;
+      total.cumulativeWeighted += row.cumulativeWeighted;
+      return total;
+    },
+    emptyPerspectiveAggregate()
+  );
 
 function lineTitle(row: ScorecardGridRow) {
   return row.initiativeTitle ? `${row.kpiTitle} — ${row.initiativeTitle}` : row.kpiTitle;
@@ -179,6 +241,351 @@ function RollupBadge({ performance }: { performance: ScorecardPerformance | null
     );
   }
   return null;
+}
+
+function PerformanceMetricCells({
+  row,
+  performanceTab,
+  visibleMonths
+}: {
+  row: ScorecardGridRow;
+  performanceTab: PerformanceTab;
+  visibleMonths: MonthKey[];
+}) {
+  const perf = row.performance;
+  const quarter = isQuarterTab(performanceTab) ? performanceTab : null;
+  const isHalfYear = performanceTab === "halfYear";
+  const total = quarter
+    ? perf?.[`${quarter.toLowerCase()}Total` as "q1Total"] ?? 0
+    : isHalfYear
+      ? (perf?.q1Total ?? 0) + (perf?.q2Total ?? 0)
+      : perf?.cumulativeTotal ?? 0;
+  const weighted = quarter
+    ? perf?.[`${quarter.toLowerCase()}Weighted` as "q1Weighted"] ?? 0
+    : isHalfYear
+      ? (perf?.q1Weighted ?? 0) + (perf?.q2Weighted ?? 0)
+      : perf?.cumulativeWeighted ?? 0;
+  const achieve = quarter
+    ? perf?.[`${quarter.toLowerCase()}Achieve` as "q1Achieve"] ?? 0
+    : isHalfYear
+      ? row.weight > 0
+        ? (weighted / row.weight) * 100
+        : 0
+      : perf?.cumulativeAchieve ?? 0;
+  const kri = deriveAchievementStatus(Number(achieve));
+
+  if (!perf) {
+    return (
+      <td
+        colSpan={performanceTab === "cumulative" ? 7 : visibleMonths.length + 4}
+        className="px-3 py-3 text-xs text-slate-400"
+      >
+        No roll-up data
+      </td>
+    );
+  }
+
+  return (
+    <>
+      {performanceTab !== "cumulative" && visibleMonths.length > 0
+        ? visibleMonths.map((key) => (
+            <td key={key} className="whitespace-nowrap px-2 py-3 text-xs tabular-nums text-slate-700">
+              {fmt(Number(perf[key]))}
+            </td>
+          ))
+        : null}
+      {performanceTab === "cumulative" ? (
+        <>
+          <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums text-slate-700">{fmt(perf.q1Weighted)}</td>
+          <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums text-slate-700">{fmt(perf.q2Weighted)}</td>
+          <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums text-slate-700">{fmt(perf.q3Weighted)}</td>
+          <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums text-slate-700">{fmt(perf.q4Weighted)}</td>
+        </>
+      ) : (
+        <td className="whitespace-nowrap px-2 py-3 text-xs font-medium tabular-nums text-slate-800">{fmt(Number(total))}</td>
+      )}
+      <td className="whitespace-nowrap px-2 py-3">
+        <span className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${kriStatusClass(kri)}`}>
+          {kri}
+        </span>
+      </td>
+      <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums">
+        <span className={achievementPercentClass(Number(achieve))}>{fmt(Number(achieve))}%</span>
+      </td>
+      <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums">
+        <ScorecardWeightedScore
+          weighted={Number(weighted)}
+          achievePercent={Number(achieve)}
+          weight={row.weight}
+          className="font-medium"
+        />
+      </td>
+    </>
+  );
+}
+
+function corporatePerformanceColCount(performanceTab: PerformanceTab, visibleMonths: MonthKey[]) {
+  if (performanceTab === "cumulative") return 7;
+  return visibleMonths.length + 4;
+}
+
+function monthColumnCount(performanceTab: PerformanceTab, visibleMonths: MonthKey[]) {
+  if (performanceTab === "cumulative") return 4;
+  return visibleMonths.length;
+}
+
+function corporateTableMinWidth(performanceTab: PerformanceTab, visibleMonths: MonthKey[]) {
+  const monthCols = monthColumnCount(performanceTab, visibleMonths);
+  return 1180 + monthCols * 72;
+}
+
+const objectiveTextClamp = (tier: ScorecardFreezeTier) =>
+  tier === "compact" || tier === "minimal" ? "line-clamp-3" : "";
+
+function CorporateKpiPerspectiveSection({
+  perspective,
+  kpiGroups,
+  performanceTab,
+  visibleMonths,
+  expandedRows,
+  onToggleExpand,
+  freezeTier,
+  pinObjectives,
+  onPinObjectivesChange
+}: {
+  perspective: Perspective;
+  kpiGroups: ScorecardRowGroup<ScorecardGridRow>[];
+  performanceTab: PerformanceTab;
+  visibleMonths: MonthKey[];
+  expandedRows: Record<string, boolean>;
+  onToggleExpand: (rowKey: string) => void;
+  freezeTier: ScorecardFreezeTier;
+  pinObjectives: boolean;
+  onPinObjectivesChange: (pinned: boolean) => void;
+}) {
+  const perfColSpan = corporatePerformanceColCount(performanceTab, visibleMonths) + 1;
+
+  return (
+    <article
+      className={`overflow-hidden rounded-lg border border-slate-200 border-l-4 bg-white ${PERSPECTIVE_ACCENT[perspective]}`}
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-4 py-3">
+        <div>
+          <h3 className="font-semibold text-slate-900">{PERSPECTIVE_FULL_LABEL[perspective]}</h3>
+          <p className="text-xs text-slate-500">
+            Target weight share {PERSPECTIVE_TARGET_WEIGHTS[perspective]}% · auto-distributed across{" "}
+            {kpiGroups.length} line{kpiGroups.length === 1 ? "" : "s"}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-medium text-slate-600 ring-1 ring-slate-200">
+            {kpiGroups.length} line{kpiGroups.length === 1 ? "" : "s"}
+          </span>
+          <ScorecardObjectivePinControl
+            variant="button"
+            pinned={pinObjectives}
+            onPinnedChange={onPinObjectivesChange}
+          />
+        </div>
+      </header>
+      {kpiGroups.length === 0 ? (
+        <p className="px-4 py-6 text-sm text-slate-500">No KPI lines in this perspective for the selected fiscal year.</p>
+      ) : (
+        <div
+          className="overflow-x-auto"
+          tabIndex={0}
+          role="region"
+          aria-label={`${PERSPECTIVE_FULL_LABEL[perspective]} performance table`}
+        >
+          <table
+            className="w-full table-auto text-left text-sm"
+            style={{ minWidth: corporateTableMinWidth(performanceTab, visibleMonths) }}
+          >
+            <colgroup>
+              <col className="w-10" />
+              <col className="w-14" />
+              <col style={{ minWidth: "12rem" }} />
+              <col style={{ minWidth: "14rem" }} />
+              <col style={{ minWidth: "8rem" }} />
+              <col className="w-14" />
+              <col className="w-20" />
+              <col className="w-20" />
+              {performanceTab !== "cumulative" && visibleMonths.length > 0
+                ? visibleMonths.map((key) => <col key={key} style={{ minWidth: "4.5rem" }} />)
+                : null}
+              {performanceTab === "cumulative" ? (
+                <>
+                  <col style={{ minWidth: "4.5rem" }} />
+                  <col style={{ minWidth: "4.5rem" }} />
+                  <col style={{ minWidth: "4.5rem" }} />
+                  <col style={{ minWidth: "4.5rem" }} />
+                </>
+              ) : (
+                <col style={{ minWidth: "4.5rem" }} />
+              )}
+              <col style={{ minWidth: "3.5rem" }} />
+              <col style={{ minWidth: "4.5rem" }} />
+              <col style={{ minWidth: "4.5rem" }} />
+              <col style={{ minWidth: "6rem" }} />
+            </colgroup>
+            <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th scope="col" className="px-2 py-2.5 text-left font-semibold">No.</th>
+                <th scope="col" className="px-2 py-2.5 text-left font-semibold">SR</th>
+                <th
+                  scope="col"
+                  {...scorecardIdentityCellProps(2, freezeTier, { isHeader: true, background: "bg-slate-50" })}
+                >
+                  Strategic objective
+                </th>
+                <th
+                  scope="col"
+                  {...scorecardIdentityCellProps(3, freezeTier, { isHeader: true, background: "bg-slate-50" })}
+                >
+                  Specific objective / indicator
+                </th>
+                <th className="px-2 py-2.5 text-left font-semibold">Department</th>
+                <th className="px-2 py-2.5 text-left font-semibold">Wt.</th>
+                <th className="px-2 py-2.5 text-left font-semibold">Measure</th>
+                <th className="px-2 py-2.5 text-left font-semibold">Target</th>
+                {performanceTab !== "cumulative" && visibleMonths.length > 0
+                  ? visibleMonths.map((key) => (
+                      <th key={key} className="whitespace-nowrap px-2 py-2.5 text-left font-semibold">
+                        M{MONTH_KEYS.indexOf(key) + 1}
+                      </th>
+                    ))
+                  : null}
+                {performanceTab === "cumulative" ? (
+                  <>
+                    <th className="px-3 py-2.5 text-left font-semibold">Q1 Wtd</th>
+                    <th className="px-3 py-2.5 text-left font-semibold">Q2 Wtd</th>
+                    <th className="px-3 py-2.5 text-left font-semibold">Q3 Wtd</th>
+                    <th className="px-3 py-2.5 text-left font-semibold">Q4 Wtd</th>
+                  </>
+                ) : (
+                  <th className="px-3 py-2.5 text-left font-semibold">Total</th>
+                )}
+                <th className="px-3 py-2.5 text-left font-semibold">KRI</th>
+                <th className="px-3 py-2.5 text-left font-semibold">Achieve</th>
+                <th className="px-3 py-2.5 text-left font-semibold">Weighted</th>
+                <th className="px-3 py-2.5 text-left font-semibold">Initiatives</th>
+              </tr>
+            </thead>
+            <tbody>
+              {kpiGroups.map((group) => {
+                const { parent, children } = group;
+                const expanded = !!expandedRows[parent.rowKey];
+                const childCount = children.length;
+                return (
+                  <Fragment key={parent.rowKey}>
+                    <tr className="border-b border-slate-100 align-top hover:bg-slate-50/60">
+                      <td className="px-3 py-3 font-semibold tabular-nums text-slate-900">{parent.no}</td>
+                      <td className="px-3 py-3 tabular-nums text-slate-700">{parent.srNo || "—"}</td>
+                      <td {...scorecardIdentityCellProps(2, freezeTier, { background: "bg-white" })}>
+                        <span className={`block break-words text-slate-800 ${objectiveTextClamp(freezeTier)}`}>
+                          {parent.strategicObjective || "—"}
+                        </span>
+                      </td>
+                      <td {...scorecardIdentityCellProps(3, freezeTier, { background: "bg-white" })}>
+                        <span className={`block break-words text-slate-800 ${objectiveTextClamp(freezeTier)}`}>
+                          {parent.specificObjective || parent.kpiTitle}
+                        </span>
+                      </td>
+                      <td className="break-words px-3 py-3 text-slate-700">{parent.department}</td>
+                      <td className="px-3 py-3 tabular-nums text-slate-800">{parent.weight.toFixed(1)}</td>
+                      <td className="px-3 py-3 text-slate-700">{parent.measure}</td>
+                      <td className="px-3 py-3 tabular-nums text-slate-800">{parent.targetOutput}</td>
+                      <PerformanceMetricCells
+                        row={parent}
+                        performanceTab={performanceTab}
+                        visibleMonths={visibleMonths}
+                      />
+                      <td className="px-3 py-3">
+                        {childCount > 0 ? (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-indigo-700 hover:text-indigo-900"
+                            onClick={() => onToggleExpand(parent.rowKey)}
+                          >
+                            {expanded ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span className="underline">
+                              {childCount} {expanded ? "hide" : "show"}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                    {expanded && childCount > 0 ? (
+                      <tr className="border-b border-slate-100 bg-slate-50/50">
+                        <td className="px-3 py-3" colSpan={8 + perfColSpan}>
+                          <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+                            <table className="w-full min-w-[960px] table-fixed text-left text-xs">
+                              <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                                <tr>
+                                  <th className="px-3 py-2 font-semibold">Initiative</th>
+                                  <th className="px-3 py-2 font-semibold">Target</th>
+                                  <th className="px-3 py-2 font-semibold">Department</th>
+                                  <th className="px-3 py-2 font-semibold">Wt.</th>
+                                  {performanceTab !== "cumulative" && visibleMonths.length > 0
+                                    ? visibleMonths.map((key) => (
+                                        <th key={key} className="px-3 py-2 font-semibold">
+                                          M{MONTH_KEYS.indexOf(key) + 1}
+                                        </th>
+                                      ))
+                                    : null}
+                                  {performanceTab === "cumulative" ? (
+                                    <>
+                                      <th className="px-3 py-2 font-semibold">Q1 Wtd</th>
+                                      <th className="px-3 py-2 font-semibold">Q2 Wtd</th>
+                                      <th className="px-3 py-2 font-semibold">Q3 Wtd</th>
+                                      <th className="px-3 py-2 font-semibold">Q4 Wtd</th>
+                                    </>
+                                  ) : (
+                                    <th className="px-3 py-2 font-semibold">Total</th>
+                                  )}
+                                  <th className="px-3 py-2 font-semibold">KRI</th>
+                                  <th className="px-3 py-2 font-semibold">Achieve</th>
+                                  <th className="px-3 py-2 font-semibold">Weighted</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {children.map((child) => (
+                                  <tr key={child.rowKey} className="border-b border-slate-100">
+                                    <td className="px-3 py-2 text-slate-800">
+                                      <div>{child.initiativeTitle ?? child.kpiTitle}</div>
+                                      <RollupBadge performance={child.performance} />
+                                    </td>
+                                    <td className="px-3 py-2 tabular-nums text-slate-700">{child.targetOutput}</td>
+                                    <td className="px-3 py-2 text-slate-700">{child.department}</td>
+                                    <td className="px-3 py-2 tabular-nums text-slate-700">{child.weight.toFixed(1)}</td>
+                                    <PerformanceMetricCells
+                                      row={child}
+                                      performanceTab={performanceTab}
+                                      visibleMonths={visibleMonths}
+                                    />
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </article>
+  );
 }
 
 function PerformanceMetricsRow({
@@ -341,9 +748,10 @@ export function ScorecardPerformanceGrid({
   departmentId,
   fiscalYearLabel,
   departmentName,
-  strategicPeriodLabel
+  strategicPeriodLabel,
+  defaultPerformanceTab = "halfYear"
 }: ScorecardPerformanceGridProps) {
-  const [performanceTab, setPerformanceTab] = useState<PerformanceTab>("Q1");
+  const [performanceTab, setPerformanceTab] = useState<PerformanceTab>(defaultPerformanceTab);
   const [grid, setGrid] = useState<ScorecardGridResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -352,6 +760,13 @@ export function ScorecardPerformanceGrid({
     Customer: 0,
     InternalProcess: 0,
     LearningAndGrowth: 0
+  });
+  const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+  const [lineFilters, setLineFilters] = useState<ScorecardLineFilterState>(DEFAULT_LINE_FILTERS);
+  const { containerWidth, attachTableContainerRef } = useTableContainerWidth();
+  const { pinObjectives, setPinObjectives, freezeTier, freezeTierMessage } = useScorecardObjectivePin({
+    containerWidth,
+    wideMonthView: performanceTab === "halfYear"
   });
 
   const loadGrid = useCallback(async () => {
@@ -385,41 +800,49 @@ export function ScorecardPerformanceGrid({
       InternalProcess: 0,
       LearningAndGrowth: 0
     });
+    setExpandedRows({});
+  }, [fiscalYearId, departmentId, level, defaultPerformanceTab]);
+
+  useEffect(() => {
+    setPerformanceTab(defaultPerformanceTab);
+  }, [defaultPerformanceTab, fiscalYearId]);
+
+  useEffect(() => {
+    setLineFilters(DEFAULT_LINE_FILTERS);
   }, [fiscalYearId, departmentId, level]);
 
-  const visibleMonths: MonthKey[] = useMemo(() => {
-    if (isQuarterTab(performanceTab)) return QUARTER_MONTHS[performanceTab];
-    return [];
-  }, [performanceTab]);
+  const visibleMonths: MonthKey[] = useMemo(
+    () => visibleMonthsForPerformancePeriod(performanceTab) as MonthKey[],
+    [performanceTab]
+  );
+
+  const filteredRows = useMemo(
+    () => filterScorecardRows(grid?.rows ?? [], lineFilters),
+    [grid?.rows, lineFilters]
+  );
 
   const groupedByPerspective = useMemo(() => {
     const map = new Map<Perspective, ScorecardGridRow[]>();
     for (const p of PERSPECTIVE_ORDER) map.set(p, []);
-    for (const row of grid?.rows ?? []) {
+    for (const row of filteredRows) {
       const list = map.get(row.perspective) ?? [];
       list.push(row);
       map.set(row.perspective, list);
     }
     return map;
-  }, [grid?.rows]);
+  }, [filteredRows]);
 
-  const perspectiveWeightedTotals = useMemo(() => {
-    const totals: Record<Perspective, number> = {
-      Financial: 0,
-      Customer: 0,
-      InternalProcess: 0,
-      LearningAndGrowth: 0
-    };
-    const quarter = isQuarterTab(performanceTab) ? performanceTab : null;
-    for (const row of grid?.rows ?? []) {
-      if (row.rowType !== "parent" || !row.performance) continue;
-      const weighted = quarter
-        ? row.performance[`${quarter.toLowerCase()}Weighted` as "q1Weighted"]
-        : row.performance.cumulativeWeighted;
-      totals[row.perspective] += Number(weighted) || 0;
-    }
-    return totals;
-  }, [grid?.rows, performanceTab]);
+  const perspectiveAggregates = useMemo(
+    () => buildPerspectiveAggregates(grid?.rows ?? []),
+    [grid?.rows]
+  );
+
+  const grandAggregate = useMemo(
+    () => sumGrandAggregate(perspectiveAggregates),
+    [perspectiveAggregates]
+  );
+
+  const quadrantTotalCards = useMemo(() => quadrantCardsForPhase("do"), []);
 
   const activeTabLabel = PERFORMANCE_TABS.find((tab) => tab.key === performanceTab)?.label ?? performanceTab;
   const levelTitle = level === "corporate" ? "Corporate performance roll-up" : "Department performance roll-up";
@@ -464,59 +887,156 @@ export function ScorecardPerformanceGrid({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-        {PERFORMANCE_TABS.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setPerformanceTab(tab.key)}
-            className={
-              performanceTab === tab.key
-                ? "rounded-md bg-cyan-800 px-3 py-1.5 text-sm font-medium text-white"
-                : "rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-100"
-            }
-          >
-            {tab.label}
-            {tab.hint ? <span className="ml-1 text-xs opacity-80">({tab.hint})</span> : null}
-          </button>
-        ))}
+      <ScorecardToolbar
+        filters={lineFilters}
+        onChange={setLineFilters}
+        onSearch={() => {
+          const el = document.getElementById("rollup-scorecard-lines");
+          el?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }}
+        resultCount={filteredRows.length}
+        totalCount={grid?.rows.length ?? 0}
+        showStatusFilter={false}
+      />
+
+      <section id="rollup-performance-period" className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-4 shadow-sm" tabIndex={-1}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-slate-900">Performance period</h2>
+          {grid && grid.rows.length > 0 ? (
+            <ScorecardPdfExportButton onExport={handleExportPdf} documentTitle={`Export ${levelTitle} PDF`} />
+          ) : null}
         </div>
-        {grid && grid.rows.length > 0 ? (
-          <ScorecardPdfExportButton onExport={handleExportPdf} documentTitle={`Export ${levelTitle} PDF`} />
-        ) : null}
-      </div>
+        <div className="mt-3">
+          <IndividualPerformancePeriodTabs
+            tabs={PERFORMANCE_TABS}
+            active={performanceTab}
+            onChange={setPerformanceTab}
+            accent="cyan"
+            idPrefix={`rollup-${level}-period`}
+          />
+        </div>
+      </section>
+
+      <ScorecardObjectivePinControl
+        pinned={pinObjectives}
+        onPinnedChange={setPinObjectives}
+        freezeTierMessage={freezeTierMessage}
+      />
 
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
       {loading ? <p className="text-sm text-slate-600">Loading performance roll-up…</p> : null}
 
       {!loading && grid && grid.rows.length > 0 ? (
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <h2 className="text-base font-semibold text-slate-900">Quadrant weighted totals</h2>
+        <section
+          id="rollup-quadrant-totals"
+          className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+          tabIndex={-1}
+        >
+          <h2 className="text-lg font-semibold text-slate-900">Quadrant totals</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Official roll-up using moderated actuals
-            {grid.performanceSignal === "self" ? " (self-evaluated preview)" : ""}
+            Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines, for every performance
+            view at once.
+            {grid.performanceSignal === "self" ? " (Self-evaluated preview.)" : ""}
             {grid.performanceSignal === "moderated" || !grid.performanceSignal
-              ? " — falls back to self values until lines are moderated."
+              ? " Official roll-up uses moderated actuals where available."
               : ""}
           </p>
-          <div className="mt-3 flex flex-wrap gap-3 text-sm">
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+            <span className="font-semibold text-slate-700">Total weight:</span>
             {PERSPECTIVE_ORDER.map((perspective) => {
               const style = PERSPECTIVE_STYLES[perspective];
+              const hasLines = (groupedByPerspective.get(perspective) ?? []).some((r) => r.rowType === "parent");
               return (
-                <span key={perspective} className={`inline-flex items-center gap-1.5 ${style.pillText}`}>
+                <span key={perspective} className="inline-flex items-center gap-1.5">
                   <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
-                  {PERSP_LABEL[perspective]}:{" "}
-                  <span className="font-semibold tabular-nums">{fmt(perspectiveWeightedTotals[perspective])}</span>
+                  {PERSP_LABEL[perspective]}{" "}
+                  <span className="tabular-nums font-medium">
+                    {hasLines ? `${perspectiveAggregates[perspective].weight.toFixed(1)}%` : "—"}
+                  </span>
                 </span>
               );
             })}
+            <span className="font-semibold text-slate-900 tabular-nums">
+              All: {grandAggregate.weight.toFixed(1)}%
+            </span>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {quadrantTotalCards.map((card) => (
+              <div key={card.key} className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                <p className="text-sm font-semibold text-slate-900">
+                  {card.label}
+                  {card.hint ? <span className="ml-1 text-xs font-normal text-slate-500">({card.hint})</span> : null}
+                  <span className="ml-1 text-xs font-normal text-slate-500">weighted</span>
+                </p>
+                <ul className="mt-2 space-y-1 text-xs">
+                  {PERSPECTIVE_ORDER.map((perspective) => {
+                    const style = PERSPECTIVE_STYLES[perspective];
+                    const hasLines = (groupedByPerspective.get(perspective) ?? []).some(
+                      (r) => r.rowType === "parent"
+                    );
+                    return (
+                      <li key={perspective} className="flex items-center justify-between gap-2">
+                        <span className={`inline-flex items-center gap-1.5 ${style.pillText}`}>
+                          <span className={`inline-block h-2 w-2 rounded-full ${style.swatch}`} aria-hidden="true" />
+                          {PERSP_LABEL[perspective]}
+                        </span>
+                        <span className={`tabular-nums ${hasLines ? "text-slate-800" : "text-slate-300"}`}>
+                          {hasLines ? fmt(card.value(perspectiveAggregates[perspective])) : "—"}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="mt-2 flex items-center justify-between border-t border-slate-200 pt-1.5 text-xs font-semibold text-slate-900">
+                  <span>All quadrants</span>
+                  <span className="tabular-nums">{fmt(card.value(grandAggregate))}</span>
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       ) : null}
 
       {!loading && grid
-        ? PERSPECTIVE_ORDER.map((perspective) => {
+        ? level === "corporate" ? (
+            <section
+              id="rollup-scorecard-lines"
+              className="scroll-mt-24 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
+              tabIndex={-1}
+            >
+              <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
+                <h2 className="text-lg font-semibold text-slate-900">KPI lines by perspective</h2>
+                <p className="mt-0.5 text-sm text-slate-600">
+                  All corporate KPI lines with moderated performance roll-up. Weights are auto-distributed within each
+                  perspective (Financial 15%, Customer 15%, Internal Business 60%, Learning 10%).
+                </p>
+              </div>
+              <div ref={attachTableContainerRef} className="space-y-4 p-5">
+                {PERSPECTIVE_ORDER.map((perspective) => {
+                  const allRows = groupedByPerspective.get(perspective) ?? [];
+                  const kpiGroups = groupScorecardRowsByParent(allRows);
+                  return (
+                    <CorporateKpiPerspectiveSection
+                      key={perspective}
+                      perspective={perspective}
+                      kpiGroups={kpiGroups}
+                      performanceTab={performanceTab}
+                      visibleMonths={visibleMonths}
+                      expandedRows={expandedRows}
+                      onToggleExpand={(rowKey) =>
+                        setExpandedRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))
+                      }
+                      freezeTier={freezeTier}
+                      pinObjectives={pinObjectives}
+                      onPinObjectivesChange={setPinObjectives}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          ) : (
+            <div id="rollup-scorecard-lines" className="scroll-mt-24 space-y-4" tabIndex={-1}>
+            {PERSPECTIVE_ORDER.map((perspective) => {
             const allRows = groupedByPerspective.get(perspective) ?? [];
             const kpiGroups = groupScorecardRowsByParent(allRows);
             const page = perspectivePages[perspective] ?? 0;
@@ -564,7 +1084,9 @@ export function ScorecardPerformanceGrid({
                 </div>
               </section>
             );
-          })
+          })}
+            </div>
+          )
         : null}
 
       {!loading && grid && grid.rows.length === 0 ? (

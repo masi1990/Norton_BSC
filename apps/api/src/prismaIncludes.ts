@@ -2,6 +2,8 @@ import { Prisma } from "#prisma";
 
 export const corporateKpiInitiativeInclude = Prisma.validator<Prisma.CorporateKpiInitiativeInclude>()({
   department: true,
+  owner: { select: { id: true, name: true, email: true } },
+  supervisor: { select: { id: true, name: true, email: true } },
   technicalCommittee: {
     select: {
       id: true,
@@ -12,6 +14,7 @@ export const corporateKpiInitiativeInclude = Prisma.validator<Prisma.CorporateKp
     }
   },
   responsibleUsers: {
+    where: { isAssignee: true },
     include: { user: { select: { id: true, name: true, email: true } } }
   }
 });
@@ -19,10 +22,15 @@ export const corporateKpiInitiativeInclude = Prisma.validator<Prisma.CorporateKp
 export const corporateKpiInclude = Prisma.validator<Prisma.CorporateKPIInclude>()({
   fiscalYear: true,
   owningDepartment: true,
+  owner: { select: { id: true, name: true, email: true } },
+  supervisor: { select: { id: true, name: true, email: true } },
   technicalCommittee: { include: { tcManager: { select: { id: true, name: true, email: true } } } },
   parentCorporateKpi: { select: { id: true, title: true, specificObjective: true } },
   applicableDepartments: { include: { department: true } },
-  responsibleUsers: { include: { user: { select: { id: true, name: true, email: true } } } },
+  responsibleUsers: {
+    where: { isAssignee: true },
+    include: { user: { select: { id: true, name: true, email: true } } }
+  },
   initiatives: {
     orderBy: { sortOrder: "asc" },
     include: corporateKpiInitiativeInclude

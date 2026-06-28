@@ -5,6 +5,13 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import { fmtScore } from "@/lib/quadrant-totals";
+import {
+  DECISION_BANDS,
+  DECISION_LABEL,
+  REVIEW_PHASE_LABEL,
+  type PerformanceDecisionType,
+  type PerformanceReviewPhase
+} from "@/lib/performanceReviewBands";
 
 type Fy = { id: string; year: number; isActive?: boolean };
 type Dept = { id: string; name: string };
@@ -15,10 +22,12 @@ export type ActPerformanceDecisionItem = {
   userName: string;
   department: string;
   fiscalYearId: string;
+  reviewPhase: PerformanceReviewPhase;
+  scoreViewLabel: string;
   selfCumulativeScore: number;
   moderatedCumulativeScore: number;
-  suggestsPip: boolean;
-  managerDecision: "PIP" | "IDP" | null;
+  suggestedDecision: PerformanceDecisionType;
+  managerDecision: PerformanceDecisionType | null;
   managerFeedback: string | null;
   managerSubmittedAt: string | null;
   managerSubmittedBy: { id: string; name: string } | null;
@@ -33,12 +42,19 @@ export type ActPerformanceDecisionItem = {
   canCeoReturn: boolean;
   employeeIsActive: boolean;
   processingFrozen: boolean;
+  midYearDecision?: {
+    managerDecision: PerformanceDecisionType | null;
+    status: ActPerformanceDecisionItem["status"];
+    ceoApprovedAt: string | null;
+  } | null;
 };
 
 type ListResponse = {
   fiscalYearId: string;
+  reviewPhase: PerformanceReviewPhase;
+  reviewPhaseLabel: string;
+  scoreViewLabel: string;
   count: number;
-  pipThreshold: number;
   items: ActPerformanceDecisionItem[];
 };
 
@@ -56,21 +72,26 @@ const STATUS_TONE: Record<ActPerformanceDecisionItem["status"], string> = {
   ReturnedForAmendments: "bg-orange-100 text-orange-900"
 };
 
-const DECISION_LABEL = {
-  PIP: "Performance Improvement Plan (PIP)",
-  IDP: "Individual Development Plan (IDP)"
-} as const;
+const DECISION_TONE: Record<PerformanceDecisionType, string> = {
+  REWARD: "bg-emerald-100 text-emerald-900",
+  IDP: "bg-sky-100 text-sky-900",
+  PIP: "bg-rose-100 text-rose-900"
+};
 
 type Props = {
   fiscalYearId?: string;
+  reviewPhase?: PerformanceReviewPhase;
   onFiscalYearChange?: (id: string) => void;
   initialStatusFilter?: ActPerformanceDecisionItem["status"];
+  showWorkflowHelp?: boolean;
 };
 
 export function ActPerformanceDecisionsPanel({
   fiscalYearId: fiscalYearIdProp,
+  reviewPhase = "YearEnd",
   onFiscalYearChange,
-  initialStatusFilter
+  initialStatusFilter,
+  showWorkflowHelp = true
 }: Props) {
   const [me, setMe] = useState<{ id: string; role: string } | null>(null);
   const [fys, setFys] = useState<Fy[]>([]);
@@ -84,7 +105,9 @@ export function ActPerformanceDecisionsPanel({
     initialStatusFilter ?? "all"
   );
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [drafts, setDrafts] = useState<Record<string, { decision: "PIP" | "IDP"; feedback: string }>>({});
+  const [drafts, setDrafts] = useState<
+    Record<string, { decision: PerformanceDecisionType; feedback: string }>
+  >({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [batchWorking, setBatchWorking] = useState(false);
   const [batchComments, setBatchComments] = useState("");
@@ -139,7 +162,7 @@ export function ActPerformanceDecisionsPanel({
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({ fiscalYearId: fyId });
+      const params = new URLSearchParams({ fiscalYearId: fyId, reviewPhase });
       if (departmentId) params.set("departmentId", departmentId);
       const response = await apiJson<ListResponse>(`/api/act/performance-decisions?${params.toString()}`);
       setData(response);
@@ -149,7 +172,7 @@ export function ActPerformanceDecisionsPanel({
         for (const item of response.items) {
           if (item.canManagerSubmit || item.status === "ReturnedForAmendments") {
             next[item.userId] = {
-              decision: item.managerDecision ?? (item.suggestsPip ? "PIP" : "IDP"),
+              decision: item.managerDecision ?? item.suggestedDecision,
               feedback: item.managerFeedback ?? ""
             };
           }
@@ -162,7 +185,7 @@ export function ActPerformanceDecisionsPanel({
     } finally {
       setLoading(false);
     }
-  }, [fyId, departmentId]);
+  }, [fyId, departmentId, reviewPhase]);
 
   useEffect(() => {
     void load();
@@ -234,6 +257,7 @@ export function ActPerformanceDecisionsPanel({
         method: "POST",
         body: JSON.stringify({
           fiscalYearId: fyId,
+          reviewPhase,
           decision: draft.decision,
           feedback: draft.feedback.trim()
         })
@@ -256,6 +280,7 @@ export function ActPerformanceDecisionsPanel({
         method: "POST",
         body: JSON.stringify({
           fiscalYearId: fyId,
+          reviewPhase,
           userIds,
           comments: batchComments.trim() || undefined
         })
@@ -286,7 +311,7 @@ export function ActPerformanceDecisionsPanel({
     try {
       await apiJson("/api/act/performance-decisions/batch/return", {
         method: "POST",
-        body: JSON.stringify({ fiscalYearId: fyId, entries })
+        body: JSON.stringify({ fiscalYearId: fyId, reviewPhase, entries })
       });
       setBatchComments("");
       setPerEmployeeComments({});
@@ -310,26 +335,39 @@ export function ActPerformanceDecisionsPanel({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
-        <h3 className="font-semibold text-emerald-950">Act performance decision workflow</h3>
-        <ol className="mt-2 grid gap-2 text-sm text-emerald-900 sm:grid-cols-2 lg:grid-cols-4">
-          <li className="rounded-lg border border-emerald-200 bg-white/70 px-3 py-2">
-            <span className="font-semibold">1 · Manager</span> — Review moderated scores, choose PIP or IDP, and provide feedback. The CEO performs this step for managers.
-          </li>
-          <li className="rounded-lg border border-emerald-200 bg-white/70 px-3 py-2">
-            <span className="font-semibold">2 · CEO</span> — Adopt results or return for amendments with comments.
-          </li>
-          <li className="rounded-lg border border-orange-200 bg-orange-50/80 px-3 py-2">
-            <span className="font-semibold">3 · Manager (returned)</span> — Review CEO comments, revise decision/feedback, and resubmit.
-          </li>
-          <li className="rounded-lg border border-emerald-200 bg-white/70 px-3 py-2">
-            <span className="font-semibold">4 · Employee</span> — Receives the adopted decision by email from the CEO.
-          </li>
-        </ol>
-        <p className="mt-2 text-xs text-emerald-800">
-          Moderated cumulative below {data?.pipThreshold ?? 80}% suggests a PIP — the manager makes the final call.
-        </p>
-      </div>
+      {showWorkflowHelp ? (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+          <h3 className="font-semibold text-emerald-950">
+            {REVIEW_PHASE_LABEL[reviewPhase]} workflow
+          </h3>
+          <ol className="mt-2 grid gap-2 text-sm text-emerald-900 sm:grid-cols-2 lg:grid-cols-4">
+            <li className="rounded-lg border border-emerald-200 bg-white/70 px-3 py-2">
+              <span className="font-semibold">1 · Manager</span> — Review {data?.scoreViewLabel ?? "moderated"} scores,
+              choose Reward, IDP, or PIP, and provide feedback. The CEO performs this step for managers.
+            </li>
+            <li className="rounded-lg border border-emerald-200 bg-white/70 px-3 py-2">
+              <span className="font-semibold">2 · CEO</span> — Adopt results or return for amendments with comments.
+            </li>
+            <li className="rounded-lg border border-orange-200 bg-orange-50/80 px-3 py-2">
+              <span className="font-semibold">3 · Manager (returned)</span> — Review CEO comments, revise decision/feedback,
+              and resubmit.
+            </li>
+            <li className="rounded-lg border border-emerald-200 bg-white/70 px-3 py-2">
+              <span className="font-semibold">4 · Employee</span> — Receives the adopted decision by email from the CEO.
+            </li>
+          </ol>
+          <div className="mt-3 flex flex-wrap gap-2 text-xs">
+            {DECISION_BANDS.map((band) => (
+              <span
+                key={band.decision}
+                className={`rounded-full px-2.5 py-1 font-semibold ${DECISION_TONE[band.decision]}`}
+              >
+                {band.label}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-sm">
@@ -411,7 +449,7 @@ export function ActPerformanceDecisionsPanel({
                 {returnedItems.length} decision{returnedItems.length === 1 ? "" : "s"} returned for amendments
               </h4>
               <p className="mt-1 text-sm text-orange-900">
-                Review the CEO&apos;s comments below, update the PIP/IDP decision and manager feedback if needed, then
+                Review the CEO&apos;s comments below, update the Reward/IDP/PIP decision and manager feedback if needed, then
                 resubmit to the CEO.
               </p>
             </div>
@@ -553,7 +591,7 @@ export function ActPerformanceDecisionsPanel({
                 ) : null}
                 <th className="px-3 py-2">Employee</th>
                 <th className="px-3 py-2">Department</th>
-                <th className="px-3 py-2 text-right">Self</th>
+                <th className="px-3 py-2 text-right">Self ({data?.scoreViewLabel ?? "score"})</th>
                 <th className="px-3 py-2 text-right">Moderated</th>
                 <th className="px-3 py-2">Status</th>
                 <th className="px-3 py-2">Decision</th>
@@ -571,13 +609,15 @@ export function ActPerformanceDecisionsPanel({
               ) : (
                 filteredItems.map((item) => {
                   const draft = drafts[item.userId] ?? {
-                    decision: item.suggestsPip ? "PIP" : "IDP",
+                    decision: item.suggestedDecision,
                     feedback: item.managerFeedback ?? ""
                   };
                   const scoreTone =
-                    item.moderatedCumulativeScore < (data?.pipThreshold ?? 80)
+                    item.suggestedDecision === "PIP"
                       ? "text-rose-700 font-semibold"
-                      : "text-slate-900";
+                      : item.suggestedDecision === "IDP"
+                        ? "text-sky-800 font-semibold"
+                        : "text-emerald-800 font-semibold";
 
                   return (
                     <tr
@@ -609,9 +649,28 @@ export function ActPerformanceDecisionsPanel({
                             Inactive · frozen
                           </span>
                         ) : null}
-                        {item.suggestsPip ? (
-                          <span className="ml-2 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800">
-                            &lt; {data?.pipThreshold ?? 80}%
+                        {reviewPhase === "YearEnd" && item.midYearDecision?.managerDecision ? (
+                          <span
+                            className={`ml-2 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                              item.midYearDecision.status === "CeoApproved"
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                                : "border-amber-300 bg-amber-50 text-amber-900"
+                            }`}
+                          >
+                            Half-year: {DECISION_LABEL[item.midYearDecision.managerDecision]}
+                            {item.midYearDecision.status === "CeoApproved" ? " · CEO adopted" : ""}
+                          </span>
+                        ) : null}
+                        {reviewPhase === "YearEnd" && !item.midYearDecision?.managerDecision ? (
+                          <span className="ml-2 rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-900">
+                            No half-year decision
+                          </span>
+                        ) : null}
+                        {item.suggestedDecision ? (
+                          <span
+                            className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-semibold ${DECISION_TONE[item.suggestedDecision]}`}
+                          >
+                            Suggests {DECISION_LABEL[item.suggestedDecision]}
                           </span>
                         ) : null}
                       </td>
@@ -626,6 +685,11 @@ export function ActPerformanceDecisionsPanel({
                         </span>
                       </td>
                       <td className="px-3 py-3">
+                        {reviewPhase === "YearEnd" && item.midYearDecision?.status !== "CeoApproved" ? (
+                          <p className="mb-2 rounded-lg border-2 border-amber-400 bg-amber-50 px-2 py-1.5 text-xs text-amber-950">
+                            Half-year decision must be CEO-adopted before year-end can be submitted or adopted.
+                          </p>
+                        ) : null}
                         {item.canManagerSubmit ? (
                           <div className="space-y-2">
                             <select
@@ -636,13 +700,14 @@ export function ActPerformanceDecisionsPanel({
                                   ...prev,
                                   [item.userId]: {
                                     ...draft,
-                                    decision: e.target.value as "PIP" | "IDP"
+                                    decision: e.target.value as PerformanceDecisionType
                                   }
                                 }))
                               }
                             >
-                              <option value="PIP">{DECISION_LABEL.PIP}</option>
+                              <option value="REWARD">{DECISION_LABEL.REWARD}</option>
                               <option value="IDP">{DECISION_LABEL.IDP}</option>
+                              <option value="PIP">{DECISION_LABEL.PIP}</option>
                             </select>
                           </div>
                         ) : item.managerDecision ? (
@@ -736,7 +801,7 @@ export function ActPerformanceDecisionsPanel({
                                 : ""}
                             </p>
                             <Link
-                              href={`/staff/act?fiscalYearId=${encodeURIComponent(fyId)}&userId=${encodeURIComponent(item.userId)}`}
+                              href={`/staff/act?fiscalYearId=${encodeURIComponent(fyId)}&userId=${encodeURIComponent(item.userId)}&reviewPhase=${reviewPhase}`}
                               className="text-xs font-semibold text-emerald-700 hover:underline"
                             >
                               View adopted scorecard

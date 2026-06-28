@@ -8,10 +8,24 @@ import {
   type StandardsProjectProgress
 } from "#prisma";
 import { prisma } from "./prisma.js";
-import { recalculateScorecardRow } from "./sharedKpiPerformance.js";
+import { recalculateScorecardRow, resolveLineOwnerUserId } from "./sharedKpiPerformance.js";
 import { standardsStageAllowedForKind, resolveStandardsLineTechnicalCommitteeId } from "./standardsKpi.js";
 import { lockDepartmentKpiLineForUpdate } from "./scorecardLock.js";
 import { standardsTcLineDepartmentKpiInclude } from "./prismaIncludes.js";
+import {
+  buildMatrixFromManualCounts,
+  manualCountsToJson,
+  manualStageCountsFromInput,
+  parseManualStageMonths,
+  scorecardMonthsFromManualMatrix,
+  type StageMonthCountInput
+} from "./standardsManualMatrix.js";
+
+export type { StageMonthCountInput } from "./standardsManualMatrix.js";
+import {
+  buildStandardsMonthlyMatrixReport,
+  type StandardsMonthlyMatrixReport
+} from "./standardsMonthlyMatrix.js";
 
 export type StandardsProgressProjectInput = {
   projectRef: string;
@@ -81,6 +95,17 @@ export function fiscalYearWindow(year: number, startMonth: number, endMonth: num
   };
 }
 
+/** Map a date to fiscal month column 0–11 (M1–M12 in the FY grid). */
+export function resolveFiscalMonthSlot(
+  date: Date,
+  fiscalYear: { year: number; startMonth: number; endMonth: number }
+): number {
+  const strict = fiscalMonthIndex(date, fiscalYear);
+  if (strict >= 0 && strict < 12) return strict;
+  const calendarMonth = date.getMonth() + 1;
+  return (calendarMonth - fiscalYear.startMonth + 12) % 12;
+}
+
 /** Map a calendar date to scorecard month index 0–11 within a fiscal year (startMonth = month1). */
 export function fiscalMonthIndex(
   date: Date,
@@ -109,6 +134,19 @@ export function dateInFiscalYear(
   return iso >= startDate && iso <= endDate;
 }
 
+/** Default publication date for ARS rows when the user leaves the field blank. */
+export function defaultPublishedAtForFiscalYear(fiscalYear: {
+  year: number;
+  startMonth: number;
+  endMonth: number;
+}): Date {
+  const now = new Date();
+  if (dateInFiscalYear(now, fiscalYear)) {
+    return now;
+  }
+  return new Date(fiscalYear.year, fiscalYear.startMonth - 1, 1);
+}
+
 /** Period-end snapshot: published counts by FY month (i.) or WIP snapshot by update month (i(b)). */
 export function deriveStandardsMonths(
   projects: Array<Pick<StandardsProjectProgress, "proceduralStage" | "publishedAt" | "updatedAt">>,
@@ -120,16 +158,15 @@ export function deriveStandardsMonths(
     if (kind === StandardsKpiKind.SectorDeliverables) {
       if (project.proceduralStage !== StandardsStage.PublishedStandard) continue;
       const when = project.publishedAt ?? project.updatedAt;
-      if (!when || !dateInFiscalYear(when, fiscalYear)) continue;
-      const idx = fiscalMonthIndex(when, fiscalYear);
-      if (idx >= 0 && idx < 12) months[idx] += 1;
+      if (!when) continue;
+      const idx = resolveFiscalMonthSlot(when, fiscalYear);
+      months[idx] += 1;
       continue;
     }
     if (project.proceduralStage === StandardsStage.PublishedStandard) continue;
     const when = project.updatedAt;
-    if (!dateInFiscalYear(when, fiscalYear)) continue;
-    const idx = fiscalMonthIndex(when, fiscalYear);
-    if (idx >= 0 && idx < 12) months[idx] += 1;
+    const idx = resolveFiscalMonthSlot(when, fiscalYear);
+    months[idx] += 1;
   }
   return months;
 }
@@ -190,35 +227,90 @@ export async function loadStandardsTcLineContext(
   };
 }
 
+export async function canUserEditStandardsRegister(
+  ctx: Extract<StandardsTcLineContextResult, { ok: true }>,
+  userId: string,
+  userRole: string | undefined
+): Promise<boolean> {
+  const access = await resolveStandardsRegisterEditorAccess(ctx, userId, userRole);
+  return access.allowed;
+}
+
+async function resolveStandardsRegisterEditorAccess(
+  ctx: Extract<StandardsTcLineContextResult, { ok: true }>,
+  userId: string,
+  userRole: string | undefined
+): Promise<
+  | { allowed: true; assignmentId: string }
+  | { allowed: false; status: number; error: string }
+> {
+  if (userRole === "SystemAdmin" || userRole === "CEO") {
+    const owner = ctx.assignments.find((row) => row.isProcessOwner) ?? ctx.assignments[0];
+    if (!owner) {
+      return { allowed: false, status: 400, error: "No process owner designated for this standards line" };
+    }
+    return { allowed: true, assignmentId: owner.id };
+  }
+
+  const lineOwnerUserId = resolveLineOwnerUserId(ctx.departmentKpi.corporateKpi, ctx.departmentKpi.initiative);
+  const assignment = ctx.assignments.find((row) => row.userId === userId);
+  const { lineTc } = resolveStandardsLineTechnicalCommittee(ctx);
+  const isLineTcManager = lineTc?.tcManager?.id === userId;
+
+  let isSectorTcManager = false;
+  if (ctx.corp.standardsKpiKind === StandardsKpiKind.SectorDeliverables && !lineTc) {
+    isSectorTcManager =
+      (await prisma.technicalCommittee.count({ where: { tcManagerUserId: userId } })) > 0;
+  }
+
+  const allowedByRole =
+    assignment?.isProcessOwner === true ||
+    assignment?.userId === lineOwnerUserId ||
+    isLineTcManager ||
+    isSectorTcManager;
+
+  if (!allowedByRole) {
+    if (!assignment && !isLineTcManager && !isSectorTcManager) {
+      return { allowed: false, status: 403, error: "You are not assigned to this KPI line" };
+    }
+    return {
+      allowed: false,
+      status: 403,
+      error: "Only the KPI owner or TC manager may update standards progress for this line"
+    };
+  }
+
+  const editorAssignment =
+    assignment ??
+    ctx.assignments.find((row) => row.isProcessOwner) ??
+    ctx.assignments[0];
+
+  if (!editorAssignment) {
+    return {
+      allowed: false,
+      status: 400,
+      error: "No assignment on this standards line to sync scorecard months"
+    };
+  }
+
+  return { allowed: true, assignmentId: editorAssignment.id };
+}
+
 export async function assertStandardsLineEditor(
   departmentKpiId: string,
   fiscalYearId: string,
   userId: string,
   userRole: string | undefined
 ): Promise<{ ok: true; assignmentId: string } | { ok: false; status: number; error: string }> {
-  if (userRole === "SystemAdmin" || userRole === "CEO") {
-    const owner = await prisma.individualKPICascaded.findFirst({
-      where: { departmentKpiId, fiscalYearId, isActive: true, isProcessOwner: true }
-    });
-    if (!owner) {
-      return { ok: false, status: 400, error: "No process owner designated for this standards line" };
-    }
-    return { ok: true, assignmentId: owner.id };
+  const ctx = await loadStandardsTcLineContext(departmentKpiId, fiscalYearId);
+  if (!ctx.ok) {
+    return { ok: false, status: ctx.status, error: ctx.error };
   }
-  const assignment = await prisma.individualKPICascaded.findFirst({
-    where: { departmentKpiId, fiscalYearId, userId, isActive: true }
-  });
-  if (!assignment) {
-    return { ok: false, status: 403, error: "You are not assigned to this KPI line" };
+  const access = await resolveStandardsRegisterEditorAccess(ctx, userId, userRole);
+  if (!access.allowed) {
+    return { ok: false, status: access.status, error: access.error };
   }
-  if (!assignment.isProcessOwner) {
-    return {
-      ok: false,
-      status: 403,
-      error: "Only the TC process owner may update standards progress for this line"
-    };
-  }
-  return { ok: true, assignmentId: assignment.id };
+  return { ok: true, assignmentId: access.assignmentId };
 }
 
 async function syncScorecardsFromRegister(
@@ -231,10 +323,19 @@ async function syncScorecardsFromRegister(
     fiscalYear: { year: number; startMonth: number; endMonth: number };
   }
 ): Promise<{ syncedScorecardIds: string[]; months: number[] }> {
-  const projects = await tx.standardsProjectProgress.findMany({
-    where: { departmentKpiId: input.departmentKpiId, fiscalYearId: input.fiscalYearId }
-  });
-  const months = deriveStandardsMonths(projects, input.kind, input.fiscalYear);
+  const [projects, deptKpi] = await Promise.all([
+    tx.standardsProjectProgress.findMany({
+      where: { departmentKpiId: input.departmentKpiId, fiscalYearId: input.fiscalYearId }
+    }),
+    tx.departmentKPICascaded.findUnique({
+      where: { id: input.departmentKpiId },
+      select: { standardsManualStageMonths: true }
+    })
+  ]);
+  const manual = parseManualStageMonths(deptKpi?.standardsManualStageMonths);
+  const months = manual
+    ? scorecardMonthsFromManualMatrix(manual, input.kind, input.fiscalYear)
+    : deriveStandardsMonths(projects, input.kind, input.fiscalYear);
   const assignments = await tx.individualKPICascaded.findMany({
     where: { departmentKpiId: input.departmentKpiId, fiscalYearId: input.fiscalYearId, isActive: true },
     include: { scorecards: true }
@@ -281,6 +382,7 @@ export async function saveStandardsTcLineProgress(input: {
   fiscalYearId: string;
   enteredByUserId: string;
   projects: StandardsProgressProjectInput[];
+  stageMonthCounts?: StageMonthCountInput[];
 }) {
   const ctx = await loadStandardsTcLineContext(input.departmentKpiId, input.fiscalYearId);
   if (!ctx.ok) {
@@ -305,6 +407,15 @@ export async function saveStandardsTcLineProgress(input: {
 
   const result = await prisma.$transaction(async (tx) => {
     await lockDepartmentKpiLineForUpdate(tx, input.departmentKpiId);
+
+    if (input.stageMonthCounts !== undefined) {
+      const manual = manualStageCountsFromInput(input.stageMonthCounts, kind);
+      await tx.departmentKPICascaded.update({
+        where: { id: input.departmentKpiId },
+        data: { standardsManualStageMonths: manualCountsToJson(manual) }
+      });
+    }
+
     const existing = await tx.standardsProjectProgress.findMany({
       where: { departmentKpiId: input.departmentKpiId, fiscalYearId: input.fiscalYearId }
     });
@@ -328,7 +439,7 @@ export async function saveStandardsTcLineProgress(input: {
         row.publishedAt != null && row.publishedAt !== ""
           ? new Date(row.publishedAt)
           : row.proceduralStage === StandardsStage.PublishedStandard
-            ? new Date()
+            ? defaultPublishedAtForFiscalYear(fiscalYear)
             : null;
       const data = {
         documentType: row.documentType.trim(),
@@ -354,7 +465,11 @@ export async function saveStandardsTcLineProgress(input: {
               progressId: updated.id,
               fromStage: prior.proceduralStage,
               toStage: row.proceduralStage,
-              changedByUserId: input.enteredByUserId
+              changedByUserId: input.enteredByUserId,
+              changedAt:
+                row.proceduralStage === StandardsStage.PublishedStandard && publishedAt
+                  ? publishedAt
+                  : undefined
             }
           });
         }
@@ -373,6 +488,10 @@ export async function saveStandardsTcLineProgress(input: {
             fromStage: null,
             toStage: row.proceduralStage,
             changedByUserId: input.enteredByUserId,
+            changedAt:
+              row.proceduralStage === StandardsStage.PublishedStandard && publishedAt
+                ? publishedAt
+                : undefined,
             note: "Initial registration"
           }
         });
@@ -401,5 +520,65 @@ export async function saveStandardsTcLineProgress(input: {
     projects: refreshed.projects,
     lastUpdatedAt: refreshed.projects[0]?.updatedAt ?? null,
     lastUpdatedBy: refreshed.projects[0]?.enteredBy ?? null
+  };
+}
+
+export async function buildTcLineMonthlyMatrices(
+  ctx: Extract<StandardsTcLineContextResult, { ok: true }>
+): Promise<{
+  monthlyMatrix: StandardsMonthlyMatrixReport;
+  monthlyMatrixByTechnicalCommittee: Record<string, StandardsMonthlyMatrixReport>;
+  matrixSource: "manual" | "derived";
+}> {
+  const fiscalYear = {
+    year: ctx.fiscalYear.year,
+    startMonth: ctx.fiscalYear.startMonth,
+    endMonth: ctx.fiscalYear.endMonth
+  };
+  const manual = parseManualStageMonths(ctx.departmentKpi.standardsManualStageMonths);
+  if (manual) {
+    const lineMatrix = buildMatrixFromManualCounts(manual, fiscalYear);
+    return {
+      monthlyMatrix: lineMatrix,
+      monthlyMatrixByTechnicalCommittee: {},
+      matrixSource: "manual"
+    };
+  }
+
+  const projectIds = ctx.projects.map((project) => project.id);
+  const stageEvents =
+    projectIds.length > 0
+      ? await prisma.standardsStageEvent.findMany({
+          where: { progressId: { in: projectIds } },
+          select: { toStage: true, changedAt: true, progressId: true }
+        })
+      : [];
+
+  const buildFor = (subset: StandardsTcLineProject[]) =>
+    buildStandardsMonthlyMatrixReport({
+      fiscalYear,
+      events: stageEvents,
+      projects: subset,
+      kinds: [ctx.corp.standardsKpiKind!],
+      projectIds: new Set(subset.map((project) => project.id))
+    });
+
+  const byTc = new Map<string, StandardsTcLineProject[]>();
+  for (const project of ctx.projects) {
+    const key = project.technicalCommitteeId ?? "__none__";
+    const bucket = byTc.get(key) ?? [];
+    bucket.push(project);
+    byTc.set(key, bucket);
+  }
+
+  const monthlyMatrixByTechnicalCommittee: Record<string, StandardsMonthlyMatrixReport> = {};
+  for (const [tcId, subset] of byTc) {
+    monthlyMatrixByTechnicalCommittee[tcId] = buildFor(subset);
+  }
+
+  return {
+    monthlyMatrix: buildFor(ctx.projects),
+    monthlyMatrixByTechnicalCommittee,
+    matrixSource: "derived"
   };
 }

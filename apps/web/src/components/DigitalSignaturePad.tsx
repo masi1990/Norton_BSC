@@ -157,6 +157,9 @@ export type IndividualCardSignatureRecord = {
   id: string;
   userId: string;
   fiscalYearId: string;
+  signatureScope?: "Plan" | "MidYearModerated" | "YearEndModerated";
+  signatureScopeLabel?: string;
+  reviewPhase?: "MidYear" | "YearEnd" | null;
   status: "PendingEmployee" | "EmployeeSigned" | "ManagerApproved" | "CeoApproved" | "ReturnedForAmendments";
   employeeSignedAt: string | null;
   employeeSignedName: string | null;

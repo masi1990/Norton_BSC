@@ -1,0 +1,25 @@
+---
+description: Never wipe local dev/demo database data unless explicitly requested
+alwaysApply: true
+---
+
+# Preserve dev and demo database data
+
+The project uses a mature local database with manually curated data. **Do not delete or reset it** unless the user explicitly asks.
+
+## Never run without explicit user request
+
+- `npm run db:reset-app-data` / `db:reset-empty`
+- `npx tsx src/reset-app-data.ts`
+- `prisma migrate reset`
+- Raw `TRUNCATE`, `deleteMany()` across app tables, or dropping the database
+
+## Tests
+
+- `npm test` runs **unit tests only** (pure logic; no HTTP or Prisma integration suites).
+- Prisma **writes are blocked** during tests (see `apps/api/src/prisma.ts`).
+- Do not add integration tests or seed scripts that insert rows into `DATABASE_URL`.
+
+## If a clean database is truly needed
+
+Ask the user first. If they confirm, use `CONFIRM_RESET=1 npm run db:reset-app-data` and warn that all app data will be lost.

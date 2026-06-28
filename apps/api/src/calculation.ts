@@ -29,6 +29,11 @@ export type KriStatus = "OK" | "ADDRESS";
 
 export const QUARTER_TARGET_SHARE = 0.25;
 export const KRI_THRESHOLD_RATIO = 0.9;
+export const MAX_PERCENTAGE_MEASURE_VALUE = 100;
+
+/** Cap targets and monthly actuals for Percentage-measure KPI lines. */
+export const capPercentageMeasureValue = (value: number): number =>
+  Math.min(Math.max(0, value), MAX_PERCENTAGE_MEASURE_VALUE);
 
 const average = (values: number[]): number => {
   if (values.length === 0) {
@@ -56,11 +61,20 @@ const applyOverachievementPolicy = (
 };
 
 /** % achievement = (Q total / target output) × 100 */
-const achieve = (total: number, targetOutput: number, allowOverachievement: boolean): number => {
+const achieve = (
+  total: number,
+  targetOutput: number,
+  allowOverachievement: boolean,
+  measure: Measure
+): number => {
   if (targetOutput === 0) {
     return 0;
   }
-  return applyOverachievementPolicy((total / targetOutput) * 100, allowOverachievement);
+  const raw = (total / targetOutput) * 100;
+  if (measure === Measure.Percentage) {
+    return Math.min(raw, 100);
+  }
+  return applyOverachievementPolicy(raw, allowOverachievement);
 };
 
 /** Uncapped weighted score = weight × (% achievement / 100) */
@@ -112,16 +126,16 @@ export const calculateScorecard = (input: {
   const q3Total = quarterTotal(measure, months.slice(6, 9));
   const q4Total = quarterTotal(measure, months.slice(9, 12));
 
-  const q1Achieve = achieve(q1Total, targetOutput, allowOverachievement);
-  const q2Achieve = achieve(q2Total, targetOutput, allowOverachievement);
-  const q3Achieve = achieve(q3Total, targetOutput, allowOverachievement);
-  const q4Achieve = achieve(q4Total, targetOutput, allowOverachievement);
+  const q1Achieve = achieve(q1Total, targetOutput, allowOverachievement, measure);
+  const q2Achieve = achieve(q2Total, targetOutput, allowOverachievement, measure);
+  const q3Achieve = achieve(q3Total, targetOutput, allowOverachievement, measure);
+  const q4Achieve = achieve(q4Total, targetOutput, allowOverachievement, measure);
 
   const cumulativeTotal =
     measure === Measure.Percentage
       ? average(months)
       : months.reduce((a, b) => a + b, 0);
-  const cumulativeAchieve = achieve(cumulativeTotal, targetOutput, allowOverachievement);
+  const cumulativeAchieve = achieve(cumulativeTotal, targetOutput, allowOverachievement, measure);
 
   return {
     q1: { total: q1Total, achieve: q1Achieve, weighted: weighted(q1Achieve, weight) },
