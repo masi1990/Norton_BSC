@@ -937,6 +937,9 @@ export function CorporateCardKpisClient() {
   const [pageInitiativesViewMode, setPageInitiativesViewMode] = useState<"cards" | "lines">("cards");
   const [pageInitiativeSearchDraft, setPageInitiativeSearchDraft] = useState("");
   const [pageInitiativeSearchApplied, setPageInitiativeSearchApplied] = useState("");
+  const [createInitiativesViewMode, setCreateInitiativesViewMode] = useState<"cards" | "lines">("lines");
+  const [createInitiativeSearchDraft, setCreateInitiativeSearchDraft] = useState("");
+  const [createInitiativeSearchApplied, setCreateInitiativeSearchApplied] = useState("");
   const [linesInlineDrafts, setLinesInlineDrafts] = useState<
     Record<string, { title: string; targetOutput: string }>
   >({});
@@ -1201,6 +1204,20 @@ export function CorporateCardKpisClient() {
         technicalCommittees
       }),
     [createInitiativesToSave, form.isStandardsKpi, technicalCommittees]
+  );
+  const visibleCreateInitiatives = useMemo(
+    () =>
+      sortedCreateInitiatives.filter((item) =>
+        initiativeMatchesSearch(
+          [
+            item.title,
+            resolveInitiativeTcCode(item, technicalCommittees),
+            technicalCommittees.find((tc) => tc.id === item.technicalCommitteeId)?.code
+          ],
+          createInitiativeSearchApplied
+        )
+      ),
+    [sortedCreateInitiatives, technicalCommittees, createInitiativeSearchApplied]
   );
 
   const initiativesTargetOutputSum = useMemo(() => {
@@ -2540,6 +2557,18 @@ export function CorporateCardKpisClient() {
                       />
                     </div>
                   </div>
+                  <InitiativesViewToolbar
+                    viewMode={createInitiativesViewMode}
+                    onViewModeChange={setCreateInitiativesViewMode}
+                    searchDraft={createInitiativeSearchDraft}
+                    onSearchDraftChange={setCreateInitiativeSearchDraft}
+                    appliedSearch={createInitiativeSearchApplied}
+                    onSearch={() => setCreateInitiativeSearchApplied(createInitiativeSearchDraft)}
+                    onClearSearch={() => {
+                      setCreateInitiativeSearchDraft("");
+                      setCreateInitiativeSearchApplied("");
+                    }}
+                  />
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -2559,46 +2588,67 @@ export function CorporateCardKpisClient() {
                     ) : null}
                   </div>
                   {createInitiativesToSave.length > 0 ? (
-                    <div className="overflow-hidden rounded-md border border-slate-200">
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                          <tr>
-                            {form.isStandardsKpi ? <th className="px-3 py-2 font-semibold">TC</th> : null}
-                            <th className="px-3 py-2 font-semibold">Initiative</th>
-                            <th className="px-3 py-2 font-semibold">Target</th>
-                            <th className="px-3 py-2 font-semibold">Responsible</th>
-                            <th className="px-3 py-2 font-semibold" />
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sortedCreateInitiatives.map((item) => (
-                            <tr key={item.id} className="border-t border-slate-100">
-                              {form.isStandardsKpi ? (
-                                <td className="px-3 py-2 tabular-nums text-slate-700">
-                                  {technicalCommittees.find((tc) => tc.id === item.technicalCommitteeId)?.code ?? "—"}
-                                </td>
-                              ) : null}
-                              <td className="px-3 py-2 align-top text-slate-900">{item.title}</td>
-                              <td className="px-3 py-2 align-top tabular-nums text-slate-700">{item.targetOutput || "0"}</td>
-                              <td className="px-3 py-2 align-top text-slate-700">
-                                <ResponsibilitySummary
-                                  responsibility={resolveResponsibilityFromTeam(item, users)}
-                                />
-                              </td>
-                              <td className="px-3 py-2 text-right">
-                                <button
-                                  type="button"
-                                  className="text-xs font-medium text-rose-700 hover:text-rose-900"
-                                  onClick={() => removeInitiativeDraftById(item.id)}
-                                >
-                                  Remove
-                                </button>
-                              </td>
+                    createInitiativesViewMode === "lines" ? (
+                      <div className="overflow-hidden rounded-md border border-slate-200">
+                        <table className="w-full text-left text-sm">
+                          <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                            <tr>
+                              {form.isStandardsKpi ? <th className="px-3 py-2 font-semibold">TC</th> : null}
+                              <th className="px-3 py-2 font-semibold">Initiative</th>
+                              <th className="px-3 py-2 font-semibold">Target</th>
+                              <th className="px-3 py-2 font-semibold">Responsible</th>
+                              <th className="px-3 py-2 font-semibold" />
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody>
+                            {visibleCreateInitiatives.map((item) => (
+                              <tr key={item.id} className="border-t border-slate-100">
+                                {form.isStandardsKpi ? (
+                                  <td className="px-3 py-2 tabular-nums text-slate-700">
+                                    {technicalCommittees.find((tc) => tc.id === item.technicalCommitteeId)?.code ?? "—"}
+                                  </td>
+                                ) : null}
+                                <td className="px-3 py-2 align-top text-slate-900">{item.title}</td>
+                                <td className="px-3 py-2 align-top tabular-nums text-slate-700">{item.targetOutput || "0"}</td>
+                                <td className="px-3 py-2 align-top text-slate-700">
+                                  <ResponsibilitySummary
+                                    responsibility={resolveResponsibilityFromTeam(item, users)}
+                                  />
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    className="text-xs font-medium text-rose-700 hover:text-rose-900"
+                                    onClick={() => removeInitiativeDraftById(item.id)}
+                                  >
+                                    Remove
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <ul className="space-y-2">
+                        {visibleCreateInitiatives.map((item) => (
+                          <li key={item.id} className="rounded-md border border-slate-200 bg-white p-3 text-sm">
+                            <p className="font-medium text-slate-900">{item.title}</p>
+                            <p className="mt-1 text-xs text-slate-600">Target: {item.targetOutput || "0"}</p>
+                            <div className="mt-2">
+                              <ResponsibilitySummary responsibility={resolveResponsibilityFromTeam(item, users)} />
+                            </div>
+                            <button
+                              type="button"
+                              className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900"
+                              onClick={() => removeInitiativeDraftById(item.id)}
+                            >
+                              Remove
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )
                   ) : (
                     <p className="text-xs text-slate-500">No initiatives added yet — optional for standalone KPIs.</p>
                   )}
