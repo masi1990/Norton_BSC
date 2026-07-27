@@ -28,18 +28,20 @@ function compareLocale(a: string, b: string) {
  * Display order for initiatives.
  * - Standards KPI lists: by TC code ascending, then title.
  * - Normal KPI lists: by title A→Z.
- * - Flat mixed lists (isStandardsKpi false): rows with a TC code sort by code first,
+ * - Flat mixed lists (`mode: "flat"`): rows with a TC code sort by code first,
  *   then title-only rows by title (spec: TC code when present else title).
  */
 export function sortInitiativesForDisplay<T extends InitiativeDisplaySortItem>(
   initiatives: T[],
   options: {
     isStandardsKpi?: boolean;
+    mode?: "flat";
     technicalCommittees?: TechnicalCommitteeCodeRef[];
   } = {}
 ): T[] {
   const committees = options.technicalCommittees ?? [];
   const isStandards = Boolean(options.isStandardsKpi);
+  const isFlat = options.mode === "flat";
 
   return [...initiatives].sort((left, right) => {
     const leftCode = resolveInitiativeTcCode(left, committees);
@@ -53,8 +55,7 @@ export function sortInitiativesForDisplay<T extends InitiativeDisplaySortItem>(
       return compareLocale(left.title.trim(), right.title.trim());
     }
 
-    // Flat / normal: prefer code when either side has one
-    if (leftCode || rightCode) {
+    if (isFlat && (leftCode || rightCode)) {
       if (leftCode && rightCode) {
         const byCode = compareLocale(leftCode, rightCode);
         if (byCode !== 0) return byCode;

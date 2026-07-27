@@ -24,13 +24,8 @@ import {
   MAX_PERCENTAGE_MEASURE_VALUE,
   rollupInitiativeTargets
 } from "@/lib/percentageMeasure";
-import { compareSrNoThenNo } from "@/lib/srNoSort";
 import { teamFromResponsibilityRow } from "@/lib/kpiResponsibility";
-import {
-  initiativeMatchesSearch,
-  resolveInitiativeTcCode,
-  sortInitiativesForDisplay
-} from "@/lib/initiativeDisplaySort";
+import { sortInitiativesForDisplay } from "@/lib/initiativeDisplaySort";
 
 async function apiDelete(path: string): Promise<void> {
   const res = await fetch(apiUrl(path), { method: "DELETE", headers: authJsonHeaders() });
@@ -977,8 +972,8 @@ export function CorporateCardKpisClient() {
   }, [objectives, objectiveYearMap, form.fiscalYearId]);
 
   const filteredRows = useMemo(() => {
-    const list = !viewFiscalYearId ? rows : rows.filter((r) => r.fiscalYearId === viewFiscalYearId);
-    return [...list].sort(compareSrNoThenNo);
+    if (!viewFiscalYearId) return rows;
+    return rows.filter((r) => r.fiscalYearId === viewFiscalYearId);
   }, [rows, viewFiscalYearId]);
   const filteredRowsByPerspective = useMemo(() => {
     const grouped = new Map<Perspective, CorporateKpiRow[]>();

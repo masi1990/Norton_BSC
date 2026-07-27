@@ -8,7 +8,11 @@ import {
 describe("sortInitiativesForDisplay", () => {
   it("sorts normal KPI initiatives A→Z by title", () => {
     const sorted = sortInitiativesForDisplay(
-      [{ title: "Zebra" }, { title: "alpha" }, { title: "Beta" }],
+      [
+        { title: "Zebra", technicalCommittee: { code: "TC/01" } },
+        { title: "alpha", technicalCommittee: { code: "TC/99" } },
+        { title: "Beta" }
+      ],
       { isStandardsKpi: false }
     );
     expect(sorted.map((row) => row.title)).toEqual(["alpha", "Beta", "Zebra"]);
@@ -56,14 +60,14 @@ describe("sortInitiativesForDisplay", () => {
     expect(sorted.map((row) => row.title)).toEqual(["No TC A", "No TC Z"]);
   });
 
-  it("for flat mixed lists, prefers TC code when present else title", () => {
+  it("for explicit flat mixed lists, prefers TC code when present else title", () => {
     const sorted = sortInitiativesForDisplay(
       [
         { title: "Zebra" },
         { title: "TC line", technicalCommittee: { code: "TC/01" } },
         { title: "alpha" }
       ],
-      { isStandardsKpi: false, technicalCommittees: [] }
+      { mode: "flat", technicalCommittees: [] }
     );
     // Comparator: if either side has a TC code, compare by code (empty codes sort after coded rows),
     // else by title. Spec allows "TC code when present else title".
