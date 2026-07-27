@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, Fragment, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Loader2, Plus, X } from "lucide-react";
 import { apiJson, apiUrl, authJsonHeaders } from "@/lib/api";
 import { roleHasAtLeast } from "@/lib/app-roles";
@@ -20,8 +21,16 @@ import {
   capTargetOutputForMeasure,
   clampPercentageMeasureValue,
   isPercentageMeasure,
-  MAX_PERCENTAGE_MEASURE_VALUE
+  MAX_PERCENTAGE_MEASURE_VALUE,
+  rollupInitiativeTargets
 } from "@/lib/percentageMeasure";
+import { compareSrNoThenNo } from "@/lib/srNoSort";
+import { teamFromResponsibilityRow } from "@/lib/kpiResponsibility";
+import {
+  initiativeMatchesSearch,
+  resolveInitiativeTcCode,
+  sortInitiativesForDisplay
+} from "@/lib/initiativeDisplaySort";
 
 async function apiDelete(path: string): Promise<void> {
   const res = await fetch(apiUrl(path), { method: "DELETE", headers: authJsonHeaders() });
@@ -202,26 +211,8 @@ function sanitizeKpiTeam<T extends KpiTeamFields>(team: T): T {
   };
 }
 
-function teamFromRow(row: {
-  ownerUserId?: string | null;
-  supervisorUserId?: string | null;
-  owner?: { id: string; name: string; email?: string } | null;
-  supervisor?: { id: string; name: string; email?: string } | null;
-  responsibleUsers?: { user: { id: string; name: string; email?: string } }[];
-}): KpiTeamFields {
-  const ownerUserId = row.ownerUserId ?? row.owner?.id ?? "";
-  const supervisorUserId = row.supervisorUserId ?? row.supervisor?.id ?? "";
-  const fromJoin = (row.responsibleUsers ?? []).map((join) => join.user.id);
-  const assigneeUserIds = ownerUserId
-    ? fromJoin.filter((id) => id !== ownerUserId && id !== supervisorUserId)
-    : fromJoin.length > 0
-      ? fromJoin.slice(1).filter((id) => id !== supervisorUserId)
-      : [];
-  return sanitizeKpiTeam({
-    ownerUserId,
-    supervisorUserId,
-    assigneeUserIds
-  });
+function teamFromRow(row: Parameters<typeof teamFromResponsibilityRow>[0]): KpiTeamFields {
+  return teamFromResponsibilityRow(row);
 }
 
 type ResponsibilityEntity = {
@@ -388,6 +379,62 @@ function initiativeEditsFromRow(row: CorporateKpiRow): Record<string, Initiative
     };
     return acc;
   }, {});
+}
+
+function resolveFormWeight(weight: string): number {
+  const n = Number(weight);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return n;
+}
+
+function sortedIdsEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.every((value, index) => value === right[index]);
+}
+
+function initiativeEditDraftsEqual(a: InitiativeEditDraft, b: InitiativeEditDraft): boolean {
+  return (
+    a.title.trim() === b.title.trim() &&
+    (a.details.trim() || "") === (b.details.trim() || "") &&
+    String(a.targetOutput ?? "").trim() === String(b.targetOutput ?? "").trim() &&
+    (a.technicalCommitteeId || "") === (b.technicalCommitteeId || "") &&
+    (a.ownerUserId ?? null) === (b.ownerUserId ?? null) &&
+    (a.supervisorUserId ?? null) === (b.supervisorUserId ?? null) &&
+    sortedIdsEqual(a.assigneeUserIds, b.assigneeUserIds)
+  );
+}
+
+function buildInitiativeBatchPayload(
+  item: Initiative,
+  draft: InitiativeEditDraft,
+  departmentId: string | null,
+  isStandardsKpi: boolean,
+  measure: CorporateKpiRow["measure"],
+  committees: TechnicalCommittee[]
+) {
+  const title =
+    isStandardsKpi && draft.technicalCommitteeId
+      ? standardsInitiativeTitle(draft.technicalCommitteeId, committees, draft.title.trim())
+      : draft.title.trim();
+  let team = sanitizeKpiTeam(draft);
+  if (isStandardsKpi && draft.technicalCommitteeId && !team.ownerUserId) {
+    team = sanitizeKpiTeam({
+      ...team,
+      ...tcManagerOwnerPatch(draft.technicalCommitteeId, committees)
+    });
+  }
+  const trimmedDetails = draft.details.trim();
+  return {
+    id: item.id,
+    title,
+    ...(trimmedDetails ? { details: trimmedDetails } : { details: null }),
+    targetOutput: capTargetOutputForMeasure(measure, Number(draft.targetOutput || 0)),
+    departmentId,
+    technicalCommitteeId: draft.technicalCommitteeId || null,
+    ...teamPayload(team)
+  };
 }
 
 function mergeInitiativeEditDraft(
@@ -771,7 +818,13 @@ type CrudStatus =
   | { kind: "success"; message: string }
   | { kind: "error"; message: string };
 
+const corporateKpiListPath = (includeInactive: boolean) =>
+  `/api/kpis/corporate${includeInactive ? "?includeInactive=1" : ""}`;
+
 export function CorporateCardKpisClient() {
+  const searchParams = useSearchParams();
+  const fiscalYearIdFromQuery = searchParams.get("fiscalYearId") ?? "";
+
   const [fiscalYears, setFiscalYears] = useState<FiscalYear[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [objectives, setObjectives] = useState<StrategicObjective[]>([]);
@@ -794,6 +847,7 @@ export function CorporateCardKpisClient() {
   const [editInitiatives, setEditInitiatives] = useState<Initiative[]>([]);
   const [editNewInitiative, setEditNewInitiative] = useState(emptyInitiativeForm);
   const [initiativeEdits, setInitiativeEdits] = useState<Record<string, InitiativeEditDraft>>({});
+  const [baselineInitiativeEdits, setBaselineInitiativeEdits] = useState<Record<string, InitiativeEditDraft>>({});
   const [savingInitiativeId, setSavingInitiativeId] = useState<string | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -803,6 +857,7 @@ export function CorporateCardKpisClient() {
   const [responsibilityDetailsRow, setResponsibilityDetailsRow] = useState<CorporateKpiRow | null>(null);
   const readOnlySession = useIsReadOnlySession();
   const [canManageKpis, setCanManageKpis] = useState(false);
+  const [canViewInactiveKpis, setCanViewInactiveKpis] = useState(false);
   const [viewFiscalYearId, setViewFiscalYearId] = useState("");
   const [evidenceModal, setEvidenceModal] = useState<{
     corporateKpiId: string;
@@ -847,16 +902,17 @@ export function CorporateCardKpisClient() {
     try {
       const me = await apiJson<Me>("/api/auth/me");
       const elevated = roleHasAtLeast(me.role, "Manager");
+      const inactiveQ = elevated ? "?includeInactive=1" : "";
       const [fy, g, so, outcomes, actions, d, tcs, us, kpis] = await Promise.all([
         apiJson<FiscalYear[]>("/api/ref/fiscal-years"),
-        apiJson<Goal[]>("/api/ref/goals"),
-        apiJson<StrategicObjective[]>("/api/ref/strategic-objectives"),
-        apiJson<StrategicOutcomeRef[]>("/api/ref/strategic-outcomes"),
-        apiJson<KeyStrategicActionRef[]>("/api/ref/key-strategic-actions"),
+        apiJson<Goal[]>(`/api/ref/goals${inactiveQ}`),
+        apiJson<StrategicObjective[]>(`/api/ref/strategic-objectives${inactiveQ}`),
+        apiJson<StrategicOutcomeRef[]>(`/api/ref/strategic-outcomes${inactiveQ}`),
+        apiJson<KeyStrategicActionRef[]>(`/api/ref/key-strategic-actions${inactiveQ}`),
         apiJson<Department[]>("/api/ref/departments"),
         apiJson<TechnicalCommittee[]>("/api/ref/technical-committees").catch(() => [] as TechnicalCommittee[]),
         elevated ? apiJson<UserOption[]>("/api/ref/user-options").catch(() => [] as UserOption[]) : Promise.resolve([] as UserOption[]),
-        apiJson<CorporateKpiRow[]>("/api/kpis/corporate")
+        apiJson<CorporateKpiRow[]>(corporateKpiListPath(elevated))
       ]);
       setFiscalYears(fy);
       setGoals(g);
@@ -868,8 +924,11 @@ export function CorporateCardKpisClient() {
       setUsers(us);
       setRows(kpis);
       setCanManageKpis(elevated && !readOnlySession);
+      setCanViewInactiveKpis(elevated);
       const activeFy = fy.find((f) => f.isActive) ?? fy[0];
-      const defaultFyId = activeFy?.id || "";
+      const queryFyId =
+        fiscalYearIdFromQuery && fy.some((f) => f.id === fiscalYearIdFromQuery) ? fiscalYearIdFromQuery : "";
+      const defaultFyId = queryFyId || activeFy?.id || "";
       setViewFiscalYearId((prev) => (prev && fy.some((f) => f.id === prev) ? prev : defaultFyId));
       setForm((prev) => ({
         ...prev,
@@ -880,13 +939,26 @@ export function CorporateCardKpisClient() {
     } finally {
       setLoading(false);
     }
-  }, [readOnlySession]);
+  }, [fiscalYearIdFromQuery, readOnlySession]);
+
+  const refreshCorporateRows = useCallback(async () => {
+    const refreshed = await apiJson<CorporateKpiRow[]>(corporateKpiListPath(canViewInactiveKpis));
+    setRows(refreshed);
+    return refreshed;
+  }, [canViewInactiveKpis]);
 
   useEffect(() => {
     queueMicrotask(() => {
       void loadAll();
     });
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!fiscalYearIdFromQuery || fiscalYears.length === 0) return;
+    if (fiscalYears.some((fy) => fy.id === fiscalYearIdFromQuery)) {
+      setViewFiscalYearId(fiscalYearIdFromQuery);
+    }
+  }, [fiscalYearIdFromQuery, fiscalYears]);
 
   const objectiveYearMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -905,8 +977,8 @@ export function CorporateCardKpisClient() {
   }, [objectives, objectiveYearMap, form.fiscalYearId]);
 
   const filteredRows = useMemo(() => {
-    if (!viewFiscalYearId) return rows;
-    return rows.filter((r) => r.fiscalYearId === viewFiscalYearId);
+    const list = !viewFiscalYearId ? rows : rows.filter((r) => r.fiscalYearId === viewFiscalYearId);
+    return [...list].sort(compareSrNoThenNo);
   }, [rows, viewFiscalYearId]);
   const filteredRowsByPerspective = useMemo(() => {
     const grouped = new Map<Perspective, CorporateKpiRow[]>();
@@ -977,10 +1049,20 @@ export function CorporateCardKpisClient() {
   }, [responsibilityDetailsRow, users]);
 
   const createInitiativesToSave = initiativeDrafts;
+  const sortedCreateInitiatives = useMemo(
+    () =>
+      sortInitiativesForDisplay(createInitiativesToSave, {
+        isStandardsKpi: form.isStandardsKpi,
+        technicalCommittees
+      }),
+    [createInitiativesToSave, form.isStandardsKpi, technicalCommittees]
+  );
 
   const initiativesTargetOutputSum = useMemo(() => {
-    const sum = createInitiativesToSave.reduce((acc, item) => acc + Number(item.targetOutput || 0), 0);
-    return isPercentageMeasure(form.measure) ? clampPercentageMeasureValue(sum) : sum;
+    return rollupInitiativeTargets(
+      form.measure,
+      createInitiativesToSave.map((item) => item.targetOutput)
+    );
   }, [createInitiativesToSave, form.measure]);
 
   const hasCreateInitiatives = createInitiativesToSave.length > 0;
@@ -1045,10 +1127,13 @@ export function CorporateCardKpisClient() {
     setError(null);
     setInitiativeDrafts((prev) => {
       const next = [...prev, draft];
-      const sum = next.reduce((acc, item) => acc + Number(item.targetOutput || 0), 0);
+      const rolledUp = rollupInitiativeTargets(
+        form.measure,
+        next.map((item) => item.targetOutput)
+      );
       setForm((formPrev) => ({
         ...formPrev,
-        targetOutput: String(sum),
+        targetOutput: String(rolledUp),
         ...defaultTeamFields()
       }));
       return next;
@@ -1077,20 +1162,26 @@ export function CorporateCardKpisClient() {
           ...tcManagerOwnerPatch(tc.id, technicalCommittees)
         }))
     ];
-    const sum = next.reduce((acc, item) => acc + Number(item.targetOutput || 0), 0);
+    const rolledUp = rollupInitiativeTargets(
+      form.measure,
+      next.map((item) => item.targetOutput)
+    );
     setInitiativeDrafts(next);
-    setForm((prev) => ({ ...prev, targetOutput: String(sum), ...defaultTeamFields() }));
+    setForm((prev) => ({ ...prev, targetOutput: String(rolledUp), ...defaultTeamFields() }));
     setStatus({
       kind: "success",
       message: `Added ${remaining.length} technical committee initiative${remaining.length === 1 ? "" : "s"}.`
     });
   };
 
-  const removeInitiativeDraft = (idx: number) => {
+  const removeInitiativeDraftById = (id: string) => {
     setInitiativeDrafts((prev) => {
-      const next = prev.filter((_row, i) => i !== idx);
-      const sum = next.reduce((acc, item) => acc + Number(item.targetOutput || 0), 0);
-      setForm((formPrev) => ({ ...formPrev, targetOutput: next.length > 0 ? String(sum) : "" }));
+      const next = prev.filter((row) => row.id !== id);
+      const rolledUp = rollupInitiativeTargets(
+        form.measure,
+        next.map((item) => item.targetOutput)
+      );
+      setForm((formPrev) => ({ ...formPrev, targetOutput: next.length > 0 ? String(rolledUp) : "" }));
       return next;
     });
   };
@@ -1227,7 +1318,7 @@ export function CorporateCardKpisClient() {
           targetOutput: hasCreateInitiatives
             ? initiativesTargetOutputSum
             : capTargetOutputForMeasure(form.measure, Number(form.targetOutput || 0)),
-          weight: Number(form.weight || 0),
+          weight: resolveFormWeight(form.weight),
           fiscalYearId: form.fiscalYearId,
           owningDepartmentId: form.departmentId,
           applicabilityScope: "SelectedDepartments",
@@ -1249,7 +1340,7 @@ export function CorporateCardKpisClient() {
 
       if (hasCreateInitiatives) {
         for (const [idx, initiative] of createInitiativesToSave.entries()) {
-          await apiJson(`/api/kpis/corporate/${created.id}/initiatives`, {
+          await apiJson(`/api/kpis/corporate/${created.id}/initiatives?deferCascade=1`, {
             method: "POST",
             body: JSON.stringify({
               title: initiative.title,
@@ -1262,6 +1353,9 @@ export function CorporateCardKpisClient() {
             })
           });
         }
+        await apiJson(`/api/kpis/corporate/${created.id}/initiatives/finalize-cascades`, {
+          method: "POST"
+        });
       }
 
       setForm((prev) => ({
@@ -1316,13 +1410,16 @@ export function CorporateCardKpisClient() {
     setEditInitiatives(realInitiatives);
     setEditNewInitiative(emptyInitiativeForm());
     setInitiativeEdits(initiativeEditsFromRow(row));
+    setBaselineInitiativeEdits(initiativeEditsFromRow(row));
     setEditError(null);
     setEditingRowId(row.id);
   };
 
   const syncEditInitiativesFromRow = (row: CorporateKpiRow) => {
+    const edits = initiativeEditsFromRow(row);
     setEditInitiatives(realInitiativesFor(row));
-    setInitiativeEdits(initiativeEditsFromRow(row));
+    setInitiativeEdits(edits);
+    setBaselineInitiativeEdits(edits);
   };
 
   const patchInitiativeEdit = async (
@@ -1358,11 +1455,28 @@ export function CorporateCardKpisClient() {
   };
 
   const saveAllInitiativeEdits = async (corporateKpiId: string, departmentId: string | null) => {
-    for (const item of editInitiatives) {
+    const changed = editInitiatives.flatMap((item) => {
       const draft = initiativeEdits[item.id];
-      if (!draft) continue;
-      await patchInitiativeEdit(corporateKpiId, item.id, draft, departmentId, editForm.isStandardsKpi);
-    }
+      const baseline = baselineInitiativeEdits[item.id];
+      if (!draft || !baseline || initiativeEditDraftsEqual(draft, baseline)) {
+        return [];
+      }
+      return [
+        buildInitiativeBatchPayload(
+          item,
+          draft,
+          departmentId,
+          editForm.isStandardsKpi,
+          editForm.measure as CorporateKpiRow["measure"],
+          technicalCommittees
+        )
+      ];
+    });
+    if (changed.length === 0) return;
+    await apiJson(`/api/kpis/corporate/${corporateKpiId}/initiatives/batch`, {
+      method: "PATCH",
+      body: JSON.stringify({ initiatives: changed })
+    });
   };
 
   const closeEditModal = () => {
@@ -1378,11 +1492,13 @@ export function CorporateCardKpisClient() {
   const hasEditInitiatives = editInitiatives.length > 0;
 
   const editInitiativesTargetSum = useMemo(() => {
-    const sum = editInitiatives.reduce((total, item) => {
-      const draft = initiativeEdits[item.id];
-      return total + Number(draft?.targetOutput ?? item.targetOutput ?? 0);
-    }, 0);
-    return isPercentageMeasure(editForm.measure) ? clampPercentageMeasureValue(sum) : sum;
+    return rollupInitiativeTargets(
+      editForm.measure,
+      editInitiatives.map((item) => {
+        const draft = initiativeEdits[item.id];
+        return draft?.targetOutput ?? item.targetOutput ?? 0;
+      })
+    );
   }, [editInitiatives, initiativeEdits, editForm.measure]);
 
   const usedEditTcIds = useMemo(
@@ -1466,8 +1582,7 @@ export function CorporateCardKpisClient() {
           ...teamPayload(draft)
         })
       });
-      const refreshed = await apiJson<CorporateKpiRow[]>("/api/kpis/corporate");
-      setRows(refreshed);
+      const refreshed = await refreshCorporateRows();
       const fresh = refreshed.find((r) => r.id === editingRowId);
       if (fresh) syncEditInitiativesFromRow(fresh);
       setEditNewInitiative(emptyInitiativeForm());
@@ -1494,8 +1609,7 @@ export function CorporateCardKpisClient() {
         editForm.departmentId || null,
         editForm.isStandardsKpi
       );
-      const refreshed = await apiJson<CorporateKpiRow[]>("/api/kpis/corporate");
-      setRows(refreshed);
+      const refreshed = await refreshCorporateRows();
       const fresh = refreshed.find((row) => row.id === editingRowId);
       if (fresh) syncEditInitiativesFromRow(fresh);
       setStatus({ kind: "success", message: "Initiative updated." });
@@ -1521,8 +1635,7 @@ export function CorporateCardKpisClient() {
         delete next[initiativeId];
         return next;
       });
-      const refreshed = await apiJson<CorporateKpiRow[]>("/api/kpis/corporate");
-      setRows(refreshed);
+      await refreshCorporateRows();
       setStatus({ kind: "success", message: `"${removedTitle}" removed.` });
     } catch (e) {
       const message = (e as Error).message;
@@ -1566,10 +1679,10 @@ export function CorporateCardKpisClient() {
           targetOutput: hasEditInitiatives
             ? editInitiativesTargetSum
             : capTargetOutputForMeasure(editForm.measure, Number(editForm.targetOutput || 0)),
-          weight: Number(editForm.weight || 0),
+          weight: resolveFormWeight(editForm.weight),
           fiscalYearId: editForm.fiscalYearId,
           owningDepartmentId: editForm.departmentId || null,
-          ...(hasEditInitiatives ? emptyTeamPayload() : teamPayload(editForm)),
+          ...(hasEditInitiatives ? {} : teamPayload(editForm)),
           useCanonicalFinancialValues: editForm.useCanonicalFinancialValues,
           aggregationMode: resolvedAggregationMode({
             useCanonicalFinancialValues: editForm.useCanonicalFinancialValues,
@@ -1584,7 +1697,7 @@ export function CorporateCardKpisClient() {
         })
       });
       closeEditModal();
-      await loadAll();
+      await refreshCorporateRows();
       setStatus({
         kind: "success",
         message: "KPI line updated."
@@ -1914,11 +2027,12 @@ export function CorporateCardKpisClient() {
                       <input
                         className={formFieldClass}
                         type="number"
-                        min={0}
+                        min={0.1}
+                        max={100}
                         step="any"
+                        placeholder="1"
                         value={form.weight}
                         onChange={(e) => setForm((prev) => ({ ...prev, weight: e.target.value }))}
-                        required
                       />
                     </label>
                     <label className="text-sm">
@@ -1935,7 +2049,11 @@ export function CorporateCardKpisClient() {
                         required={!hasCreateInitiatives}
                       />
                       {hasCreateInitiatives ? (
-                        <span className="mt-1 block text-[11px] text-slate-500">Summed from initiatives below.</span>
+                        <span className="mt-1 block text-[11px] text-slate-500">
+                          {isPercentageMeasure(form.measure)
+                            ? "Averaged from initiatives below."
+                            : "Summed from initiatives below."}
+                        </span>
                       ) : null}
                     </label>
                   </div>
@@ -2261,7 +2379,7 @@ export function CorporateCardKpisClient() {
                           </tr>
                         </thead>
                         <tbody>
-                          {createInitiativesToSave.map((item, idx) => (
+                          {sortedCreateInitiatives.map((item) => (
                             <tr key={item.id} className="border-t border-slate-100">
                               {form.isStandardsKpi ? (
                                 <td className="px-3 py-2 tabular-nums text-slate-700">
@@ -2279,7 +2397,7 @@ export function CorporateCardKpisClient() {
                                 <button
                                   type="button"
                                   className="text-xs font-medium text-rose-700 hover:text-rose-900"
-                                  onClick={() => removeInitiativeDraft(idx)}
+                                  onClick={() => removeInitiativeDraftById(item.id)}
                                 >
                                   Remove
                                 </button>
@@ -2388,6 +2506,13 @@ export function CorporateCardKpisClient() {
                       {rowsForPerspective.map((row) => {
                         const expanded = !!expandedRows[row.id];
                         const realInitiatives = realInitiativesFor(row);
+                        const displayedTargetOutput =
+                          realInitiatives.length > 0
+                            ? rollupInitiativeTargets(
+                                row.measure,
+                                realInitiatives.map((initiative) => initiative.targetOutput)
+                              )
+                            : row.targetOutput;
                         const responsibilityScopes = responsibilityScopesForKpi(row, users);
                         const hasResponsibility = responsibilityScopes.some(
                           (entry) =>
@@ -2417,7 +2542,7 @@ export function CorporateCardKpisClient() {
                               </td>
                               <td className="px-3 py-3 tabular-nums text-slate-800">{row.weight}</td>
                               <td className="px-3 py-3 text-slate-700">{row.measure}</td>
-                              <td className="px-3 py-3 tabular-nums text-slate-800">{row.targetOutput}</td>
+                              <td className="px-3 py-3 tabular-nums text-slate-800">{displayedTargetOutput}</td>
                               <td className="px-3 py-3">
                                 <CascadeLineIndicators
                                   aggregationMode={row.aggregationMode}
@@ -2510,7 +2635,10 @@ export function CorporateCardKpisClient() {
                                           </tr>
                                         </thead>
                                         <tbody>
-                                          {realInitiatives.map((initiative) => (
+                                          {sortInitiativesForDisplay(realInitiatives, {
+                                            isStandardsKpi: row.isStandardsKpi,
+                                            technicalCommittees
+                                          }).map((initiative) => (
                                             <tr key={initiative.id} className="border-t border-slate-100 align-top">
                                               <td className="break-words px-3 py-2 font-medium text-slate-900">
                                                 {initiative.title}
@@ -2942,11 +3070,12 @@ export function CorporateCardKpisClient() {
                   <input
                     className="w-full rounded-md border border-slate-300 px-3 py-2"
                     type="number"
-                    min={0}
+                    min={0.1}
+                    max={100}
                     step="any"
+                    placeholder="1"
                     value={editForm.weight}
                     onChange={(e) => setEditForm((prev) => ({ ...prev, weight: e.target.value }))}
-                    required
                   />
                 </label>
                 <label className="text-sm">
@@ -3016,7 +3145,10 @@ export function CorporateCardKpisClient() {
                   <p className="text-xs text-slate-500">No initiatives.</p>
                 ) : (
                   <ul className="mb-3 space-y-2 text-sm">
-                    {editInitiatives.map((item) => (
+                    {sortInitiativesForDisplay(editInitiatives, {
+                      isStandardsKpi: editForm.isStandardsKpi,
+                      technicalCommittees
+                    }).map((item) => (
                       <li key={item.id} className="rounded-md border border-slate-200 bg-slate-50 p-2">
                         <div className={`grid gap-2 ${editForm.isStandardsKpi ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
                           {editForm.isStandardsKpi ? (
