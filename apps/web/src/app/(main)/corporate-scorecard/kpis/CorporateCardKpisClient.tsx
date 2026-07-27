@@ -2,7 +2,18 @@
 
 import { FormEvent, Fragment, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Loader2, Plus, X } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  LayoutGrid,
+  List,
+  Loader2,
+  Plus,
+  Search,
+  X
+} from "lucide-react";
 import { apiJson, apiUrl, authJsonHeaders } from "@/lib/api";
 import { roleHasAtLeast } from "@/lib/app-roles";
 import { CanonicalFinancialMonthsEditor } from "@/components/CanonicalFinancialMonthsEditor";
@@ -25,7 +36,11 @@ import {
   rollupInitiativeTargets
 } from "@/lib/percentageMeasure";
 import { teamFromResponsibilityRow } from "@/lib/kpiResponsibility";
-import { sortInitiativesForDisplay } from "@/lib/initiativeDisplaySort";
+import {
+  initiativeMatchesSearch,
+  resolveInitiativeTcCode,
+  sortInitiativesForDisplay
+} from "@/lib/initiativeDisplaySort";
 import { compareSrNoThenNo } from "@/lib/srNoSort";
 
 async function apiDelete(path: string): Promise<void> {
@@ -817,6 +832,80 @@ type CrudStatus =
 const corporateKpiListPath = (includeInactive: boolean) =>
   `/api/kpis/corporate${includeInactive ? "?includeInactive=1" : ""}`;
 
+function InitiativesViewToolbar(props: {
+  viewMode: "cards" | "lines";
+  onViewModeChange: (mode: "cards" | "lines") => void;
+  searchDraft: string;
+  onSearchDraftChange: (value: string) => void;
+  onSearch: () => void;
+  onClearSearch: () => void;
+  appliedSearch: string;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between ${props.className ?? ""}`}
+    >
+      <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-sm">
+        <button
+          type="button"
+          className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 ${
+            props.viewMode === "cards" ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-50"
+          }`}
+          onClick={() => props.onViewModeChange("cards")}
+        >
+          <LayoutGrid className="h-3.5 w-3.5" />
+          Cards
+        </button>
+        <button
+          type="button"
+          className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 ${
+            props.viewMode === "lines" ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-50"
+          }`}
+          onClick={() => props.onViewModeChange("lines")}
+        >
+          <List className="h-3.5 w-3.5" />
+          Lines
+        </button>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2 sm:justify-end">
+        <label className="min-w-[12rem] flex-1 text-sm sm:max-w-xs">
+          <span className="mb-1 block font-medium text-slate-700">Search initiatives</span>
+          <input
+            className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
+            value={props.searchDraft}
+            onChange={(event) => props.onSearchDraftChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                props.onSearch();
+              }
+            }}
+            placeholder="Title, TC code, parent KPI…"
+          />
+        </label>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+          onClick={props.onSearch}
+        >
+          <Search className="h-3.5 w-3.5" />
+          Search
+        </button>
+        {props.appliedSearch.trim() ? (
+          <button
+            type="button"
+            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            onClick={props.onClearSearch}
+          >
+            Clear
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function CorporateCardKpisClient() {
   const searchParams = useSearchParams();
   const fiscalYearIdFromQuery = searchParams.get("fiscalYearId") ?? "";
@@ -831,6 +920,9 @@ export function CorporateCardKpisClient() {
   const [users, setUsers] = useState<UserOption[]>([]);
   const [rows, setRows] = useState<CorporateKpiRow[]>([]);
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+  const [pageInitiativesViewMode, setPageInitiativesViewMode] = useState<"cards" | "lines">("cards");
+  const [pageInitiativeSearchDraft, setPageInitiativeSearchDraft] = useState("");
+  const [pageInitiativeSearchApplied, setPageInitiativeSearchApplied] = useState("");
   const [form, setForm] = useState<NewKpiForm>(() => defaultForm());
   const [initiativeForm, setInitiativeForm] = useState(emptyInitiativeForm);
   const [initiativeDrafts, setInitiativeDrafts] = useState<InitiativeDraft[]>([]);
@@ -2436,10 +2528,27 @@ export function CorporateCardKpisClient() {
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
-          <h2 className="text-lg font-semibold text-slate-900">KPI lines by perspective</h2>
+          <h2 className="text-lg font-semibold text-slate-900">
+            {pageInitiativesViewMode === "lines" ? "Initiatives — Lines view" : "KPI lines by perspective"}
+          </h2>
           <p className="mt-0.5 text-sm text-slate-600">
-            Existing lines grouped by BSC quadrant. Expand initiatives inline or use Edit for changes.
+            {pageInitiativesViewMode === "lines"
+              ? "Full-width Excel-style list of initiatives for the selected fiscal year. Edit title and target inline, or open Edit for ownership."
+              : "Existing lines grouped by BSC quadrant. Expand initiatives inline or use Edit for changes."}
           </p>
+          <InitiativesViewToolbar
+            className="mt-4"
+            viewMode={pageInitiativesViewMode}
+            onViewModeChange={setPageInitiativesViewMode}
+            searchDraft={pageInitiativeSearchDraft}
+            onSearchDraftChange={setPageInitiativeSearchDraft}
+            appliedSearch={pageInitiativeSearchApplied}
+            onSearch={() => setPageInitiativeSearchApplied(pageInitiativeSearchDraft)}
+            onClearSearch={() => {
+              setPageInitiativeSearchDraft("");
+              setPageInitiativeSearchApplied("");
+            }}
+          />
         </div>
 
         <div className="space-y-4 p-5">
@@ -2502,6 +2611,20 @@ export function CorporateCardKpisClient() {
                       {rowsForPerspective.map((row) => {
                         const expanded = !!expandedRows[row.id];
                         const realInitiatives = realInitiativesFor(row);
+                        const displayedInitiatives = sortInitiativesForDisplay(realInitiatives, {
+                          isStandardsKpi: row.isStandardsKpi,
+                          technicalCommittees
+                        }).filter((initiative) =>
+                          initiativeMatchesSearch(
+                            [
+                              initiative.title,
+                              resolveInitiativeTcCode(initiative, technicalCommittees),
+                              row.specificObjective,
+                              row.strategicObjective
+                            ],
+                            pageInitiativeSearchApplied
+                          )
+                        );
                         const displayedTargetOutput =
                           realInitiatives.length > 0
                             ? rollupInitiativeTargets(
@@ -2631,10 +2754,7 @@ export function CorporateCardKpisClient() {
                                           </tr>
                                         </thead>
                                         <tbody>
-                                          {sortInitiativesForDisplay(realInitiatives, {
-                                            isStandardsKpi: row.isStandardsKpi,
-                                            technicalCommittees
-                                          }).map((initiative) => (
+                                          {displayedInitiatives.map((initiative) => (
                                             <tr key={initiative.id} className="border-t border-slate-100 align-top">
                                               <td className="break-words px-3 py-2 font-medium text-slate-900">
                                                 {initiative.title}
@@ -2672,6 +2792,9 @@ export function CorporateCardKpisClient() {
                                           ))}
                                         </tbody>
                                       </table>
+                                      {pageInitiativeSearchApplied.trim() && displayedInitiatives.length === 0 ? (
+                                        <p className="px-3 py-2 text-xs text-slate-500">No initiatives match this search.</p>
+                                      ) : null}
                                     </div>
                                   ) : (
                                     <div className="rounded-md border border-slate-200 bg-white px-2 py-1.5">
