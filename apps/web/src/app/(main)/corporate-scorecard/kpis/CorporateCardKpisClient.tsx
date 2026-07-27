@@ -95,6 +95,20 @@ type Initiative = {
   responsibleUsers?: InitiativeResponsibleUserJoin[];
   sortOrder?: number;
 };
+type FlatInitiativeLine = {
+  key: string;
+  corporateKpiId: string;
+  initiativeId: string;
+  title: string;
+  targetOutput: number;
+  parentLabel: string;
+  departmentName: string;
+  isStandardsKpi: boolean;
+  measure: CorporateKpiRow["measure"];
+  tcCode: string;
+  initiative: Initiative;
+  parentRow: CorporateKpiRow;
+};
 type ResponsibleUserJoin = { user: { id: string; name: string; email?: string } };
 type CorporateKpiRow = {
   id: string;
@@ -923,6 +937,10 @@ export function CorporateCardKpisClient() {
   const [pageInitiativesViewMode, setPageInitiativesViewMode] = useState<"cards" | "lines">("cards");
   const [pageInitiativeSearchDraft, setPageInitiativeSearchDraft] = useState("");
   const [pageInitiativeSearchApplied, setPageInitiativeSearchApplied] = useState("");
+  const [linesInlineDrafts, setLinesInlineDrafts] = useState<
+    Record<string, { title: string; targetOutput: string }>
+  >({});
+  const [savingLinesKey, setSavingLinesKey] = useState<string | null>(null);
   const [form, setForm] = useState<NewKpiForm>(() => defaultForm());
   const [initiativeForm, setInitiativeForm] = useState(emptyInitiativeForm);
   const [initiativeDrafts, setInitiativeDrafts] = useState<InitiativeDraft[]>([]);
@@ -1078,6 +1096,45 @@ export function CorporateCardKpisClient() {
     }
     return grouped;
   }, [filteredRows]);
+
+  const flatInitiativeLines = useMemo(() => {
+    const lines: FlatInitiativeLine[] = [];
+    for (const row of filteredRows) {
+      for (const initiative of realInitiativesFor(row)) {
+        lines.push({
+          key: `${row.id}:${initiative.id}`,
+          corporateKpiId: row.id,
+          initiativeId: initiative.id,
+          title: initiative.title,
+          targetOutput: Number(initiative.targetOutput ?? 0),
+          parentLabel: row.specificObjective || row.strategicObjective,
+          departmentName:
+            initiative.department?.name ??
+            row.owningDepartment?.name ??
+            row.applicableDepartments?.[0]?.department.name ??
+            "—",
+          isStandardsKpi: Boolean(row.isStandardsKpi),
+          measure: row.measure,
+          tcCode: resolveInitiativeTcCode(initiative, technicalCommittees),
+          initiative,
+          parentRow: row
+        });
+      }
+    }
+    return sortInitiativesForDisplay(
+      lines.map((line) => ({
+        ...line,
+        technicalCommittee: line.tcCode ? { code: line.tcCode } : null,
+        technicalCommitteeId: line.initiative.technicalCommitteeId ?? null
+      })),
+      { mode: "flat", technicalCommittees }
+    ).filter((line) =>
+      initiativeMatchesSearch(
+        [line.title, line.tcCode, line.parentLabel],
+        pageInitiativeSearchApplied
+      )
+    );
+  }, [filteredRows, technicalCommittees, pageInitiativeSearchApplied]);
 
   const workspaceTotals = useMemo(() => {
     const totalWeight = filteredRows.reduce((sum, row) => sum + row.weight, 0);
@@ -1707,6 +1764,53 @@ export function CorporateCardKpisClient() {
       setStatus({ kind: "error", message });
     } finally {
       setSavingInitiativeId(null);
+    }
+  };
+
+  const saveFlatInitiativeLine = async (line: FlatInitiativeLine) => {
+    const draft = linesInlineDrafts[line.key] ?? {
+      title: line.title,
+      targetOutput: String(line.targetOutput)
+    };
+    const title = draft.title.trim();
+    if (!title) {
+      setStatus({ kind: "error", message: "Initiative title is required." });
+      return;
+    }
+    setSavingLinesKey(line.key);
+    setStatus({ kind: "loading", message: "Saving initiative…" });
+    try {
+      const team = teamFromRow(line.initiative);
+      await apiJson(`/api/kpis/corporate/${line.corporateKpiId}/initiatives/${line.initiativeId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title,
+          targetOutput: capTargetOutputForMeasure(line.measure, Number(draft.targetOutput || 0)),
+          departmentId:
+            line.initiative.departmentId ??
+            line.parentRow.owningDepartment?.id ??
+            line.parentRow.applicableDepartments?.[0]?.departmentId ??
+            null,
+          technicalCommitteeId:
+            line.initiative.technicalCommitteeId ?? line.initiative.technicalCommittee?.id ?? null,
+          details: line.initiative.details ?? null,
+          ...teamPayload(team)
+        })
+      });
+      await refreshCorporateRows();
+      setLinesInlineDrafts((prev) => {
+        const next = { ...prev };
+        delete next[line.key];
+        return next;
+      });
+      setStatus({ kind: "success", message: "Initiative updated." });
+    } catch (err) {
+      setStatus({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to save initiative."
+      });
+    } finally {
+      setSavingLinesKey(null);
     }
   };
 
@@ -2551,6 +2655,112 @@ export function CorporateCardKpisClient() {
           />
         </div>
 
+        {pageInitiativesViewMode === "lines" ? (
+          <div className="w-full p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1100px] table-fixed text-left text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5 font-semibold">TC</th>
+                    <th className="px-3 py-2.5 font-semibold">Initiative</th>
+                    <th className="px-3 py-2.5 font-semibold">Target</th>
+                    <th className="px-3 py-2.5 font-semibold">Parent KPI</th>
+                    <th className="px-3 py-2.5 font-semibold">Department</th>
+                    <th className="px-3 py-2.5 font-semibold">Responsible</th>
+                    {canManageKpis ? <th className="px-3 py-2.5 font-semibold">Actions</th> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {flatInitiativeLines.length === 0 ? (
+                    <tr>
+                      <td className="px-3 py-6 text-slate-500" colSpan={canManageKpis ? 7 : 6}>
+                        No initiatives match the current fiscal year / search.
+                      </td>
+                    </tr>
+                  ) : (
+                    flatInitiativeLines.map((line) => {
+                      const draft = linesInlineDrafts[line.key] ?? {
+                        title: line.title,
+                        targetOutput: String(line.targetOutput)
+                      };
+                      const dirty =
+                        draft.title !== line.title || draft.targetOutput !== String(line.targetOutput);
+                      return (
+                        <tr key={line.key} className="border-b border-slate-100 align-top hover:bg-slate-50/60">
+                          <td className="px-3 py-2 tabular-nums text-slate-700">{line.tcCode || "—"}</td>
+                          <td className="px-3 py-2">
+                            {canManageKpis ? (
+                              <input
+                                className="w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                                value={draft.title}
+                                disabled={line.isStandardsKpi}
+                                onChange={(event) =>
+                                  setLinesInlineDrafts((prev) => ({
+                                    ...prev,
+                                    [line.key]: { ...draft, title: event.target.value }
+                                  }))
+                                }
+                              />
+                            ) : (
+                              <span className="font-medium text-slate-900">{line.title}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2">
+                            {canManageKpis ? (
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                className="w-24 rounded-md border border-slate-300 px-2 py-1.5 text-sm tabular-nums"
+                                value={draft.targetOutput}
+                                onChange={(event) =>
+                                  setLinesInlineDrafts((prev) => ({
+                                    ...prev,
+                                    [line.key]: { ...draft, targetOutput: event.target.value }
+                                  }))
+                                }
+                              />
+                            ) : (
+                              <span className="tabular-nums text-slate-800">{line.targetOutput}</span>
+                            )}
+                          </td>
+                          <td className="break-words px-3 py-2 text-slate-700">{line.parentLabel}</td>
+                          <td className="break-words px-3 py-2 text-slate-700">{line.departmentName}</td>
+                          <td className="break-words px-3 py-2 text-slate-700">
+                            <ResponsibilitySummary
+                              responsibility={resolveResponsibility(line.initiative, users)}
+                            />
+                          </td>
+                          {canManageKpis ? (
+                            <td className="px-3 py-2">
+                              <div className="inline-flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                                  disabled={!dirty || savingLinesKey === line.key}
+                                  onClick={() => void saveFlatInitiativeLine(line)}
+                                >
+                                  {savingLinesKey === line.key ? "Saving…" : "Save"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                                  onClick={() => openEditModal(line.parentRow)}
+                                >
+                                  Edit
+                                </button>
+                              </div>
+                            </td>
+                          ) : null}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
         <div className="space-y-4 p-5">
           {(Object.keys(perspectiveLabels) as Perspective[]).map((perspective) => {
             const rowsForPerspective = filteredRowsByPerspective.get(perspective) ?? [];
@@ -2837,6 +3047,7 @@ export function CorporateCardKpisClient() {
             </p>
           ) : null}
         </div>
+        )}
       </section>
 
       {objectiveDetailsRow ? (
