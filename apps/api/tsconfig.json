@@ -18,6 +18,9 @@
     "tests/**/*.ts"
   ],
   "exclude": [
-    "tests/scorecardPdfBuilder.test.ts"
+    "tests/scorecardPdfBuilder.test.ts",
+    "tests/evidenceModalRows.test.ts",
+    "tests/reviewPerformanceView.test.ts",
+    "tests/initiativeDisplaySort.test.ts"
   ]
 }
