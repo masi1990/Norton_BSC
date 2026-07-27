@@ -957,6 +957,9 @@ export function CorporateCardKpisClient() {
   const [editNewInitiative, setEditNewInitiative] = useState(emptyInitiativeForm);
   const [initiativeEdits, setInitiativeEdits] = useState<Record<string, InitiativeEditDraft>>({});
   const [baselineInitiativeEdits, setBaselineInitiativeEdits] = useState<Record<string, InitiativeEditDraft>>({});
+  const [editInitiativesViewMode, setEditInitiativesViewMode] = useState<"cards" | "lines">("cards");
+  const [editInitiativeSearchDraft, setEditInitiativeSearchDraft] = useState("");
+  const [editInitiativeSearchApplied, setEditInitiativeSearchApplied] = useState("");
   const [savingInitiativeId, setSavingInitiativeId] = useState<string | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -1573,6 +1576,9 @@ export function CorporateCardKpisClient() {
     setEditNewInitiative(emptyInitiativeForm());
     setInitiativeEdits(initiativeEditsFromRow(row));
     setBaselineInitiativeEdits(initiativeEditsFromRow(row));
+    setEditInitiativesViewMode("cards");
+    setEditInitiativeSearchDraft("");
+    setEditInitiativeSearchApplied("");
     setEditError(null);
     setEditingRowId(row.id);
   };
@@ -1666,6 +1672,39 @@ export function CorporateCardKpisClient() {
   const usedEditTcIds = useMemo(
     () => usedEditTechnicalCommitteeIds(editInitiatives, initiativeEdits),
     [editInitiatives, initiativeEdits]
+  );
+  const visibleEditInitiatives = useMemo(
+    () =>
+      sortInitiativesForDisplay(editInitiatives, {
+        isStandardsKpi: editForm.isStandardsKpi,
+        technicalCommittees
+      }).filter((item) => {
+        const draftTitle = initiativeEdits[item.id]?.title ?? item.title;
+        return initiativeMatchesSearch(
+          [
+            draftTitle,
+            resolveInitiativeTcCode(
+              {
+                title: draftTitle,
+                technicalCommitteeId:
+                  initiativeEdits[item.id]?.technicalCommitteeId ??
+                  item.technicalCommitteeId ??
+                  item.technicalCommittee?.id,
+                technicalCommittee: item.technicalCommittee
+              },
+              technicalCommittees
+            )
+          ],
+          editInitiativeSearchApplied
+        );
+      }),
+    [
+      editInitiatives,
+      editForm.isStandardsKpi,
+      technicalCommittees,
+      initiativeEdits,
+      editInitiativeSearchApplied
+    ]
   );
 
   const addInitiativeToExistingKpi = async () => {
@@ -3521,14 +3560,26 @@ export function CorporateCardKpisClient() {
 
               <fieldset className="rounded-md border border-indigo-200 bg-indigo-50/30 p-3">
                 <legend className="px-1 text-sm font-medium text-indigo-950">Initiatives</legend>
+                <InitiativesViewToolbar
+                  className="mb-3"
+                  viewMode={editInitiativesViewMode}
+                  onViewModeChange={setEditInitiativesViewMode}
+                  searchDraft={editInitiativeSearchDraft}
+                  onSearchDraftChange={setEditInitiativeSearchDraft}
+                  appliedSearch={editInitiativeSearchApplied}
+                  onSearch={() => setEditInitiativeSearchApplied(editInitiativeSearchDraft)}
+                  onClearSearch={() => {
+                    setEditInitiativeSearchDraft("");
+                    setEditInitiativeSearchApplied("");
+                  }}
+                />
                 {editInitiatives.length === 0 ? (
                   <p className="text-xs text-slate-500">No initiatives.</p>
-                ) : (
+                ) : visibleEditInitiatives.length === 0 ? (
+                  <p className="text-xs text-slate-500">No initiatives match the current search.</p>
+                ) : editInitiativesViewMode === "cards" ? (
                   <ul className="mb-3 space-y-2 text-sm">
-                    {sortInitiativesForDisplay(editInitiatives, {
-                      isStandardsKpi: editForm.isStandardsKpi,
-                      technicalCommittees
-                    }).map((item) => (
+                    {visibleEditInitiatives.map((item) => (
                       <li key={item.id} className="rounded-md border border-slate-200 bg-slate-50 p-2">
                         <div className={`grid gap-2 ${editForm.isStandardsKpi ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
                           {editForm.isStandardsKpi ? (
@@ -3692,6 +3743,168 @@ export function CorporateCardKpisClient() {
                       </li>
                     ))}
                   </ul>
+                ) : (
+                  <div className="mb-3 overflow-x-auto rounded-md border border-slate-200 bg-white">
+                    <table className="min-w-full text-left text-sm">
+                      <thead className="bg-slate-50 text-xs text-slate-600">
+                        <tr>
+                          {editForm.isStandardsKpi ? <th className="px-2 py-2 font-medium">TC</th> : null}
+                          <th className="min-w-56 px-2 py-2 font-medium">Title</th>
+                          <th className="min-w-28 px-2 py-2 font-medium">Target</th>
+                          <th className="px-2 py-2 font-medium">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleEditInitiatives.map((item) => {
+                          const draft = initiativeEdits[item.id] ?? mergeInitiativeEditDraft(item, undefined, {});
+                          const columnCount = editForm.isStandardsKpi ? 4 : 3;
+                          return (
+                            <Fragment key={item.id}>
+                              <tr className="border-t border-slate-200 align-top">
+                                {editForm.isStandardsKpi ? (
+                                  <td className="min-w-48 px-2 py-2">
+                                    <select
+                                      aria-label={`Technical committee for ${draft.title}`}
+                                      className="w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                                      value={draft.technicalCommitteeId}
+                                      onChange={(e) => {
+                                        const tcId = e.target.value;
+                                        const tc = technicalCommittees.find((row) => row.id === tcId);
+                                        setInitiativeEdits((prev) => ({
+                                          ...prev,
+                                          [item.id]: sanitizeKpiTeam(
+                                            mergeInitiativeEditDraft(item, prev[item.id], {
+                                              title: tc ? tcInitiativeTitle(tc) : item.title,
+                                              technicalCommitteeId: tcId,
+                                              ...(tcId ? tcManagerOwnerPatch(tcId, technicalCommittees) : {})
+                                            })
+                                          )
+                                        }));
+                                      }}
+                                    >
+                                      <option value="">Select TC</option>
+                                      {technicalCommittees
+                                        .filter(
+                                          (tc) =>
+                                            !usedEditTechnicalCommitteeIds(
+                                              editInitiatives,
+                                              initiativeEdits,
+                                              item.id
+                                            ).has(tc.id) || tc.id === draft.technicalCommitteeId
+                                        )
+                                        .map((tc) => (
+                                          <option key={tc.id} value={tc.id}>
+                                            {tc.code} — {tc.name}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </td>
+                                ) : null}
+                                <td className="px-2 py-2">
+                                  <input
+                                    aria-label={`Title for ${item.title}`}
+                                    className={`w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm${
+                                      editForm.isStandardsKpi ? " bg-slate-50 text-slate-700" : ""
+                                    }`}
+                                    value={draft.title}
+                                    readOnly={editForm.isStandardsKpi}
+                                    onChange={(e) =>
+                                      setInitiativeEdits((prev) => ({
+                                        ...prev,
+                                        [item.id]: mergeInitiativeEditDraft(item, prev[item.id], {
+                                          title: e.target.value
+                                        })
+                                      }))
+                                    }
+                                  />
+                                </td>
+                                <td className="px-2 py-2">
+                                  <input
+                                    aria-label={`Target for ${draft.title}`}
+                                    type="number"
+                                    min={0}
+                                    max={isPercentageMeasure(editForm.measure) ? MAX_PERCENTAGE_MEASURE_VALUE : undefined}
+                                    step="any"
+                                    className="w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                                    value={draft.targetOutput}
+                                    onChange={(e) =>
+                                      setInitiativeEdits((prev) => ({
+                                        ...prev,
+                                        [item.id]: mergeInitiativeEditDraft(item, prev[item.id], {
+                                          targetOutput: e.target.value
+                                        })
+                                      }))
+                                    }
+                                  />
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-2">
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+                                      onClick={() => void saveExistingInitiative(item.id)}
+                                      disabled={savingInitiativeId === item.id}
+                                    >
+                                      {savingInitiativeId === item.id ? "Saving..." : "Save"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="text-xs text-rose-700 hover:text-rose-900"
+                                      onClick={() => void removeInitiativeFromExistingKpi(item.id)}
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                              <tr className="border-t border-slate-100 bg-slate-50/60">
+                                <td colSpan={columnCount} className="px-2 py-3">
+                                  <p className="mb-2 text-xs text-slate-600">
+                                    Department:{" "}
+                                    {departments.find((department) => department.id === editForm.departmentId)?.name ??
+                                      "Unassigned"}
+                                  </p>
+                                  <KpiTeamFieldsEditor
+                                    variant="initiative"
+                                    team={draft}
+                                    users={users}
+                                    assigneesOnly={
+                                      !editForm.isStandardsKpi &&
+                                      resolvedAggregationMode({
+                                        useCanonicalFinancialValues: editForm.useCanonicalFinancialValues,
+                                        isStandardsKpi: editForm.isStandardsKpi,
+                                        aggregationMode: editForm.aggregationMode,
+                                        hasInitiatives: true
+                                      }) === "IndependentWeighted"
+                                    }
+                                    onChange={(patch) =>
+                                      setInitiativeEdits((prev) => ({
+                                        ...prev,
+                                        [item.id]: mergeInitiativeEditDraft(item, prev[item.id], patch)
+                                      }))
+                                    }
+                                    onOpenAssigneePicker={() =>
+                                      openUserPicker(
+                                        `Assignees for "${draft.title}"`,
+                                        draft.assigneeUserIds,
+                                        (assigneeUserIds) =>
+                                          setInitiativeEdits((prev) => ({
+                                            ...prev,
+                                            [item.id]: mergeInitiativeEditDraft(item, prev[item.id], {
+                                              assigneeUserIds
+                                            })
+                                          }))
+                                      )
+                                    }
+                                  />
+                                </td>
+                              </tr>
+                            </Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
                 <div className={`grid gap-3 ${editForm.isStandardsKpi ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
                   {editForm.isStandardsKpi ? (
