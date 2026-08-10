@@ -2086,7 +2086,7 @@ export function CorporateCardKpisClient() {
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Total weight</p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{workspaceTotals.totalWeight}</p>
+            <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{workspaceTotals.totalWeight.toFixed(1)}</p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Initiatives</p>
@@ -2103,7 +2103,7 @@ export function CorporateCardKpisClient() {
                 {perspectiveShortLabels[item.perspective]}
               </p>
               <p className="mt-1 text-sm text-slate-700">
-                {item.lines} line{item.lines === 1 ? "" : "s"} · weight {item.actual}
+                {item.lines} line{item.lines === 1 ? "" : "s"} · weight {item.actual.toFixed(1)}
               </p>
               <p className="text-xs text-slate-500">Target distribution: {item.target}%</p>
             </div>
@@ -2243,7 +2243,7 @@ export function CorporateCardKpisClient() {
                 <FormSection
                   step={3}
                   title="Targets & measurement"
-                  description="How the KPI is measured and weighted. Target output auto-sums when initiatives are added."
+                  description="How the KPI is measured. Target output auto-sums when initiatives are added."
                 >
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="text-sm">

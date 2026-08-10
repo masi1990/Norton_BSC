@@ -5063,12 +5063,9 @@ app.post(
       }
       fiscalYearId = active.id;
     } else {
-      const exists = await prisma.fiscalYear.findUnique({
-        where: { id: fiscalYearId },
-        select: { id: true }
-      });
-      if (!exists) {
-        res.status(404).json({ error: "Fiscal year not found" });
+      const fiscalCheck = await requireFiscalYearActiveForKpis(fiscalYearId);
+      if (!fiscalCheck.ok) {
+        res.status(fiscalCheck.status).json({ error: fiscalCheck.error });
         return;
       }
     }
@@ -5079,7 +5076,7 @@ app.post(
       actorId: req.user?.id,
       actorRole: req.user?.role,
       action: "update",
-      entityType: "CorporateKPI",
+      entityType: "FiscalYear",
       entityId: fiscalYearId,
       after: result,
       source: req.path
@@ -5277,7 +5274,7 @@ app.patch("/api/kpis/corporate/:id", requireManagerPlus, async (req, res) => {
       });
     }
   }
-  const withJoins = await prisma.corporateKPI.findUniqueOrThrow({
+  let withJoins = await prisma.corporateKPI.findUniqueOrThrow({
     where: { id: req.params.id },
     include: corporateKpiInclude
   });
@@ -5298,6 +5295,22 @@ app.patch("/api/kpis/corporate/:id", requireManagerPlus, async (req, res) => {
     after: withJoins,
     source: req.path
   });
+  const perspectiveChanged =
+    payload.perspective != null && payload.perspective !== before.perspective;
+  const fiscalYearChanged =
+    payload.fiscalYearId != null && payload.fiscalYearId !== before.fiscalYearId;
+  if (perspectiveChanged || fiscalYearChanged) {
+    // Perspective/fiscal-year moves change even-split membership on both the old and
+    // new buckets, so both must be rebalanced (weight stays server-owned).
+    await redistributeCorporateKpiWeightsEvenly(before.fiscalYearId);
+    if (fiscalYearChanged) {
+      await redistributeCorporateKpiWeightsEvenly(withJoins.fiscalYearId);
+    }
+    withJoins = await prisma.corporateKPI.findUniqueOrThrow({
+      where: { id: req.params.id },
+      include: corporateKpiInclude
+    });
+  }
   res.json(
     departmentCascadeCount != null
       ? { ...withJoins, departmentCascadeCount }
