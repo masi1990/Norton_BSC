@@ -406,12 +406,6 @@ function initiativeEditsFromRow(row: CorporateKpiRow): Record<string, Initiative
   }, {});
 }
 
-function resolveFormWeight(weight: string): number {
-  const n = Number(weight);
-  if (!Number.isFinite(n) || n <= 0) return 1;
-  return n;
-}
-
 function sortedIdsEqual(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
   const left = [...a].sort();
@@ -1483,7 +1477,6 @@ export function CorporateCardKpisClient() {
           targetOutput: hasCreateInitiatives
             ? initiativesTargetOutputSum
             : capTargetOutputForMeasure(form.measure, Number(form.targetOutput || 0)),
-          weight: resolveFormWeight(form.weight),
           fiscalYearId: form.fiscalYearId,
           owningDepartmentId: form.departmentId,
           applicabilityScope: "SelectedDepartments",
@@ -1927,7 +1920,6 @@ export function CorporateCardKpisClient() {
           targetOutput: hasEditInitiatives
             ? editInitiativesTargetSum
             : capTargetOutputForMeasure(editForm.measure, Number(editForm.targetOutput || 0)),
-          weight: resolveFormWeight(editForm.weight),
           fiscalYearId: editForm.fiscalYearId,
           owningDepartmentId: editForm.departmentId || null,
           ...(hasEditInitiatives ? {} : teamPayload(editForm)),
@@ -2253,7 +2245,7 @@ export function CorporateCardKpisClient() {
                   title="Targets & measurement"
                   description="How the KPI is measured and weighted. Target output auto-sums when initiatives are added."
                 >
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
                     <label className="text-sm">
                       <FieldLabel required>Measure</FieldLabel>
                       <select
@@ -2269,19 +2261,6 @@ export function CorporateCardKpisClient() {
                         <option value="Percentage">Percentage</option>
                         <option value="Currency">Currency</option>
                       </select>
-                    </label>
-                    <label className="text-sm">
-                      <FieldLabel required>Weight</FieldLabel>
-                      <input
-                        className={formFieldClass}
-                        type="number"
-                        min={0.1}
-                        max={100}
-                        step="any"
-                        placeholder="1"
-                        value={form.weight}
-                        onChange={(e) => setForm((prev) => ({ ...prev, weight: e.target.value }))}
-                      />
                     </label>
                     <label className="text-sm">
                       <FieldLabel required={!hasCreateInitiatives}>Target output</FieldLabel>
@@ -3487,15 +3466,15 @@ export function CorporateCardKpisClient() {
                 <label className="text-sm">
                   <span className="mb-1 block text-slate-700">Weight</span>
                   <input
-                    className="w-full rounded-md border border-slate-300 px-3 py-2"
-                    type="number"
-                    min={0.1}
-                    max={100}
-                    step="any"
-                    placeholder="1"
-                    value={editForm.weight}
-                    onChange={(e) => setEditForm((prev) => ({ ...prev, weight: e.target.value }))}
+                    className="w-full rounded-md border border-slate-300 bg-slate-100 px-3 py-2 tabular-nums text-slate-800"
+                    type="text"
+                    value={editForm.weight || "—"}
+                    readOnly
+                    disabled
                   />
+                  <span className="mt-1 block text-[11px] text-slate-500">
+                    Auto-distributed evenly within the perspective target.
+                  </span>
                 </label>
                 <label className="text-sm">
                   <span className="mb-1 block text-slate-700">Target Output</span>
