@@ -7,8 +7,10 @@ import {
 } from "./financialKpi.js";
 import {
   calculateScorecard,
+  cumulativeTotalThroughQuarter,
   deriveCumulativeKri,
   deriveQuarterKri,
+  QUARTER_KRI_SHARES,
   type KriStatus
 } from "./calculation.js";
 
@@ -87,12 +89,15 @@ const avgNonZero = (values: number[]): number => {
   return nonZero.reduce((a, b) => a + b, 0) / nonZero.length;
 };
 
-/** Average monthly values across assignees (IndependentWeighted manager/CEO roll-up). */
+/** Roll up monthly values across assignees for IndependentWeighted manager/CEO views. */
 export const averageAssigneeMonthSeries = (series: number[][], measure: Measure): number[] => {
   if (series.length === 0) return Array(12).fill(0);
   if (series.length === 1) return [...series[0]];
   return Array.from({ length: 12 }, (_, idx) => {
     const values = series.map((s) => s[idx] ?? 0);
+    if (measure === Measure.Number) {
+      return values.reduce((a, b) => a + b, 0);
+    }
     if (measure === Measure.Percentage) {
       return avgNonZero(values);
     }
@@ -235,6 +240,38 @@ export const validateTargetPartition = (
   }
   return { ok: Math.abs(sum - parentTarget) / parentTarget <= tolerance, sum };
 };
+
+export type AchievementTargetContext = {
+  aggregationMode: KpiAggregationMode;
+  departmentKpiTarget: number;
+  assignmentTarget: number;
+  hasInitiative: boolean;
+};
+
+/**
+ * Achievement % and KRI use the initiative (department line) target for DecomposedSum KPIs
+ * with initiatives — moderation is per initiative, not per assignee partition.
+ * Standalone KPIs (no initiative) use the assignment target.
+ */
+export const resolveAchievementTargetOutput = (ctx: AchievementTargetContext): number => {
+  if (ctx.aggregationMode === KpiAggregationMode.DecomposedSum && ctx.hasInitiative) {
+    return ctx.departmentKpiTarget;
+  }
+  return ctx.assignmentTarget;
+};
+
+export const achievementTargetFromAssignment = (input: {
+  aggregationMode: KpiAggregationMode;
+  departmentKpiTarget: number;
+  assignmentTarget: number;
+  corporateKpiInitiativeId?: string | null;
+}): number =>
+  resolveAchievementTargetOutput({
+    aggregationMode: input.aggregationMode,
+    departmentKpiTarget: input.departmentKpiTarget,
+    assignmentTarget: input.assignmentTarget,
+    hasInitiative: input.corporateKpiInitiativeId != null
+  });
 
 const normalizeFinancialMonths = (rows: Array<{ month: number; value: number }>): number[] => {
   const monthMap = new Map<number, number>();
@@ -469,7 +506,7 @@ export const computeScorecardMetrics = (
     targetOutput,
     weight,
     months,
-    allowOverachievement: true
+    allowOverachievement: false
   });
   return {
     q1Total: computed.q1.total,
@@ -488,10 +525,26 @@ export const computeScorecardMetrics = (
     cumulativeAchieve: computed.cumulativeAchieve,
     cumulativeWeighted: computed.cumulativeWeighted,
     kri: {
-      q1: deriveQuarterKri(computed.q1.total, targetOutput),
-      q2: deriveQuarterKri(computed.q2.total, targetOutput),
-      q3: deriveQuarterKri(computed.q3.total, targetOutput),
-      q4: deriveQuarterKri(computed.q4.total, targetOutput),
+      q1: deriveQuarterKri(
+        cumulativeTotalThroughQuarter(measure, months, 1),
+        targetOutput,
+        QUARTER_KRI_SHARES[1]
+      ),
+      q2: deriveQuarterKri(
+        cumulativeTotalThroughQuarter(measure, months, 2),
+        targetOutput,
+        QUARTER_KRI_SHARES[2]
+      ),
+      q3: deriveQuarterKri(
+        cumulativeTotalThroughQuarter(measure, months, 3),
+        targetOutput,
+        QUARTER_KRI_SHARES[3]
+      ),
+      q4: deriveQuarterKri(
+        cumulativeTotalThroughQuarter(measure, months, 4),
+        targetOutput,
+        QUARTER_KRI_SHARES[4]
+      ),
       cumulative: deriveCumulativeKri(computed.cumulativeTotal, targetOutput)
     }
   };
@@ -516,7 +569,20 @@ export async function recalculateScorecardRow(
 ): Promise<IndividualScorecardSelfAssessment> {
   const db = options?.client ?? prisma;
   const existing = await db.individualScorecardSelfAssessment.findUnique({
-    where: { id: scorecardId }
+    where: { id: scorecardId },
+    include: {
+      individualKpi: {
+        include: {
+          departmentKpi: {
+            select: {
+              targetOutput: true,
+              corporateKpiInitiativeId: true,
+              corporateKpi: { select: { aggregationMode: true } }
+            }
+          }
+        }
+      }
+    }
   });
   if (!existing) {
     throw new Error(`Scorecard not found: ${scorecardId}`);
@@ -527,10 +593,17 @@ export async function recalculateScorecardRow(
   if (options?.expectedVersion !== undefined && existing.version !== options.expectedVersion) {
     throw new ScorecardVersionConflictError();
   }
+  const deptKpi = existing.individualKpi.departmentKpi;
+  const achievementTarget = achievementTargetFromAssignment({
+    aggregationMode: deptKpi.corporateKpi.aggregationMode,
+    departmentKpiTarget: deptKpi.targetOutput,
+    assignmentTarget: existing.targetOutput,
+    corporateKpiInitiativeId: deptKpi.corporateKpiInitiativeId
+  });
   const metrics = computeScorecardMetrics(
     months,
     measure,
-    existing.targetOutput,
+    achievementTarget,
     existing.weight
   );
   const { kri: _kri, ...persistedMetrics } = metrics;
@@ -649,7 +722,20 @@ export async function recalculateModeratedScorecardRow(
 ): Promise<IndividualScorecardSelfAssessment> {
   const db = options?.client ?? prisma;
   const existing = await db.individualScorecardSelfAssessment.findUnique({
-    where: { id: scorecardId }
+    where: { id: scorecardId },
+    include: {
+      individualKpi: {
+        include: {
+          departmentKpi: {
+            select: {
+              targetOutput: true,
+              corporateKpiInitiativeId: true,
+              corporateKpi: { select: { aggregationMode: true } }
+            }
+          }
+        }
+      }
+    }
   });
   if (!existing) {
     throw new Error(`Scorecard not found: ${scorecardId}`);
@@ -660,8 +746,15 @@ export async function recalculateModeratedScorecardRow(
   if (options?.expectedVersion !== undefined && existing.version !== options.expectedVersion) {
     throw new ScorecardVersionConflictError();
   }
+  const deptKpi = existing.individualKpi.departmentKpi;
+  const achievementTarget = achievementTargetFromAssignment({
+    aggregationMode: deptKpi.corporateKpi.aggregationMode,
+    departmentKpiTarget: deptKpi.targetOutput,
+    assignmentTarget: existing.targetOutput,
+    corporateKpiInitiativeId: deptKpi.corporateKpiInitiativeId
+  });
   const effectiveWeight = effectiveModeratedWeight(existing);
-  const metrics = computeScorecardMetrics(months, measure, existing.targetOutput, effectiveWeight);
+  const metrics = computeScorecardMetrics(months, measure, achievementTarget, effectiveWeight);
   const moderatedMetrics = Object.fromEntries(
     [
       ["moderatedQ1Total", metrics.q1Total],
@@ -760,7 +853,8 @@ export async function rollupIndividualMonths(
         measure: corp.measure,
         targetOutput: deptKpi.targetOutput,
         useCanonicalFinancialValues: corp.useCanonicalFinancialValues,
-        corporateKpiId: corp.id
+        corporateKpiId: corp.id,
+        corporateKpiInitiativeId: deptKpi.corporateKpiInitiativeId
       },
       signal
     );
@@ -788,11 +882,12 @@ export function officialScorecardSnapshot(
   sc: IndividualScorecardSelfAssessment,
   measure: Measure,
   targetOutput: number,
-  lineWeight: number
+  lineWeight: number,
+  achievementTargetOutput = targetOutput
 ): OfficialScorecardSnapshot {
   const weight = effectiveModeratedWeight(sc) || lineWeight || sc.weight;
   const months = scorecardToModeratedMonths(sc, { fallbackToSelf: true });
-  const metrics = computeScorecardMetrics(months, measure, targetOutput, weight);
+  const metrics = computeScorecardMetrics(months, measure, achievementTargetOutput, weight);
   return {
     cumulativeAchieve: metrics.cumulativeAchieve,
     cumulativeWeighted: metrics.cumulativeWeighted,

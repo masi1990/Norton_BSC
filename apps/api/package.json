@@ -9,6 +9,7 @@
     "dev": "tsx watch src/server.ts",
     "predev": "prisma generate",
     "build": "tsc -p tsconfig.json",
+    "postbuild": "node -e \"require('node:fs').copyFileSync('dist/src/prisma-client.js','src/prisma-client.js')\"",
     "prebuild": "prisma generate",
     "start": "node dist/server.js",
     "bootstrap-admin": "tsx src/bootstrap-admin.ts",

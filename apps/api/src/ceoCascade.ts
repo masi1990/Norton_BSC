@@ -9,6 +9,7 @@ import {
 import { designateStandardsProcessOwnerForAssignment } from "./standardsKpi.js";
 import { syncProcessOwnerForDepartmentLine } from "./kpiResponsibility.js";
 import { redistributePerspectiveWeights } from "./perspectiveWeightDistribution.js";
+import { ensureScorecardSnapshotForAssignment } from "./scorecardSnapshotSync.js";
 
 /**
  * Materializes every corporate KPI line on a CEO's individual card for the fiscal year.
@@ -140,17 +141,10 @@ export async function ensureCeoIndividualCascades(userId: string, fiscalYearId: 
 
       await syncProcessOwnerForDepartmentLine(departmentKpi.id, fiscalYearId, lineOwnerUserId);
 
-      await prisma.individualScorecardSelfAssessment.upsert({
-        where: { individualKpiId: assignment.id },
-        create: {
-          individualKpiId: assignment.id,
-          targetOutput: assignment.targetOutput,
-          weight: assignment.weight
-        },
-        update: {
-          targetOutput: assignment.targetOutput,
-          ...(existing && existing.weight === 0 ? { weight: lineWeight } : {})
-        }
+      await ensureScorecardSnapshotForAssignment(prisma, {
+        individualKpiId: assignment.id,
+        targetOutput: assignment.targetOutput,
+        weight: assignment.weight
       });
 
       await designateStandardsProcessOwnerForAssignment({

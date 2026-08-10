@@ -27,11 +27,14 @@ import {
   rollupIndividualMonthsForDepartmentKpi,
   scorecardToModeratedMonths,
   scorecardToMonths,
+  achievementTargetFromAssignment,
   type LineMonthEntryContext,
   type PerformanceSignal,
   type RollupCorpKpiContext
 } from "./sharedKpiPerformance.js";
 import { redistributePerspectiveWeights } from "./perspectiveWeightDistribution.js";
+import { effectiveSelfWeight } from "./scorecardWeights.js";
+import { compareSrNoThenNo } from "./srNoSort.js";
 import {
   ensureStandardsProcessOwnerForUserAssignments,
   resolveStandardsLineTcManagerUserId
@@ -233,9 +236,15 @@ const buildPerformanceDto = (
   departmentKpiId: string | null = null,
   status: string | null = null,
   readOnlyMonths = false,
-  version?: number
+  version?: number,
+  achievementTargetOutput?: number
 ): ScorecardPerformanceDto => {
-  const metrics = computeScorecardMetrics(months, measure, targetOutput, weight);
+  const metrics = computeScorecardMetrics(
+    months,
+    measure,
+    achievementTargetOutput ?? targetOutput,
+    weight
+  );
   return {
     scorecardId,
     departmentKpiId,
@@ -276,15 +285,6 @@ const normalizeFinancialMonths = (rows: Array<{ month: number; value: number }>)
   return Array.from({ length: 12 }, (_unused, idx) => monthMap.get(idx + 1) ?? 0);
 };
 
-const effectiveSelfWeight = (
-  scorecard: IndividualScorecardSelfAssessment | null | undefined,
-  assignmentWeight: number
-): number => {
-  if (!scorecard) return assignmentWeight;
-  if (scorecard.weight > 0) return scorecard.weight;
-  return assignmentWeight;
-};
-
 async function performanceFromIndividualScorecard(input: {
   departmentKpiId: string;
   measure: Measure;
@@ -294,6 +294,7 @@ async function performanceFromIndividualScorecard(input: {
   readOnlyMonths?: boolean;
   useModeratedMonths?: boolean;
   moderatedFallbackToSelf?: boolean;
+  achievementTargetOutput?: number;
 }): Promise<ScorecardPerformanceDto | null> {
   if (!input.scorecard) return null;
   const months = input.useModeratedMonths
@@ -313,7 +314,8 @@ async function performanceFromIndividualScorecard(input: {
     input.departmentKpiId,
     input.scorecard.status,
     input.readOnlyMonths ?? false,
-    input.scorecard.version
+    input.scorecard.version,
+    input.achievementTargetOutput
   );
 }
 
@@ -394,25 +396,50 @@ async function parentPerformanceFromChildren(
     measure
   );
   const dto = buildPerformanceDto(months, measure, targetOutput, weight);
-  // The parent line must equal the sum of its child KPI lines, otherwise the
-  // quadrant roll-ups disagree with the visible lines: recomputing achievement
-  // on combined months only matches when every child shares the same
-  // target-to-weight ratio.
+  // Weighted scores sum child lines (each capped at its own weight). Achievement %
+  // stays on combined month totals vs the parent target so parent/child % align.
   const sumChildren = (pick: (p: ScorecardPerformanceDto) => number) =>
     childPerformances.reduce((total, p) => total + (Number(pick(p)) || 0), 0);
-  const achieveFromWeighted = (weightedScore: number) =>
-    weight > 0 ? (weightedScore / weight) * 100 : 0;
   dto.q1Weighted = sumChildren((p) => p.q1Weighted);
   dto.q2Weighted = sumChildren((p) => p.q2Weighted);
   dto.q3Weighted = sumChildren((p) => p.q3Weighted);
   dto.q4Weighted = sumChildren((p) => p.q4Weighted);
   dto.cumulativeWeighted = sumChildren((p) => p.cumulativeWeighted);
-  dto.q1Achieve = achieveFromWeighted(dto.q1Weighted);
-  dto.q2Achieve = achieveFromWeighted(dto.q2Weighted);
-  dto.q3Achieve = achieveFromWeighted(dto.q3Weighted);
-  dto.q4Achieve = achieveFromWeighted(dto.q4Weighted);
-  dto.cumulativeAchieve = achieveFromWeighted(dto.cumulativeWeighted);
   return dto;
+}
+
+/** Parent annual target: DecomposedSum uses initiative (department line) targets, not assignee partitions. */
+function resolveParentTargetForGroup(
+  corp: { measure: Measure; aggregationMode: KpiAggregationMode; targetOutput: number },
+  group: Array<{
+    targetOutput: number;
+    departmentKpiId: string;
+    departmentKpi: { targetOutput: number; initiative?: { id: string } | null };
+  }>,
+  realInitiativeIds: Set<string>,
+  isStandaloneKpi: boolean
+): number {
+  if (isStandaloneKpi) {
+    const summed = group.reduce((sum, r) => sum + r.targetOutput, 0);
+    return corp.measure === Measure.Percentage ? summed / group.length : summed;
+  }
+  if (corp.aggregationMode === KpiAggregationMode.DecomposedSum) {
+    const seen = new Set<string>();
+    let sum = 0;
+    let count = 0;
+    for (const row of group) {
+      const initiative = row.departmentKpi.initiative;
+      if (!initiative || !realInitiativeIds.has(initiative.id)) continue;
+      if (seen.has(row.departmentKpiId)) continue;
+      seen.add(row.departmentKpiId);
+      sum += row.departmentKpi.targetOutput;
+      count += 1;
+    }
+    if (count === 0) return corp.targetOutput;
+    return corp.measure === Measure.Percentage ? sum / count : sum;
+  }
+  const summedTarget = group.reduce((sum, r) => sum + r.targetOutput, 0);
+  return corp.measure === Measure.Percentage ? summedTarget / group.length : summedTarget;
 }
 
 export async function loadIndividualScorecardGrid(
@@ -465,17 +492,13 @@ export async function loadIndividualScorecardGrid(
   for (const [, group] of grouped) {
     const representative = group[0];
     const corp = representative.departmentKpi.corporateKpi;
-    // Percentage child months are averaged when combined, so the parent target
-    // must be the average of child targets, not the sum.
-    const summedTarget = group.reduce((sum, r) => sum + r.targetOutput, 0);
-    const parentTarget =
-      corp.measure === Measure.Percentage ? summedTarget / group.length : summedTarget;
-
     const realInitiativeList = realInitiativesForCorporate(corp, corp.initiatives);
     const realInitiativeIds = new Set(realInitiativeList.map((row) => row.id));
     const isStandaloneKpi = realInitiativeList.length === 0;
+    const parentTarget = resolveParentTargetForGroup(corp, group, realInitiativeIds, isStandaloneKpi);
 
     const childPerformances: ScorecardPerformanceDto[] = [];
+    const rolledUpDeptKpiIds = new Set<string>();
     let parentWeight = 0;
     for (const assignment of group) {
       if (!isStandaloneKpi) {
@@ -483,10 +506,20 @@ export async function loadIndividualScorecardGrid(
         if (!initiative || !realInitiativeIds.has(initiative.id)) {
           continue;
         }
+        if (rolledUpDeptKpiIds.has(assignment.departmentKpiId)) {
+          continue;
+        }
+        rolledUpDeptKpiIds.add(assignment.departmentKpiId);
       }
       const sc = await scorecardForAssignment(assignment, userId);
       const lineWeight = effectiveSelfWeight(sc, assignment.weight);
       parentWeight += lineWeight;
+      const achievementTarget = achievementTargetFromAssignment({
+        aggregationMode: corp.aggregationMode,
+        departmentKpiTarget: assignment.departmentKpi.targetOutput,
+        assignmentTarget: assignment.targetOutput,
+        corporateKpiInitiativeId: assignment.departmentKpi.corporateKpiInitiativeId
+      });
       const lineContext = lineMonthEntryContext(
         corp,
         assignment.departmentKpi.initiative,
@@ -496,6 +529,7 @@ export async function loadIndividualScorecardGrid(
         departmentKpiId: assignment.departmentKpiId,
         measure: corp.measure,
         targetOutput: assignment.targetOutput,
+        achievementTargetOutput: achievementTarget,
         weight: lineWeight,
         scorecard: sc,
         readOnlyMonths:
@@ -600,10 +634,17 @@ export async function loadIndividualScorecardGrid(
       }
       const sc = await scorecardForAssignment(assignment, userId);
       const lineWeight = effectiveSelfWeight(sc, assignment.weight);
+      const achievementTarget = achievementTargetFromAssignment({
+        aggregationMode: corp.aggregationMode,
+        departmentKpiTarget: assignment.departmentKpi.targetOutput,
+        assignmentTarget: assignment.targetOutput,
+        corporateKpiInitiativeId: assignment.departmentKpi.corporateKpiInitiativeId
+      });
       const childBase = {
         departmentKpiId: assignment.departmentKpiId,
         measure: corp.measure,
         targetOutput: assignment.targetOutput,
+        achievementTargetOutput: achievementTarget,
         weight: lineWeight,
         scorecard: sc
       };
@@ -664,7 +705,7 @@ export async function loadIndividualScorecardGrid(
         specificObjective: corp.specificObjective,
         department: assignment.departmentKpi.department.name,
         measure: corp.measure,
-        targetOutput: assignment.targetOutput,
+        targetOutput: achievementTarget,
         weight: lineWeight,
         perspective: corp.perspective,
         kpiTitle: lineTitle(corp.title, initiative?.title),
@@ -678,7 +719,8 @@ export async function loadIndividualScorecardGrid(
   }
 
   rows.sort((a, b) => {
-    if (a.no !== b.no) return a.no - b.no;
+    const bySrNo = compareSrNoThenNo(a, b);
+    if (bySrNo !== 0) return bySrNo;
     if (a.rowType !== b.rowType) return a.rowType === "parent" ? -1 : 1;
     return (a.initiativeTitle ?? "").localeCompare(b.initiativeTitle ?? "");
   });
@@ -845,6 +887,13 @@ export async function loadDepartmentScorecardGrid(
     }
   }
 
+  rows.sort((a, b) => {
+    const bySrNo = compareSrNoThenNo(a, b);
+    if (bySrNo !== 0) return bySrNo;
+    if (a.rowType !== b.rowType) return a.rowType === "parent" ? -1 : 1;
+    return (a.initiativeTitle ?? "").localeCompare(b.initiativeTitle ?? "");
+  });
+
   return { level: "department", fiscalYearId, departmentId, performanceSignal: signal, rows };
 }
 
@@ -962,6 +1011,13 @@ export async function loadCorporateScorecardGrid(
       });
     }
   }
+
+  rows.sort((a, b) => {
+    const bySrNo = compareSrNoThenNo(a, b);
+    if (bySrNo !== 0) return bySrNo;
+    if (a.rowType !== b.rowType) return a.rowType === "parent" ? -1 : 1;
+    return (a.initiativeTitle ?? "").localeCompare(b.initiativeTitle ?? "");
+  });
 
   return { level: "corporate", fiscalYearId, performanceSignal: signal, rows };
 }

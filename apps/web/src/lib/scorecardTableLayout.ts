@@ -123,6 +123,27 @@ export function flattenScorecardRowGroups<T extends { rowType: string }>(groups:
   return groups.flatMap((group) => [group.parent, ...group.children]);
 }
 
+/** Parent rows with initiative children show a subtotal; initiative lines show their scorecard weight. */
+export function formatScorecardWeightLabel(
+  row: { rowType: string; weight: number },
+  parentHasChildren: boolean
+): string {
+  if (row.rowType === "parent" && parentHasChildren) {
+    return `${row.weight.toFixed(1)}% Σ`;
+  }
+  return `${row.weight.toFixed(1)}%`;
+}
+
+export function parentHasChildRowsByKey<T extends { rowType: string; rowKey: string }>(
+  rows: T[]
+): Map<string, boolean> {
+  const map = new Map<string, boolean>();
+  for (const group of groupScorecardRowsByParent(rows)) {
+    map.set(group.parent.rowKey, group.children.length > 0);
+  }
+  return map;
+}
+
 export function paginateScorecardGroups<T>(groups: T[], page: number, pageSize = KPIS_PER_PAGE): T[] {
   const safePage = Math.max(0, page);
   const start = safePage * pageSize;
@@ -135,6 +156,12 @@ export function scorecardPageCount(totalGroups: number, pageSize = KPIS_PER_PAGE
 
 export function rawWeightedScore(achievePercent: number, weight: number): number {
   return (achievePercent * weight) / 100;
+}
+
+/** Weighted score capped at the line weight (over-achievement cannot exceed allocated weight). */
+export function cappedWeightedScore(achievePercent: number, weight: number): number {
+  if (weight <= 0) return 0;
+  return Math.min(rawWeightedScore(achievePercent, weight), weight);
 }
 
 /** True when achievement exceeds 100% so the weighted score is capped at the line weight. */

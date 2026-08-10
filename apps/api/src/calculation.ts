@@ -27,13 +27,30 @@ export type KriBand = "Green" | "Yellow" | "Red";
 /** Scorecard KRI: OK vs ADDRESS based on quarter pro-rata target proximity. */
 export type KriStatus = "OK" | "ADDRESS";
 
-export const QUARTER_TARGET_SHARE = 0.25;
+/** Pro-rata annual target share expected by end of each quarter (Q1–Q4). */
+export const QUARTER_KRI_SHARES = {
+  1: 0.25,
+  2: 0.5,
+  3: 0.75,
+  4: 1
+} as const;
+
+/** @deprecated Use QUARTER_KRI_SHARES[1] — kept for callers that only need the Q1 share. */
+export const QUARTER_TARGET_SHARE = QUARTER_KRI_SHARES[1];
 export const KRI_THRESHOLD_RATIO = 0.9;
 export const MAX_PERCENTAGE_MEASURE_VALUE = 100;
 
 /** Cap targets and monthly actuals for Percentage-measure KPI lines. */
 export const capPercentageMeasureValue = (value: number): number =>
   Math.min(Math.max(0, value), MAX_PERCENTAGE_MEASURE_VALUE);
+
+/** Parent KPI target from initiative lines: Percentage → average; Number/Currency → sum. */
+export const rollupInitiativeTargets = (measure: Measure, values: number[]): number => {
+  if (values.length === 0) return 0;
+  const total = values.reduce((acc, value) => acc + value, 0);
+  const rolled = measure === Measure.Percentage ? total / values.length : total;
+  return measure === Measure.Percentage ? capPercentageMeasureValue(rolled) : rolled;
+};
 
 const average = (values: number[]): number => {
   if (values.length === 0) {
@@ -60,7 +77,7 @@ const applyOverachievementPolicy = (
   return Math.min(value, 100);
 };
 
-/** % achievement = (Q total / target output) × 100 */
+/** % achievement = (actual / target) × 100 */
 const achieve = (
   total: number,
   targetOutput: number,
@@ -77,6 +94,27 @@ const achieve = (
   return applyOverachievementPolicy(raw, allowOverachievement);
 };
 
+/** Pro-rata annual target expected by end of quarter N (Q1 25%, Q2 50%, Q3 75%, Q4 100%). */
+export const proRataTargetForQuarter = (
+  targetOutput: number,
+  quarter: 1 | 2 | 3 | 4
+): number => targetOutput * QUARTER_KRI_SHARES[quarter];
+
+/** Achievement % = period output vs pro-rata target for quarter N (Q1 25%, Q2 50%, Q3 75%, Q4 100%). */
+export const proRataQuarterAchieve = (
+  periodOutput: number,
+  targetOutput: number,
+  quarter: 1 | 2 | 3 | 4,
+  allowOverachievement: boolean,
+  measure: Measure
+): number =>
+  achieve(
+    periodOutput,
+    proRataTargetForQuarter(targetOutput, quarter),
+    allowOverachievement,
+    measure
+  );
+
 /** Uncapped weighted score = weight × (% achievement / 100) */
 export const rawWeightedScore = (achievePercent: number, weight: number): number =>
   (achievePercent * weight) / 100;
@@ -89,20 +127,56 @@ export const cappedWeightedScore = (achievePercent: number, weight: number): num
   return Math.min(rawWeightedScore(achievePercent, weight), weight);
 };
 
+/** Half-year achievement % = YTD output through M6 vs 50% pro-rata annual target. */
+export const halfYearYtdAchievePercent = (
+  months: number[],
+  measure: Measure,
+  targetOutput: number,
+  allowOverachievement = false
+): number =>
+  proRataQuarterAchieve(
+    cumulativeTotalThroughQuarter(measure, months, 2),
+    targetOutput,
+    2,
+    allowOverachievement,
+    measure
+  );
+
+/** Half-year weighted = YTD achievement (through M6) × line weight, capped at line weight. */
+export const halfYearWeightedScore = (halfYearAchievePercent: number, weight: number): number =>
+  cappedWeightedScore(halfYearAchievePercent, weight);
+
 const weighted = cappedWeightedScore;
 
-export const quarterKriThreshold = (targetOutput: number): number =>
-  KRI_THRESHOLD_RATIO * targetOutput * QUARTER_TARGET_SHARE;
+export const quarterKriThreshold = (targetOutput: number, targetShare: number): number =>
+  KRI_THRESHOLD_RATIO * targetOutput * targetShare;
+
+/** Year-to-date total through the given quarter (1–4). */
+export const cumulativeTotalThroughQuarter = (
+  measure: Measure,
+  months: number[],
+  throughQuarter: 1 | 2 | 3 | 4
+): number => {
+  const slice = months.slice(0, throughQuarter * 3);
+  return quarterTotal(measure, slice);
+};
 
 /**
- * KRI for a quarter: ADDRESS when Q total < 90% of (target output × 25%).
- * Example: target 374,204 → threshold 84,195.9; Q1 total 159,243 → OK.
+ * KRI for a quarter: ADDRESS when cumulative output through that quarter
+ * is below 90% of the pro-rata annual target (Q1 25%, Q2 50%, Q3 75%, Q4 100%).
+ * Example: target 374,204 → Q1 threshold 84,195.9; Q1 cumulative 159,243 → OK.
  */
-export const deriveQuarterKri = (qTotal: number, targetOutput: number): KriStatus => {
+export const deriveQuarterKri = (
+  cumulativeTotalThroughQuarter: number,
+  targetOutput: number,
+  targetShare: number
+): KriStatus => {
   if (targetOutput <= 0) {
     return "OK";
   }
-  return qTotal < quarterKriThreshold(targetOutput) ? "ADDRESS" : "OK";
+  return cumulativeTotalThroughQuarter < quarterKriThreshold(targetOutput, targetShare)
+    ? "ADDRESS"
+    : "OK";
 };
 
 /** Cumulative KRI: ADDRESS when year-to-date total < 90% of full target output. */
@@ -120,16 +194,17 @@ export const calculateScorecard = (input: {
   months: number[];
   allowOverachievement?: boolean;
 }): ScorecardCalculation => {
-  const { measure, targetOutput, weight, months, allowOverachievement = true } = input;
+  const { measure, targetOutput, weight, months, allowOverachievement = false } = input;
   const q1Total = quarterTotal(measure, months.slice(0, 3));
   const q2Total = quarterTotal(measure, months.slice(3, 6));
   const q3Total = quarterTotal(measure, months.slice(6, 9));
   const q4Total = quarterTotal(measure, months.slice(9, 12));
 
-  const q1Achieve = achieve(q1Total, targetOutput, allowOverachievement, measure);
-  const q2Achieve = achieve(q2Total, targetOutput, allowOverachievement, measure);
-  const q3Achieve = achieve(q3Total, targetOutput, allowOverachievement, measure);
-  const q4Achieve = achieve(q4Total, targetOutput, allowOverachievement, measure);
+  /** Q1–Q4: that quarter's months only vs pro-rata target (25% / 50% / 75% / 100%). */
+  const q1Achieve = proRataQuarterAchieve(q1Total, targetOutput, 1, allowOverachievement, measure);
+  const q2Achieve = proRataQuarterAchieve(q2Total, targetOutput, 2, allowOverachievement, measure);
+  const q3Achieve = proRataQuarterAchieve(q3Total, targetOutput, 3, allowOverachievement, measure);
+  const q4Achieve = proRataQuarterAchieve(q4Total, targetOutput, 4, allowOverachievement, measure);
 
   const cumulativeTotal =
     measure === Measure.Percentage
@@ -146,7 +221,7 @@ export const calculateScorecard = (input: {
     cumulativeAchieve,
     cumulativeWeighted: weighted(cumulativeAchieve, weight),
     policy: {
-      formulaVersion: "v2.0.0",
+      formulaVersion: "v3.0.0",
       kriVersion: "v2.0.0",
       allowOverachievement
     }
@@ -164,11 +239,12 @@ export const deriveKriBand = (percentAchieve: number): KriBand => {
 };
 
 export const deriveTargetProximityWarning = (
-  qTotal: number,
-  targetOutput: number
+  cumulativeTotal: number,
+  targetOutput: number,
+  targetShare: number = QUARTER_KRI_SHARES[4]
 ): boolean => {
   if (targetOutput <= 0) {
     return false;
   }
-  return qTotal < quarterKriThreshold(targetOutput);
+  return cumulativeTotal < quarterKriThreshold(targetOutput, targetShare);
 };

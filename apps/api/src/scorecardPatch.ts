@@ -1,4 +1,4 @@
-import type { Measure, ScorecardStatus } from "#prisma";
+import type { IndividualScorecardSelfAssessment, Measure, Prisma, ScorecardStatus } from "#prisma";
 import { prisma } from "./prisma.js";
 import { lockScorecardForUpdate } from "./scorecardLock.js";
 import {
@@ -34,8 +34,12 @@ export function mergeMonthPatches(
   return merged;
 }
 
-/** Atomic self-performance month patch with row lock + optimistic version (safe for concurrent tabs). */
-export async function patchSelfScorecardMonths(input: {
+export type PatchSelfScorecardMonthsResult = {
+  scorecard: IndividualScorecardSelfAssessment;
+  syncedPeerScorecardIds: string[];
+};
+
+type PatchSelfScorecardMonthsInput = {
   scorecardId: string;
   clientVersion: number;
   monthPatches: MonthPatchInput;
@@ -48,8 +52,15 @@ export async function patchSelfScorecardMonths(input: {
     departmentKpiId: string;
     fiscalYearId: string;
   };
-}) {
-  return prisma.$transaction(async (tx) => {
+  /** Participate in an outer transaction (e.g. financial SSOT mirror in the same commit). */
+  client?: Prisma.TransactionClient;
+};
+
+/** Atomic self-performance month patch with row lock + optimistic version (safe for concurrent tabs). */
+export async function patchSelfScorecardMonths(
+  input: PatchSelfScorecardMonthsInput
+): Promise<PatchSelfScorecardMonthsResult> {
+  const execute = async (tx: Prisma.TransactionClient): Promise<PatchSelfScorecardMonthsResult> => {
     await lockScorecardForUpdate(tx, input.scorecardId);
     const before = await tx.individualScorecardSelfAssessment.findUnique({
       where: { id: input.scorecardId }
@@ -73,8 +84,9 @@ export async function patchSelfScorecardMonths(input: {
         narrative: input.narrative
       }
     );
+    let syncedPeerScorecardIds: string[] = [];
     if (input.syncCoAssignees) {
-      await syncSharedOutcomeMonthsToCoAssignees({
+      syncedPeerScorecardIds = await syncSharedOutcomeMonthsToCoAssignees({
         departmentKpiId: input.syncCoAssignees.departmentKpiId,
         fiscalYearId: input.syncCoAssignees.fiscalYearId,
         months: scorecardToMonths(updated),
@@ -83,8 +95,13 @@ export async function patchSelfScorecardMonths(input: {
         client: tx
       });
     }
-    return updated;
-  });
+    return { scorecard: updated, syncedPeerScorecardIds };
+  };
+
+  if (input.client) {
+    return execute(input.client);
+  }
+  return prisma.$transaction(execute);
 }
 
 /** Atomic moderated month patch with row lock + optimistic version. */

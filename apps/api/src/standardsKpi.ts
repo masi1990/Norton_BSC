@@ -1,4 +1,5 @@
 import { KpiAggregationMode, StandardsKpiKind } from "#prisma";
+import { withLockedLineAssignments } from "./kpiResponsibility.js";
 import { prisma } from "./prisma.js";
 
 export async function tcManagerUserIdForCommittee(
@@ -133,13 +134,21 @@ export async function designateStandardsProcessOwnerForAssignment(input: {
   if (!managerId || managerId !== input.userId) {
     return;
   }
-  await prisma.$executeRaw`
-    UPDATE "IndividualKPICascaded"
-    SET "isProcessOwner" = ("id" = ${input.assignmentId})
-    WHERE "departmentKpiId" = ${input.departmentKpiId}
-      AND "fiscalYearId" = ${input.fiscalYearId}
-      AND "isActive" = true
-  `;
+  // Two-step update inside a row lock — see syncProcessOwnerForDepartmentLine.
+  await withLockedLineAssignments(input.departmentKpiId, input.fiscalYearId, async (tx) => {
+    await tx.$executeRaw`
+      UPDATE "IndividualKPICascaded"
+      SET "isProcessOwner" = false
+      WHERE "departmentKpiId" = ${input.departmentKpiId}
+        AND "fiscalYearId" = ${input.fiscalYearId}
+        AND "isActive" = true
+    `;
+    await tx.$executeRaw`
+      UPDATE "IndividualKPICascaded"
+      SET "isProcessOwner" = true
+      WHERE "id" = ${input.assignmentId}
+    `;
+  });
 }
 
 export async function validateTechnicalCommitteeManager(

@@ -1,6 +1,7 @@
-import type { AppNotificationType, ScorecardStatus } from "#prisma";
+import type { AppNotificationType, ScorecardSignatureScope, ScorecardStatus } from "#prisma";
 import { prisma } from "./prisma.js";
 import { isUserActiveForProcessing } from "./userAccount.js";
+import { signatureScopeLabel } from "./signatureScope.js";
 
 export type NotificationStage = "plan" | "do" | "check" | "act";
 
@@ -22,6 +23,7 @@ export type AppNotificationDto = {
   kpiTitle: string | null;
   scorecardOwnerName: string | null;
   fiscalYearLabel: string | null;
+  individualCardSignatureScope: ScorecardSignatureScope | null;
   stage: NotificationStage;
 };
 
@@ -68,7 +70,12 @@ type SignatureContext = {
   fiscalYearId: string;
   fiscalYear: number;
   departmentName: string | null;
+  signatureScope: ScorecardSignatureScope;
+  scopeLabel: string;
 };
+
+const cardKindPhrase = (scope: ScorecardSignatureScope) =>
+  scope === "Plan" ? "individual plan card" : signatureScopeLabel(scope).toLowerCase();
 
 type ScorecardContext = {
   scorecardId: string;
@@ -133,7 +140,9 @@ const loadSignatureContext = async (signatureId: string): Promise<SignatureConte
     employeeName: row.user.name,
     fiscalYearId: row.fiscalYearId,
     fiscalYear: row.fiscalYear.year,
-    departmentName: row.departmentName
+    departmentName: row.departmentName,
+    signatureScope: row.signatureScope,
+    scopeLabel: signatureScopeLabel(row.signatureScope)
   };
 };
 
@@ -348,8 +357,8 @@ export const notifyIndividualCardSigned = async (
     await createAppNotification({
       userId: options.amendmentRequestedById,
       type: "IndividualCardAmendmentsAddressed",
-      title: "Amendments addressed",
-      message: `${ctx.employeeName} re-signed their individual card for ${fyLabel} after your amendment request.`,
+      title: ctx.signatureScope === "Plan" ? "Plan card amendments addressed" : "Moderated scorecard amendments addressed",
+      message: `${ctx.employeeName} re-signed their ${cardKindPhrase(ctx.signatureScope)} for ${fyLabel} after your amendment request.`,
       individualCardSignatureId: ctx.signatureId,
       actorId
     });
@@ -359,8 +368,8 @@ export const notifyIndividualCardSigned = async (
   const reviewerIds = await listActiveUserIdsByRoles(ELEVATED_ROLE_NAMES, ctx.userId);
   await notifyMany(reviewerIds, {
     type: "IndividualCardSigned",
-    title: "Individual card signed",
-    message: `${ctx.employeeName} signed their individual card for ${fyLabel}${ctx.departmentName ? ` (${ctx.departmentName})` : ""}.`,
+    title: ctx.signatureScope === "Plan" ? "Individual plan card signed" : "Moderated scorecard signed",
+    message: `${ctx.employeeName} signed their ${cardKindPhrase(ctx.signatureScope)} for ${fyLabel}${ctx.departmentName ? ` (${ctx.departmentName})` : ""}.`,
     individualCardSignatureId: ctx.signatureId,
     actorId
   });
@@ -381,8 +390,8 @@ export const notifyIndividualCardReturnedForAmendments = async (
   await createAppNotification({
     userId: ctx.userId,
     type: "IndividualCardReturnedForAmendments",
-    title: "Card returned for amendments",
-    message: `${actorName} returned your individual card for ${ctx.fiscalYear} with feedback: "${preview}"`,
+    title: ctx.signatureScope === "Plan" ? "Plan card returned for amendments" : "Moderated scorecard returned for amendments",
+    message: `${actorName} returned your ${cardKindPhrase(ctx.signatureScope)} for ${ctx.fiscalYear} with feedback: "${preview}"`,
     individualCardSignatureId: ctx.signatureId,
     actorId
   });
@@ -399,8 +408,8 @@ export const notifyIndividualCardManagerApproved = async (signatureId: string, a
   await createAppNotification({
     userId: ctx.userId,
     type: "IndividualCardManagerApproved",
-    title: "Manager approved your card",
-    message: `${actorName} approved your individual card for ${fyLabel}.`,
+    title: ctx.signatureScope === "Plan" ? "Manager approved your plan card" : "Manager approved your moderated scorecard",
+    message: `${actorName} approved your ${cardKindPhrase(ctx.signatureScope)} for ${fyLabel}.`,
     individualCardSignatureId: ctx.signatureId,
     actorId
   });
@@ -408,8 +417,8 @@ export const notifyIndividualCardManagerApproved = async (signatureId: string, a
   const ceoIds = await listActiveUserIdsByRoles(CEO_ROLE_NAMES, ctx.userId);
   await notifyMany(ceoIds, {
     type: "IndividualCardManagerApproved",
-    title: "Card ready for CEO approval",
-    message: `${actorName} approved ${ctx.employeeName}'s individual card for ${fyLabel}. CEO sign-off is now required.`,
+    title: ctx.signatureScope === "Plan" ? "Plan card ready for CEO approval" : "Moderated scorecard ready for CEO approval",
+    message: `${actorName} approved ${ctx.employeeName}'s ${cardKindPhrase(ctx.signatureScope)} for ${fyLabel}. CEO sign-off is now required.`,
     individualCardSignatureId: ctx.signatureId,
     actorId
   });
@@ -426,8 +435,8 @@ export const notifyIndividualCardCeoApproved = async (signatureId: string, actor
   await createAppNotification({
     userId: ctx.userId,
     type: "IndividualCardCeoApproved",
-    title: "CEO approved your card",
-    message: `${actorName} gave final approval to your individual card for ${fyLabel}.`,
+    title: ctx.signatureScope === "Plan" ? "CEO approved your plan card" : "CEO approved your moderated scorecard",
+    message: `${actorName} gave final approval to your ${cardKindPhrase(ctx.signatureScope)} for ${fyLabel}.`,
     individualCardSignatureId: ctx.signatureId,
     actorId
   });
@@ -785,7 +794,8 @@ const enrichNotifications = async (
       signature.id,
       {
         ownerName: signature.user.name,
-        fiscalYearLabel: `FY ${signature.fiscalYear.year}`
+        fiscalYearLabel: `FY ${signature.fiscalYear.year}`,
+        signatureScope: signature.signatureScope
       }
     ] as const)
   );
@@ -848,7 +858,11 @@ const enrichNotifications = async (
         corporateSignature?.fiscalYearLabel ??
         actDecision?.fiscalYearLabel ??
         null,
-      stage: NOTIFICATION_STAGE_BY_TYPE[row.type]
+      individualCardSignatureScope: signature?.signatureScope ?? null,
+      stage:
+        signature?.signatureScope && signature.signatureScope !== "Plan"
+          ? "check"
+          : NOTIFICATION_STAGE_BY_TYPE[row.type]
     };
   });
 };

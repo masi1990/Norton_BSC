@@ -1,5 +1,7 @@
-import { deriveAchievementStatus } from "@/lib/kri";
+import { kriForPerformancePeriod } from "@/lib/kri";
+import { linePerformanceDisplay, periodTotalForMeasure } from "@/lib/proRataPerformanceDisplay";
 import { displayAssignmentRows } from "@/lib/kpiInitiatives";
+import { rollupInitiativeTargets } from "@/lib/percentageMeasure";
 import type { ScorecardPrintMetadata } from "./scorecardPrintHeader";
 import { downloadScorecardPdf, type PdfTableSection, type PdfWeightSummary } from "./scorecardPdfGenerator";
 
@@ -83,12 +85,79 @@ const QUARTER_CONFIG: Record<
   Q4: { months: ["month10", "month11", "month12"], totalKey: "q4Total", achieveKey: "q4Achieve", weightedKey: "q4Weighted" }
 };
 
-const kriLabel = (achievementPercent: number) => deriveAchievementStatus(achievementPercent);
+const kriLabel = (
+  perf: StaffPerformance,
+  tab: PerformanceTab,
+  targetOutput: number,
+  measure: string
+) => kriForPerformancePeriod(perf, tab, targetOutput, measure, { suppressCumulativeKri: tab === "cumulative" }) ?? "—";
+
+const performanceCells = (
+  tab: PerformanceTab,
+  perf: StaffPerformance | null,
+  targetOutput: number,
+  weight: number,
+  measure: string
+): string[] => {
+  if (!perf) return emptyPerformanceCells(tab);
+
+  if (tab === "cumulative") {
+    const display = linePerformanceDisplay(perf, "cumulative", targetOutput, weight, measure);
+    return [
+      fmt(perf.q1Weighted),
+      fmt(perf.q2Weighted),
+      fmt(perf.q3Weighted),
+      fmt(perf.q4Weighted),
+      kriLabel(perf, tab, targetOutput, measure),
+      `${fmt(display?.achieve ?? 0)}%`,
+      fmt(display?.weighted ?? 0)
+    ];
+  }
+
+  if (tab === "all") {
+    return [
+      ...MONTH_KEYS.map((key) => fmt(Number(perf[key]))),
+      fmt(Number(perf.cumulativeTotal)),
+      kriLabel(perf, tab, targetOutput, measure),
+      `${fmt(Number(perf.cumulativeAchieve))}%`,
+      fmt(perf.cumulativeWeighted)
+    ];
+  }
+
+  if (tab === "halfYear") {
+    const display = linePerformanceDisplay(perf, "halfYear", targetOutput, weight, measure);
+    const total = display?.total ?? periodTotalForMeasure(measure, [perf.q1Total, perf.q2Total]);
+    const achieve = display?.achieve ?? Number(perf.q2Achieve);
+    const weighted = display?.weighted ?? 0;
+    return [
+      fmt(Number(perf.month1)),
+      fmt(Number(perf.month2)),
+      fmt(Number(perf.month3)),
+      fmt(Number(perf.month4)),
+      fmt(Number(perf.month5)),
+      fmt(Number(perf.month6)),
+      fmt(total),
+      kriLabel(perf, tab, targetOutput, measure),
+      `${fmt(achieve)}%`,
+      fmt(weighted)
+    ];
+  }
+
+  const q = QUARTER_CONFIG[tab];
+  const achieve = Number(perf[q.achieveKey]);
+  return [
+    ...q.months.map((key) => fmt(Number(perf[key]))),
+    fmt(Number(perf[q.totalKey])),
+    kriLabel(perf, tab, targetOutput, measure),
+    `${fmt(achieve)}%`,
+    fmt(Number(perf[q.weightedKey]))
+  ];
+};
 
 const performanceHeaders = (tab: PerformanceTab): string[] => {
   const base = ["No.", "SR", "Strategic objective", "Specific objective / initiative", "Dept", "Measure", "Target", "Wt%"];
   if (tab === "cumulative") {
-    return [...base, "Q1 Wtd", "Q2 Wtd", "Q3 Wtd", "Q4 Wtd", "KRI", "% Ach", "Cum. Wtd"];
+    return [...base, "Q1 Wtd", "Q2 Wtd", "Q3 Wtd", "Q4 Wtd", "KRI", "% Avg Ach", "YE Avg Wtd"];
   }
   if (tab === "all") {
     return [...base, ...Array.from({ length: 12 }, (_, i) => `M${i + 1}`), "Total", "KRI", "% Ach", "Wtd"];
@@ -122,60 +191,6 @@ const performanceHeaders = (tab: PerformanceTab): string[] => {
 const emptyPerformanceCells = (tab: PerformanceTab): string[] => {
   const count = performanceHeaders(tab).length - 8;
   return Array.from({ length: count }, () => "—");
-};
-
-const performanceCells = (tab: PerformanceTab, perf: StaffPerformance | null): string[] => {
-  if (!perf) return emptyPerformanceCells(tab);
-
-  if (tab === "cumulative") {
-    return [
-      fmt(perf.q1Weighted),
-      fmt(perf.q2Weighted),
-      fmt(perf.q3Weighted),
-      fmt(perf.q4Weighted),
-      kriLabel(Number(perf.cumulativeAchieve)),
-      `${fmt(Number(perf.cumulativeAchieve))}%`,
-      fmt(perf.cumulativeWeighted)
-    ];
-  }
-
-  if (tab === "all") {
-    return [
-      ...MONTH_KEYS.map((key) => fmt(Number(perf[key]))),
-      fmt(Number(perf.cumulativeTotal)),
-      kriLabel(Number(perf.cumulativeAchieve)),
-      `${fmt(Number(perf.cumulativeAchieve))}%`,
-      fmt(perf.cumulativeWeighted)
-    ];
-  }
-
-  if (tab === "halfYear") {
-    const weighted = perf.q1Weighted + perf.q2Weighted;
-    const total = perf.q1Total + perf.q2Total;
-    const achieve = (Number(perf.q1Achieve) + Number(perf.q2Achieve)) / 2;
-    return [
-      fmt(Number(perf.month1)),
-      fmt(Number(perf.month2)),
-      fmt(Number(perf.month3)),
-      fmt(Number(perf.month4)),
-      fmt(Number(perf.month5)),
-      fmt(Number(perf.month6)),
-      fmt(total),
-      kriLabel(achieve),
-      `${fmt(achieve)}%`,
-      fmt(weighted)
-    ];
-  }
-
-  const q = QUARTER_CONFIG[tab];
-  const achieve = Number(perf[q.achieveKey]);
-  return [
-    ...q.months.map((key) => fmt(Number(perf[key]))),
-    fmt(Number(perf[q.totalKey])),
-    kriLabel(achieve),
-    `${fmt(achieve)}%`,
-    fmt(Number(perf[q.weightedKey]))
-  ];
 };
 
 const PDF_CHILD_PREFIX = "- ";
@@ -230,7 +245,10 @@ export function buildStaffScorecardPdfSections(
         const isChild = row.rowType === "child";
         return {
           emphasis: !isChild,
-          cells: [...baseCells(row, isChild), ...performanceCells(performanceTab, row.performance)]
+          cells: [
+            ...baseCells(row, isChild),
+            ...performanceCells(performanceTab, row.performance, row.targetOutput, row.weight, row.measure)
+          ]
         };
       })
     });
@@ -304,7 +322,10 @@ export function buildIndividualCardPdfSections(
     for (const group of groups) {
       const representative = group.children[0];
       const parentWeight = group.children.reduce((sum, row) => sum + row.weight, 0);
-      const parentTarget = group.children.reduce((sum, row) => sum + row.targetOutput, 0);
+      const parentTarget = rollupInitiativeTargets(
+        representative.measure,
+        group.children.map((row) => row.targetOutput)
+      );
       const userIds = new Set<string>();
       for (const child of group.children) {
         for (const join of child.initiative?.responsibleUsers ?? []) {

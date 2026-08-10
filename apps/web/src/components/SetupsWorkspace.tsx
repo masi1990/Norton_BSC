@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson, apiUrl, authJsonHeaders } from "@/lib/api";
 import { clearAccessToken } from "@/lib/auth-token";
@@ -12,6 +14,7 @@ import {
 } from "@/lib/staffTierPolicy";
 import { TechnicalCommitteesPanel } from "@/components/TechnicalCommitteesPanel";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
+import { WorkspaceTabNav } from "@/components/WorkspaceTabNav";
 
 type StrategicPeriodRow = {
   id: string;
@@ -109,6 +112,14 @@ type ModalState =
   | { kind: "period-delete"; period: StrategicPeriodRow };
 
 const STAFF_TIERS = STAFF_SCORECARD_TIERS;
+
+const SETUP_SECTIONS = ["overview", "technical-committees"] as const;
+type SetupSection = (typeof SETUP_SECTIONS)[number];
+
+function parseSetupSection(value: string | null): SetupSection {
+  if (value === "technical-committees") return "technical-committees";
+  return "overview";
+}
 
 function sortRolesByCanonical(roles: RoleRow[]): RoleRow[] {
   const order = CANONICAL_APP_ROLES as readonly string[];
@@ -272,6 +283,13 @@ const labelClass = "block text-sm font-medium text-slate-700";
 
 export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
   const canManage = view === "admin";
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const [activeSection, setActiveSection] = useState<SetupSection>(() =>
+    parseSetupSection(searchParams.get("section"))
+  );
+  const [tcCount, setTcCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
@@ -293,17 +311,37 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
     setFormError(null);
   };
 
+  useEffect(() => {
+    setActiveSection(parseSetupSection(searchParams.get("section")));
+  }, [searchParams]);
+
+  const setSection = useCallback(
+    (section: SetupSection) => {
+      setActiveSection(section);
+      const params = new URLSearchParams(searchParams.toString());
+      if (section === "overview") {
+        params.delete("section");
+      } else {
+        params.set("section", section);
+      }
+      const q = params.toString();
+      router.replace(q ? `${pathname}?${q}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams]
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [ctx, dept, fy, sp, g, obj] = await Promise.all([
+      const [ctx, dept, fy, sp, g, obj, tcRows] = await Promise.all([
         apiJson<ActiveContext>("/api/ref/active-context"),
         apiJson<DepartmentRow[]>("/api/ref/departments"),
         apiJson<FiscalYearRow[]>("/api/ref/fiscal-years"),
         apiJson<StrategicPeriodRow[]>("/api/ref/strategic-periods"),
         apiJson<GoalRow[]>("/api/ref/goals"),
-        apiJson<ObjectiveRow[]>("/api/ref/strategic-objectives")
+        apiJson<ObjectiveRow[]>("/api/ref/strategic-objectives"),
+        apiJson<{ id: string }[]>("/api/ref/technical-committees").catch(() => [] as { id: string }[])
       ]);
 
       setActiveContext(ctx);
@@ -312,6 +350,7 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
       setStrategicPeriods(sp);
       setGoals(g);
       setObjectives(obj);
+      setTcCount(tcRows.length);
 
       if (canManage) {
         const [rRaw, u] = await Promise.all([
@@ -408,6 +447,18 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
     }
   };
 
+  const setupTabs = useMemo(
+    () => [
+      { key: "overview", label: "Overview" },
+      {
+        key: "technical-committees",
+        label: "Technical committees",
+        hint: tcCount === null ? undefined : String(tcCount)
+      }
+    ],
+    [tcCount]
+  );
+
   if (loading && !updatedAt) {
     return (
       <div className="flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-2xl border border-slate-200 bg-white p-12 shadow-sm">
@@ -488,6 +539,19 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
         </div>
       </div>
 
+      <WorkspaceTabNav
+        tabs={setupTabs}
+        active={activeSection}
+        onChange={(key) => setSection(key as SetupSection)}
+        className="mt-2"
+        ariaLabel="Setup hub sections"
+        idPrefix="setup-hub"
+        showPanel={false}
+        accent="plan"
+      />
+
+      {activeSection === "overview" ? (
+        <>
       <section className="overflow-hidden rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 p-6 text-white shadow-lg sm:p-8">
         <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-3">
@@ -551,7 +615,7 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
         <h2 id="setup-stats-heading" className="sr-only">
           Registry counts
         </h2>
-        <div className={`grid gap-4 sm:grid-cols-2 ${canManage ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
+        <div className={`grid gap-4 sm:grid-cols-2 ${canManage ? "xl:grid-cols-5" : "xl:grid-cols-4"}`}>
           {canManage ? (
             <StatTile
               label="People"
@@ -581,6 +645,13 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
             hint={`${activeSpCount} active`}
             tone="violet"
             onManage={canManage ? () => setModal({ kind: "periods-list" }) : undefined}
+          />
+          <StatTile
+            label="Technical committees"
+            value={tcCount ?? "—"}
+            hint="Standards TC registry"
+            tone="amber"
+            onManage={() => setSection("technical-committees")}
           />
         </div>
       </section>
@@ -632,8 +703,13 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
         ) : null}
       </div>
 
-      <TechnicalCommitteesPanel canManage={canManage} />
       <CascadeHelpCallout variant="plan" className="mt-0" />
+        </>
+      ) : null}
+
+      {activeSection === "technical-committees" ? (
+        <TechnicalCommitteesPanel canManage={canManage} onCountChange={setTcCount} />
+      ) : null}
 
       {canManage && modal.kind === "users-list" ? (
         <ModalFrame
@@ -937,6 +1013,12 @@ export function SetupsWorkspace({ view = "admin" }: SetupsWorkspaceProps) {
                     <td className="px-3 py-2 text-slate-600">{f.strategicPeriod?.name ?? "—"}</td>
                     <td className="px-3 py-2">{f.isActive ? "Yes" : "No"}</td>
                     <td className="px-3 py-2 text-right">
+                      <Link
+                        href={`/plan/kpi-migration?targetFiscalYearId=${f.id}`}
+                        className="mr-2 text-indigo-600 hover:underline"
+                      >
+                        Migrate KPIs
+                      </Link>
                       <button
                         type="button"
                         onClick={() => setModal({ kind: "fiscal-form", mode: "edit", fiscal: f })}

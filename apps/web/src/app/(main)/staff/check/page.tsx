@@ -2,12 +2,11 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { normalizeAppRole, roleHasAtLeast } from "@/lib/app-roles";
 import {
-  achievementPercentClass,
-  deriveAchievementStatus,
+  kriForPerformancePeriod,
   kriStatusClass,
   type KriStatus
 } from "@/lib/kri";
@@ -19,9 +18,14 @@ import type { PerformanceReviewPhase } from "@/lib/performanceReviewBands";
 import { tabPanelProps } from "@/lib/accessibleTabs";
 import { ScorecardKpiPager } from "@/components/ScorecardKpiPager";
 import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
+import { ScorecardAchievementPercent } from "@/components/ScorecardAchievementPercent";
+import { ScorecardTargetOutput } from "@/components/ScorecardTargetOutput";
+import { linePerformanceDisplay } from "@/lib/proRataPerformanceDisplay";
 import {
+  formatScorecardWeightLabel,
   groupScorecardRowsByParent,
   paginateScorecardGroups,
+  parentHasChildRowsByKey,
   type ScorecardRowGroup
 } from "@/lib/scorecardTableLayout";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -40,6 +44,7 @@ import {
   type IndividualPerformancePeriod,
   type MonthKey,
   periodMetricsFromPerformance,
+  periodWeightedFromPerformance,
   quadrantCardsForPhase,
   visibleMonthsForPeriod,
   isQuarterPeriod
@@ -216,6 +221,7 @@ type PerspectiveAggregate = {
   q2Weighted: number;
   q3Weighted: number;
   q4Weighted: number;
+  halfYearWeighted: number;
   cumulativeWeighted: number;
 };
 
@@ -225,18 +231,22 @@ const emptyPerspectiveAggregate = (): PerspectiveAggregate => ({
   q2Weighted: 0,
   q3Weighted: 0,
   q4Weighted: 0,
+  halfYearWeighted: 0,
   cumulativeWeighted: 0
 });
 
 const addPerformanceToAggregate = (
   bucket: PerspectiveAggregate,
-  perf: ScorecardPerformance | null | undefined
+  perf: ScorecardPerformance | null | undefined,
+  lineWeight: number,
+  context?: { measure?: string; annualTarget?: number }
 ) => {
   if (!perf) return;
   bucket.q1Weighted += Number(perf.q1Weighted) || 0;
   bucket.q2Weighted += Number(perf.q2Weighted) || 0;
   bucket.q3Weighted += Number(perf.q3Weighted) || 0;
   bucket.q4Weighted += Number(perf.q4Weighted) || 0;
+  bucket.halfYearWeighted += periodWeightedFromPerformance(perf, "halfYear", lineWeight, context);
   bucket.cumulativeWeighted += Number(perf.cumulativeWeighted) || 0;
 };
 
@@ -253,7 +263,10 @@ const buildModeratedPerspectiveAggregates = (
     if (row.rowType !== "parent") continue;
     const bucket = agg[row.perspective];
     bucket.weight += Number(row.weight) || 0;
-    addPerformanceToAggregate(bucket, row.performance);
+    addPerformanceToAggregate(bucket, row.performance, Number(row.weight) || 0, {
+      measure: row.measure,
+      annualTarget: row.targetOutput
+    });
   }
   return agg;
 };
@@ -270,9 +283,18 @@ const buildSelfPerspectiveAggregates = (
   for (const row of rows) {
     if (row.rowType === "parent") {
       agg[row.perspective].weight += Number(row.weight) || 0;
+      if (row.selfPerformance) {
+        addPerformanceToAggregate(agg[row.perspective], row.selfPerformance, Number(row.weight) || 0, {
+          measure: row.measure,
+          annualTarget: row.targetOutput
+        });
+      }
       continue;
     }
-    addPerformanceToAggregate(agg[row.perspective], row.selfPerformance);
+    addPerformanceToAggregate(agg[row.perspective], row.selfPerformance, Number(row.weight) || 0, {
+      measure: row.measure,
+      annualTarget: row.targetOutput
+    });
   }
   return agg;
 };
@@ -288,6 +310,7 @@ const sumGrandAggregate = (
       total.q2Weighted += row.q2Weighted;
       total.q3Weighted += row.q3Weighted;
       total.q4Weighted += row.q4Weighted;
+      total.halfYearWeighted += row.halfYearWeighted;
       total.cumulativeWeighted += row.cumulativeWeighted;
       return total;
     },
@@ -334,15 +357,6 @@ function PerformanceRow({
     tone === "self" ? "border-t border-slate-100 bg-slate-50/80" : "border-t border-violet-100 bg-violet-50/50";
   const labelClass = tone === "self" ? "font-semibold text-slate-600" : "font-semibold text-violet-900";
 
-  const renderKri = (achievementPercent: number) => {
-    const kri = deriveAchievementStatus(achievementPercent);
-    return (
-      <span className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${kriStatusClass(kri)}`}>
-        {kri}
-      </span>
-    );
-  };
-
   if (!perf) {
     return (
       <tr className={rowClass}>
@@ -353,15 +367,25 @@ function PerformanceRow({
     );
   }
 
-  const metrics = periodMetricsFromPerformance(perf, performanceTab, row.weight);
-  const total = metrics.total;
-  const achieve = metrics.achieve;
-  const weighted = metrics.weighted;
+  const display = linePerformanceDisplay(perf, performanceTab, row.targetOutput, row.weight, row.measure);
+  const total = display?.total ?? 0;
+  const achieve = display?.achieve ?? 0;
+  const weighted = display?.weighted ?? 0;
+  const kri = kriForPerformancePeriod(perf, performanceTab, row.targetOutput, row.measure, {
+    lineWeight: row.weight,
+    suppressCumulativeKri: performanceTab === "cumulative"
+  });
 
   return (
     <tr className={rowClass}>
       <td className={`p-2 text-xs ${labelClass}`}>{label}</td>
-      <td className="p-2 tabular-nums text-slate-700">{row.targetOutput}</td>
+      <td className="p-2 tabular-nums text-slate-700">
+        <ScorecardTargetOutput
+          annualTarget={row.targetOutput}
+          period={performanceTab === "all" ? null : performanceTab}
+          compact
+        />
+      </td>
       <td className="p-2 tabular-nums text-slate-700">{row.weight.toFixed(1)}%</td>
       {performanceTab !== "cumulative" && visibleMonths.length > 0
         ? visibleMonths.map((key) => (
@@ -380,9 +404,17 @@ function PerformanceRow({
       ) : (
         <td className="p-2 tabular-nums font-medium">{fmt(Number(total))}</td>
       )}
-      <td className="p-2">{renderKri(Number(achieve))}</td>
+      <td className="p-2">
+        <span className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${kriStatusClass(kri)}`}>
+          {kri ?? "—"}
+        </span>
+      </td>
       <td className="p-2 tabular-nums">
-        <span className={achievementPercentClass(Number(achieve))}>{fmt(Number(achieve))}%</span>
+        <ScorecardAchievementPercent
+          achievePercent={Number(achieve)}
+          uncappedAchievePercent={display?.uncappedAchieve}
+          compact
+        />
       </td>
       <td className="p-2">
         <ScorecardWeightedScore
@@ -390,6 +422,7 @@ function PerformanceRow({
           achievePercent={Number(achieve)}
           weight={row.weight}
           className="font-medium"
+          compact
         />
       </td>
     </tr>
@@ -534,16 +567,11 @@ function KpiParentGroupCard({
   const isStandalone = children.length === 0 && !!parent.departmentKpiId;
   const parentTitle = parent.specificObjective || parent.kpiTitle;
   const modPerf = parent.performance;
-  const parentAchieve =
-    performanceTab === "cumulative"
-      ? modPerf?.cumulativeAchieve
-      : isQuarterPeriod(performanceTab)
-        ? modPerf?.[`${performanceTab.toLowerCase()}Achieve` as "q1Achieve"]
-        : performanceTab === "halfYear" && modPerf
-          ? parent.weight > 0
-            ? ((modPerf.q1Weighted + modPerf.q2Weighted) / parent.weight) * 100
-            : 0
-          : modPerf?.cumulativeAchieve;
+  const parentDisplay =
+    modPerf && performanceTab !== "all"
+      ? linePerformanceDisplay(modPerf, performanceTab, parent.targetOutput, parent.weight, parent.measure)
+      : null;
+  const parentAchieve = parentDisplay?.achieve;
 
   return (
     <article className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -561,16 +589,24 @@ function KpiParentGroupCard({
               <p className="mt-1 text-xs text-slate-600">{parent.strategicObjective}</p>
             ) : null}
             <p className="mt-1 text-xs text-slate-500">
-              {parent.department} · {parent.measure} · Target {fmt(parent.targetOutput)} · Weight{" "}
-              {parent.weight.toFixed(1)}%
+              {parent.department} · {parent.measure} ·{" "}
+              <ScorecardTargetOutput
+                annualTarget={parent.targetOutput}
+                period={performanceTab === "all" ? null : performanceTab}
+                compact
+              />{" "}
+              · Weight {formatScorecardWeightLabel(parent, children.length > 0)}
             </p>
           </div>
-          {!isStandalone && modPerf && Number.isFinite(parentAchieve) ? (
+          {!isStandalone && modPerf && parentDisplay && Number.isFinite(parentAchieve) ? (
             <div className="text-right text-xs">
               <p className="text-slate-500">Parent rollup (moderated)</p>
-              <p className={`mt-0.5 text-sm font-semibold tabular-nums ${achievementPercentClass(parentAchieve!)}`}>
-                {fmt(parentAchieve!)}%
-              </p>
+              <ScorecardAchievementPercent
+                achievePercent={Number(parentAchieve)}
+                uncappedAchievePercent={parentDisplay.uncappedAchieve}
+                compact
+                className="mt-0.5 items-end"
+              />
             </div>
           ) : null}
         </div>
@@ -624,6 +660,7 @@ export default function StaffCheckPage() {
   const [loadingGrid, setLoadingGrid] = useState(false);
   const [refreshingGrid, setRefreshingGrid] = useState(false);
   const [gridRefreshedAt, setGridRefreshedAt] = useState<Date | null>(null);
+  const gridLoadSeqRef = useRef(0);
   const [lineFilters, setLineFilters] = useState<ScorecardLineFilterState>(DEFAULT_LINE_FILTERS);
   const [adoption, setAdoption] = useState<AdoptedScorecardResponse | null>(null);
   const [loadingAdoption, setLoadingAdoption] = useState(false);
@@ -635,6 +672,8 @@ export default function StaffCheckPage() {
 
   const isElevated = roleHasAtLeast(me?.role, "Manager");
   const viewingSelf = !!me && (me.id === selectedUserId || !selectedUserId);
+  const fromApprovals = searchParams.get("from") === "approvals";
+  const showBackToModeratedApprovals = fromApprovals && isElevated && !isActView;
   const selectedUser = users.find((u) => u.id === selectedUserId);
   const periodTabs = isActView ? ACT_PERIOD_TABS : CHECK_PERIOD_TABS;
   const quadrantTotalCards = useMemo(
@@ -733,6 +772,7 @@ export default function StaffCheckPage() {
     }
     const userId = selectedUserId || me?.id;
     if (!userId) return;
+    const loadSeq = ++gridLoadSeqRef.current;
     if (options?.silent) {
       setRefreshingGrid(true);
     } else {
@@ -747,14 +787,17 @@ export default function StaffCheckPage() {
         performanceView: "check"
       });
       const data = await apiJson<ScorecardGridResponse>(`/api/scorecards/grid?${params.toString()}`);
+      if (loadSeq !== gridLoadSeqRef.current) return;
       setGrid(data);
       setGridRefreshedAt(new Date());
     } catch (e) {
+      if (loadSeq !== gridLoadSeqRef.current) return;
       if (!options?.silent) {
         setError((e as Error).message);
         setGrid(null);
       }
     } finally {
+      if (loadSeq !== gridLoadSeqRef.current) return;
       if (options?.silent) {
         setRefreshingGrid(false);
       } else {
@@ -849,9 +892,8 @@ export default function StaffCheckPage() {
     [moderatedPerspectiveAggregates]
   );
 
-  const halfYearSelfWeighted = selfGrandAggregate.q1Weighted + selfGrandAggregate.q2Weighted;
-  const halfYearModeratedWeighted =
-    moderatedGrandAggregate.q1Weighted + moderatedGrandAggregate.q2Weighted;
+  const halfYearSelfWeighted = selfGrandAggregate.halfYearWeighted;
+  const halfYearModeratedWeighted = moderatedGrandAggregate.halfYearWeighted;
   const yearEndSelfWeighted = selfGrandAggregate.cumulativeWeighted;
   const yearEndModeratedWeighted = moderatedGrandAggregate.cumulativeWeighted;
   const acceptancePeriodKey = acceptancePhase === "MidYear" ? "halfYear" : "cumulative";
@@ -974,6 +1016,14 @@ export default function StaffCheckPage() {
         >
           PDCA · {isActView ? "Act" : "Check"}
         </p>
+        {showBackToModeratedApprovals ? (
+          <Link
+            href={`/staff/check/approvals${fyId ? `?fyId=${encodeURIComponent(fyId)}` : ""}`}
+            className="mt-1 inline-flex items-center gap-1 text-sm font-medium text-amber-800 hover:text-amber-950 hover:underline"
+          >
+            ← Back to moderated scorecard approvals
+          </Link>
+        ) : null}
         <h1 className="mt-1 text-2xl font-semibold text-slate-900">
           {isActView ? "CEO-adopted scorecard" : "Individual moderated scorecard"}
         </h1>
@@ -1002,6 +1052,23 @@ export default function StaffCheckPage() {
             </>
           )}
         </p>
+        {!isActView && isElevated ? (
+          <p className="mt-2 text-sm">
+            <Link
+              href={`/staff/check/approvals${fyId ? `?fyId=${encodeURIComponent(fyId)}` : ""}`}
+              className="font-medium text-amber-900 underline hover:text-amber-950"
+            >
+              Moderated scorecard approvals →
+            </Link>
+            {" · "}
+            <Link
+              href={`/individual-card-approvals${fyId ? `?fyId=${encodeURIComponent(fyId)}` : ""}`}
+              className="font-medium text-indigo-800 underline hover:text-indigo-900"
+            >
+              Individual card approvals (Plan) →
+            </Link>
+          </p>
+        ) : null}
         <CascadeHelpCallout variant={isActView ? "act" : "check"} className="mt-3" />
       </section>
 
@@ -1193,7 +1260,7 @@ export default function StaffCheckPage() {
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
       {loadingGrid && showScorecardGrid ? <p className="text-sm text-slate-600">Loading scorecard lines…</p> : null}
 
-      {showScorecardGrid && !loadingGrid && grid && grid.rows.length > 0 ? (
+      {showScorecardGrid && grid && grid.rows.length > 0 ? (
         <section
           id="check-quadrant-totals"
           className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
@@ -1294,7 +1361,7 @@ export default function StaffCheckPage() {
         </section>
       ) : null}
 
-      {showScorecardGrid && !loadingGrid && grid ? (
+      {showScorecardGrid && grid ? (
         <div id="check-kpi-lines" className="scroll-mt-24 space-y-4" tabIndex={-1}>
         {PERSPECTIVE_ORDER.map((perspective) => {
             const allRows = groupedByPerspective.get(perspective) ?? [];
@@ -1353,7 +1420,7 @@ export default function StaffCheckPage() {
         </div>
       ) : null}
 
-      {showScorecardGrid && !loadingGrid && grid && grid.rows.length === 0 ? (
+      {showScorecardGrid && grid && grid.rows.length === 0 ? (
         <p className="text-sm text-slate-600">No individual scorecard lines for this selection.</p>
       ) : null}
 
@@ -1363,9 +1430,18 @@ export default function StaffCheckPage() {
           className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
           tabIndex={-1}
         >
-          <h2 className="text-lg font-semibold text-slate-900">Moderated acceptance</h2>
+          <h2 className="text-lg font-semibold text-slate-900">Moderated scorecard acceptance</h2>
           <p className="mt-1 text-sm text-slate-600">
             Half-year and year-end moderated scores each have a separate signature and approval workflow.
+            After you sign, your manager and CEO approve on{" "}
+            <Link href="/staff/check/approvals" className="font-medium text-amber-800 underline">
+              Moderated scorecard approvals
+            </Link>
+            . This is separate from plan card sign-off on{" "}
+            <Link href="/individual-scorecard" className="font-medium text-indigo-800 underline">
+              Individual Card (Plan)
+            </Link>
+            .
           </p>
           <div className="mt-4">
             <IndividualPerformancePeriodTabs

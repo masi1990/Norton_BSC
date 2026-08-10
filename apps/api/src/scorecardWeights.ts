@@ -1,4 +1,4 @@
-import { BalancedScorecardPerspective } from "#prisma";
+import { BalancedScorecardPerspective, ScorecardStatus } from "#prisma";
 
 const ZERO: Record<BalancedScorecardPerspective, number> = {
   Financial: 0,
@@ -6,6 +6,16 @@ const ZERO: Record<BalancedScorecardPerspective, number> = {
   InternalProcess: 0,
   LearningAndGrowth: 0
 };
+
+/** Plan-phase line weight: scorecard snapshot when set, otherwise the cascaded assignment. */
+export function effectiveSelfWeight(
+  scorecard: { weight: number; status?: ScorecardStatus } | null | undefined,
+  assignmentWeight: number
+): number {
+  if (!scorecard) return assignmentWeight;
+  if (scorecard.weight > 0 || assignmentWeight === 0) return scorecard.weight;
+  return assignmentWeight;
+}
 
 export function sumWeightsByPerspective(
   rows: { perspective: BalancedScorecardPerspective; weight: number }[]

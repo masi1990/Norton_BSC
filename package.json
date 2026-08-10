@@ -18,6 +18,12 @@
     "db:migrate": "npm run -w apps/api db:migrate",
     "db:migrate:deploy": "npm run -w apps/api db:migrate:deploy",
     "bootstrap-admin": "npm run -w apps/api bootstrap-admin",
+    "pm2:start": "pm2 start ecosystem.config.cjs",
+    "pm2:restart": "pm2 restart ecosystem.config.cjs",
+    "pm2:stop": "pm2 stop norton-bsc-api norton-bsc-web",
+    "pm2:save": "pm2 save",
+    "pm2:setup-startup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pm2-setup-startup.ps1",
+    "pm2:restart:safe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pm2-restart-all-safe.ps1",
     "postinstall": "npm run db:generate"
   },
   "devDependencies": {

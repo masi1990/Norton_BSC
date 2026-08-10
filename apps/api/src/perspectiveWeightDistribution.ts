@@ -1,5 +1,5 @@
 import { BalancedScorecardPerspective, StaffScorecardTier } from "#prisma";
-import { TIER_PERSPECTIVE_WEIGHTS } from "./staffTierPolicy.js";
+import { TIER_PERSPECTIVE_WEIGHTS, WEIGHT_TOLERANCE } from "./staffTierPolicy.js";
 
 /** Maximum total scorecard weight (allows minor rounding drift). */
 export const MAX_SCORECARD_WEIGHT = 100.01;
@@ -89,6 +89,44 @@ export const redistributePerspectiveWeightsForTier = (
   tier: StaffScorecardTier,
   rows: PerspectiveWeightRow[]
 ): Record<string, number> => redistributePerspectiveWeights(rows, TIER_PERSPECTIVE_WEIGHTS[tier]);
+
+/**
+ * Individual assignment redistribution: scales down when a perspective exceeds its tier
+ * target; even-splits when new lines still have weight 0 so late-added KPIs get a share.
+ */
+export const redistributeIndividualAssignmentWeightsForTier = (
+  tier: StaffScorecardTier,
+  rows: PerspectiveWeightRow[]
+): Record<string, number> => {
+  const targetWeights = TIER_PERSPECTIVE_WEIGHTS[tier];
+  const byId: Record<string, number> = {};
+  for (const perspective of CORPORATE_PERSPECTIVE_ORDER) {
+    const perspectiveRows = rows.filter((r) => r.perspective === perspective);
+    if (perspectiveRows.length === 0) continue;
+    const target = targetWeights[perspective];
+    const sum = perspectiveRows.reduce((total, row) => total + Number(row.weight || 0), 0);
+    const hasUnset = perspectiveRows.some((row) => Number(row.weight || 0) === 0);
+    const exceedsTarget = sum > target + WEIGHT_TOLERANCE;
+
+    if (hasUnset && !exceedsTarget) {
+      const even = Number((target / perspectiveRows.length).toFixed(4));
+      let assigned = 0;
+      perspectiveRows.forEach((row, index) => {
+        const normalized = index === perspectiveRows.length - 1 ? target - assigned : even;
+        byId[row.id] = Number(normalized.toFixed(4));
+        assigned += byId[row.id];
+      });
+      continue;
+    }
+
+    const proportionRows = perspectiveRows.map((row) => ({
+      ...row,
+      weight: Number(row.weight || 0) > 0 ? Number(row.weight) : 1
+    }));
+    Object.assign(byId, redistributePerspectiveWeights(proportionRows, targetWeights));
+  }
+  return byId;
+};
 
 /** Stored assignment weights use one decimal place in the UI and database. */
 export const STORED_WEIGHT_DECIMALS = 1;

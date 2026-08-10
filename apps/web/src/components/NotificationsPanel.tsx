@@ -7,6 +7,8 @@ import { SectionJumpNav } from "@/components/SectionJumpNav";
 import { ListPanel } from "@/components/ListPanel";
 import { portalChipClass } from "@/lib/portalButtonStyles";
 
+import { isModeratedSignatureScope, type SignatureScope } from "@/lib/signatureScope";
+
 export type AppNotificationType =
   | "ReviewSubmitted"
   | "ReviewClosed"
@@ -35,6 +37,7 @@ export type AppNotification = {
   scorecardId: string | null;
   departmentKpiId: string | null;
   individualCardSignatureId: string | null;
+  individualCardSignatureScope: SignatureScope | null;
   actPerformanceDecisionId: string | null;
   actorId: string | null;
   actorName: string | null;
@@ -136,10 +139,15 @@ function notificationActionLink(item: AppNotification): { href: string; label: s
       return { href: "/executive", label: "Open executive decisions" };
     }
   if (item.individualCardSignatureId && CARD_SIGNATURE_TYPES.has(item.type)) {
+    const moderated = isModeratedSignatureScope(item.individualCardSignatureScope);
     if (EMPLOYEE_CARD_LINK_TYPES.has(item.type)) {
-      return { href: "/individual-scorecard", label: "View your card" };
+      return moderated
+        ? { href: "/staff/check", label: "View moderated scorecard" }
+        : { href: "/individual-scorecard", label: "View your plan card" };
     }
-    return { href: "/individual-card-approvals", label: "View card approvals" };
+    return moderated
+      ? { href: "/staff/check/approvals", label: "Moderated scorecard approvals" }
+      : { href: "/individual-card-approvals", label: "Individual card approvals (Plan)" };
   }
   if (item.scorecardId) {
     if (item.type === "ScorecardModerated" || item.type === "ScorecardApproved") {
@@ -231,11 +239,13 @@ export function useNotificationSummary(fiscalYearId?: string) {
 export function NotificationsList({
   compact = false,
   limit,
-  onChanged
+  onChanged,
+  refreshToken
 }: {
   compact?: boolean;
   limit?: number;
   onChanged?: () => void;
+  refreshToken?: number;
 }) {
   const [items, setItems] = useState<AppNotification[] | null>(null);
   const [filter, setFilter] = useState<"all" | "unread">("all");
@@ -265,7 +275,7 @@ export function NotificationsList({
     queueMicrotask(() => {
       void load();
     });
-  }, [load]);
+  }, [load, refreshToken]);
 
   const markRead = async (id: string) => {
     setBusy(true);

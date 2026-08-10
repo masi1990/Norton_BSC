@@ -14,9 +14,10 @@ const PDCA_STAGE_LINKS = [
       { href: "/setup", label: "Setup hub", lens: "Corporate" as const },
       { href: "/corporate-scorecard", label: "Corporate Strategy Hierarchy", lens: "Corporate" as const },
       { href: "/corporate-scorecard/kpis", label: "Corporate Card (all KPIs)", lens: "Corporate" as const },
+      { href: "/plan/kpi-migration", label: "FY KPI migration", lens: "Corporate" as const },
       { href: "/department-scorecards", label: "Department Card", lens: "Departmental" as const },
       { href: "/individual-scorecard", label: "Individual Card", lens: "Individual" as const },
-      { href: "/individual-card-approvals", label: "Card approvals", lens: "Individual" as const }
+      { href: "/individual-card-approvals", label: "Individual card approvals (Plan)", lens: "Individual" as const }
     ]
   },
   {
@@ -35,11 +36,12 @@ const PDCA_STAGE_LINKS = [
     tone: "border-amber-200 bg-amber-50 text-amber-950",
     description: "Validate scorecards and monitor outcomes — moderated roll-up, standards pipeline, and team review.",
     links: [
+      { href: "/corporate-card-approvals", label: "Corporate card approvals", lens: "Corporate" as const },
+      { href: "/corporate-scorecard/performance", label: "Corporate Scorecard", lens: "Corporate" as const },
       { href: "/dashboard", label: "Performance dashboard", lens: "Corporate" as const },
       { href: "/standards/pipeline", label: "Standards pipeline", lens: "Corporate" as const },
-      { href: "/corporate-scorecard/performance", label: "Corporate Scorecard", lens: "Corporate" as const },
       { href: "/staff/check", label: "Individual moderated scorecard", lens: "Individual" as const },
-      { href: "/corporate-card-approvals", label: "Corporate card approvals", lens: "Corporate" as const },
+      { href: "/staff/check/approvals", label: "Moderated scorecard approvals", lens: "Individual" as const },
       { href: "/moderation", label: "Moderation", lens: "Departmental" as const },
       { href: "/notifications", label: "Notifications", lens: "Corporate" as const }
     ]

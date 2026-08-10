@@ -10,7 +10,8 @@ import {
   achieveForReviewView,
   diffAchieveForReviewView,
   diffWeightedForReviewView,
-  quartersForReviewView,
+  kriForReviewView,
+  reviewDetailPresentationForView,
   REVIEW_PERIOD_TABS,
   reviewFields,
   reviewViewLabel,
@@ -22,17 +23,23 @@ import {
 import { tabPanelProps } from "@/lib/accessibleTabs";
 import { apiJson, ApiRequestError } from "@/lib/api";
 import { EvidenceViewSection } from "@/components/EvidenceViewSection";
+import { performanceMonthInputClass } from "@/lib/performanceInputStyles";
 import {
   achievementPercentClass,
-  deriveAchievementStatus,
-  kriStatusClass
+  kriStatusClass,
+  type KriStatus
 } from "@/lib/kri";
+import { ScorecardAchievementPercent } from "@/components/ScorecardAchievementPercent";
+import { ScorecardTargetOutput } from "@/components/ScorecardTargetOutput";
+import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
+import { linePerformanceDisplay, reviewFieldsToPerfSlice } from "@/lib/proRataPerformanceDisplay";
 
 type Perspective = "Financial" | "Customer" | "InternalProcess" | "LearningAndGrowth";
 type QuarterKey = ReviewQuarterKey;
 type PerformanceView = ReviewPerformanceView;
 
 type Fy = { id: string; year: number; isActive?: boolean };
+type Me = { id: string; role: string };
 
 type PerformanceMetrics = {
   months: number[];
@@ -86,6 +93,13 @@ type ModerationItem = {
   q4Weighted: number;
   cumulativeAchieve: number;
   cumulativeWeighted: number;
+  kri?: {
+    q1: KriStatus;
+    q2: KriStatus;
+    q3: KriStatus;
+    q4: KriStatus;
+    cumulative: KriStatus;
+  };
   self: PerformanceMetrics;
   moderated: PerformanceMetrics & {
     moderatedBy: { id: string; name: string } | null;
@@ -173,13 +187,6 @@ const PERSPECTIVE_STYLES: Record<
   }
 };
 
-const QUARTER_MONTH_INDEXES: Record<QuarterKey, number[]> = {
-  Q1: [0, 1, 2],
-  Q2: [3, 4, 5],
-  Q3: [6, 7, 8],
-  Q4: [9, 10, 11]
-};
-
 const STATUS_FILTER_OPTIONS = ["Draft", "Submitted", "Moderated", "Approved", "Locked"] as const;
 const PAGE_SIZE = 5;
 
@@ -215,8 +222,51 @@ const modTotalFor = (item: ModerationItem, quarter: QuarterKey) => {
   }
 };
 
+const selfWeightedForQuarter = (item: ModerationItem, quarter: QuarterKey) => {
+  switch (quarter) {
+    case "Q1": return item.self.q1Weighted;
+    case "Q2": return item.self.q2Weighted;
+    case "Q3": return item.self.q3Weighted;
+    case "Q4": return item.self.q4Weighted;
+  }
+};
+
+const modWeightedForQuarter = (item: ModerationItem, quarter: QuarterKey) => {
+  switch (quarter) {
+    case "Q1": return item.q1Weighted;
+    case "Q2": return item.q2Weighted;
+    case "Q3": return item.q3Weighted;
+    case "Q4": return item.q4Weighted;
+  }
+};
+
 const kriFor = (item: ModerationItem, view: PerformanceView) =>
-  deriveAchievementStatus(achieveFor(item, view));
+  kriForReviewView(
+    {
+      weight: item.weight,
+      q1Total: item.q1Total,
+      q2Total: item.q2Total,
+      q3Total: item.q3Total,
+      q4Total: item.q4Total,
+      q1Achieve: item.q1Achieve,
+      q2Achieve: item.q2Achieve,
+      q3Achieve: item.q3Achieve,
+      q4Achieve: item.q4Achieve,
+      q1Weighted: item.q1Weighted,
+      q2Weighted: item.q2Weighted,
+      q3Weighted: item.q3Weighted,
+      q4Weighted: item.q4Weighted,
+      cumulativeAchieve: item.cumulativeAchieve,
+      cumulativeWeighted: item.cumulativeWeighted,
+      cumulativeTotal: item.moderated.cumulativeTotal,
+      kri: item.kri,
+      months: item.moderatedMonths,
+      measure: item.measure
+    },
+    view,
+    item.targetOutput,
+    item.measure
+  );
 
 const groupKeyFor = (item: ModerationItem) => `${item.corporateKpiId}:${item.initiativeId ?? ""}`;
 
@@ -258,8 +308,11 @@ function ModerationStatusBadge({ status }: { status: string }) {
 const isBulkSelectable = (item: ModerationItem) =>
   !item.processingFrozen && (item.status === "Submitted" || item.status === "Moderated");
 
-const canEditModeration = (item: ModerationItem) =>
-  !item.processingFrozen && item.status !== "Locked" && item.status !== "Draft";
+const canEditModeration = (item: ModerationItem, allowApprovedOverride = false) =>
+  !item.processingFrozen &&
+  item.status !== "Locked" &&
+  item.status !== "Draft" &&
+  (item.status !== "Approved" || allowApprovedOverride);
 
 const canApproveModeration = (item: ModerationItem) =>
   !item.processingFrozen && (item.status === "Submitted" || item.status === "Moderated");
@@ -296,9 +349,16 @@ function ModerationPerformanceTable({
   canEdit: boolean;
   inputsDisabled?: boolean;
 }) {
-  const quarters = quartersForReviewView(view);
+  const presentation = reviewDetailPresentationForView(view);
+  const quarters = presentation.quarters;
+  const monthIndexes = presentation.kind === "months" ? presentation.monthIndexes : [];
+  const isQuarterlyAverage = presentation.kind === "quarterlyAverage";
   const moderatedFields: ReviewPerformanceFields = {
     weight: item.weight,
+    q1Total: item.q1Total,
+    q2Total: item.q2Total,
+    q3Total: item.q3Total,
+    q4Total: item.q4Total,
     q1Achieve: item.q1Achieve,
     q2Achieve: item.q2Achieve,
     q3Achieve: item.q3Achieve,
@@ -313,92 +373,148 @@ function ModerationPerformanceTable({
   const diffAchieve = diffAchieveForReviewView(moderatedFields, item.self, view);
   const diffWeighted = diffWeightedForReviewView(moderatedFields, item.self, view);
   const selfFields = reviewFields(item.self, item.weight);
+  const selfDisplay = linePerformanceDisplay(
+    reviewFieldsToPerfSlice(selfFields),
+    view,
+    item.targetOutput,
+    item.weight,
+    item.measure
+  );
+  const moderatedDisplay = linePerformanceDisplay(
+    reviewFieldsToPerfSlice(moderatedFields),
+    view,
+    item.targetOutput,
+    item.weight,
+    item.measure
+  );
+  const selfAchieve = achieveForReviewView(selfFields, view);
+  const modAchieve = achieveFor(item, view);
+  const modWeighted = weightedFor(item, view);
+  const selfWeighted = weightedForReviewView(selfFields, view);
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[48rem] text-left text-xs">
+    <div className="w-full max-w-full overflow-x-auto pb-2">
+      <table className={`w-full text-left text-xs ${view === "all" ? "min-w-[88rem]" : isQuarterlyAverage ? "min-w-[56rem]" : "min-w-[48rem]"}`}>
         <thead className="text-slate-500">
           <tr>
             <th className="py-1 pr-3 font-medium">Source</th>
-            <th className="py-1 pr-3 font-medium">Target ({item.measure})</th>
+            <th className="py-1 pr-3 font-medium">
+              Target
+              <span className="mt-0.5 block text-[10px] font-normal normal-case text-slate-400">Annual plan</span>
+            </th>
             <th className="py-1 pr-3 font-medium">Weight</th>
-            {quarters.map((q) =>
-              QUARTER_MONTH_INDEXES[q].map((idx) => (
+            {isQuarterlyAverage
+              ? quarters.map((q) => (
+                <th key={`${q}-weighted`} className="py-1 pr-3 font-medium">
+                  {q} weighted
+                </th>
+              ))
+              : monthIndexes.map((idx) => (
                 <th key={idx} className="py-1 pr-3 font-medium">
                   M{idx + 1}
                 </th>
-              ))
-            )}
-            {quarters.map((q) => (
+              ))}
+            {!isQuarterlyAverage ? quarters.map((q) => (
               <th key={`${q}-total`} className="py-1 pr-3 font-medium">
                 {q} total
               </th>
-            ))}
+            )) : null}
             <th className="py-1 pr-3 font-medium">{reviewViewLabel(view)} achievement</th>
-            <th className="py-1 font-medium">Weighted</th>
+            <th className="py-1 font-medium">{isQuarterlyAverage ? "Average weighted" : "Weighted"}</th>
           </tr>
         </thead>
         <tbody>
           <tr className="border-t border-slate-200 bg-slate-50/80 text-slate-800">
             <td className="py-2 pr-3 font-semibold text-slate-600">Self-evaluated</td>
-            <td className="py-2 pr-3 tabular-nums">{fmt(item.targetOutput)}</td>
+            <td className="py-2 pr-3 tabular-nums">
+              <ScorecardTargetOutput annualTarget={item.targetOutput} period={view} compact />
+            </td>
             <td className="py-2 pr-3 tabular-nums">{item.weight.toFixed(1)}%</td>
-            {quarters.map((q) =>
-              QUARTER_MONTH_INDEXES[q].map((idx) => (
+            {isQuarterlyAverage
+              ? quarters.map((q) => (
+                <td key={`${q}-self-weighted`} className="py-2 pr-3 tabular-nums font-medium">
+                  {fmt(selfWeightedForQuarter(item, q))}
+                </td>
+              ))
+              : monthIndexes.map((idx) => (
                 <td key={idx} className="py-2 pr-3 tabular-nums">
                   {fmt(Number(item.self.months[idx] ?? 0))}
                 </td>
-              ))
-            )}
-            {quarters.map((q) => (
+              ))}
+            {!isQuarterlyAverage ? quarters.map((q) => (
               <td key={`${q}-self-total`} className="py-2 pr-3 tabular-nums font-medium">
                 {fmt(selfTotalFor(item, q))}
               </td>
-            ))}
+            )) : null}
             <td className="py-2 pr-3 tabular-nums">
-              <span className={achievementPercentClass(achieveForReviewView(selfFields, view))}>
-                {fmt(achieveForReviewView(selfFields, view))}%
-              </span>
+              <ScorecardAchievementPercent
+                achievePercent={selfAchieve}
+                uncappedAchievePercent={selfDisplay?.uncappedAchieve}
+                compact
+              />
             </td>
-            <td className="py-2 tabular-nums font-medium">{fmt(weightedForReviewView(selfFields, view))}</td>
+            <td className="py-2 tabular-nums font-medium">
+              <ScorecardWeightedScore
+                weighted={selfWeighted}
+                achievePercent={selfAchieve}
+                weight={item.weight}
+                compact
+              />
+            </td>
           </tr>
           <tr className="border-t border-amber-200 bg-amber-50/60 text-slate-900">
             <td className="py-2 pr-3 font-semibold text-amber-900">Moderated</td>
-            <td className="py-2 pr-3 tabular-nums text-slate-500">{fmt(item.targetOutput)}</td>
+            <td className="py-2 pr-3 tabular-nums text-slate-500">
+              <ScorecardTargetOutput annualTarget={item.targetOutput} period={view} compact />
+            </td>
             <td className="py-2 pr-3 tabular-nums text-slate-500">{item.weight.toFixed(1)}%</td>
-            {quarters.map((q) =>
-              QUARTER_MONTH_INDEXES[q].map((idx) => (
+            {isQuarterlyAverage
+              ? quarters.map((q) => (
+                <td key={`${q}-mod-weighted`} className="py-2 pr-3 tabular-nums font-medium">
+                  {fmt(modWeightedForQuarter(item, q))}
+                </td>
+              ))
+              : monthIndexes.map((idx) => (
                 <td key={idx} className="py-1 pr-3 tabular-nums">
                   {canEdit ? (
                     <input
                       type="number"
                       step="any"
                       disabled={inputsDisabled}
-                      className="w-16 rounded border border-amber-300 bg-white px-1 py-0.5 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60"
+                      className={performanceMonthInputClass({ accent: "moderation", saving: inputsDisabled })}
                       value={draftMonths[idx] ?? "0"}
                       onChange={(e) => onDraftChange(idx, e.target.value)}
+                      onWheel={(e) => e.currentTarget.blur()}
                       aria-label={`Moderated month ${idx + 1}`}
                     />
                   ) : (
                     fmt(Number(item.moderated.months[idx] ?? 0))
                   )}
                 </td>
-              ))
-            )}
-            {quarters.map((q) => (
+              ))}
+            {!isQuarterlyAverage ? quarters.map((q) => (
               <td key={`${q}-mod-total`} className="py-2 pr-3 tabular-nums font-medium">
                 {fmt(modTotalFor(item, q))}
               </td>
-            ))}
+            )) : null}
             <td className="py-2 pr-3 tabular-nums">
-              <span className={achievementPercentClass(achieveFor(item, view))}>
-                {fmt(achieveFor(item, view))}%
-              </span>
+              <ScorecardAchievementPercent
+                achievePercent={modAchieve}
+                uncappedAchievePercent={moderatedDisplay?.uncappedAchieve}
+                compact
+              />
             </td>
-            <td className="py-2 tabular-nums font-medium">{fmt(weightedFor(item, view))}</td>
+            <td className="py-2 tabular-nums font-medium">
+              <ScorecardWeightedScore
+                weighted={modWeighted}
+                achievePercent={modAchieve}
+                weight={item.weight}
+                compact
+              />
+            </td>
           </tr>
           <tr className="border-t border-slate-100 text-slate-600">
-            <td colSpan={3 + quarters.reduce((n, q) => n + QUARTER_MONTH_INDEXES[q].length, 0) + quarters.length} className="py-1 pr-3 text-right font-medium">
+            <td colSpan={3 + (isQuarterlyAverage ? quarters.length : monthIndexes.length + quarters.length)} className="py-1 pr-3 text-right font-medium">
               Difference (moderated − self)
             </td>
             <td className="py-1 pr-3 tabular-nums">{fmtDiff(diffAchieve)} pp</td>
@@ -414,12 +530,14 @@ function ModerationDetail({
   item,
   view,
   onSaved,
-  onVersionConflict
+  onVersionConflict,
+  allowApprovedOverride = false
 }: {
   item: ModerationItem;
   view: PerformanceView;
   onSaved: () => void;
   onVersionConflict?: (label: string) => void;
+  allowApprovedOverride?: boolean;
 }) {
   const [draftMonths, setDraftMonths] = useState<string[]>(() =>
     item.moderated.months.map((value) => String(value))
@@ -437,13 +555,13 @@ function ModerationDetail({
     versionRef.current = item.version;
   }, [item.version]);
 
-  const canEdit = canEditModeration(item);
+  const canEdit = canEditModeration(item, allowApprovedOverride);
   const canApprove = canApproveModeration(item);
 
   useEffect(() => {
     setDraftMonths(item.moderated.months.map((value) => String(value)));
     setSameAsSelf(false);
-  }, [item.scorecardId, item.moderated.months]);
+  }, [item.scorecardId]);
 
   const save = async (options?: { copyFromSelf?: boolean }) => {
     if (!canEdit || saving || saveInFlightRef.current) return;
@@ -516,16 +634,19 @@ function ModerationDetail({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h4 className="text-sm font-semibold text-slate-900">
-              {view === "cumulative"
+              {view === "all"
                 ? "All months"
+                : view === "cumulative"
+                  ? "Year-end quarterly average"
                 : view === "halfYear"
                   ? "Half-year months (M1–6)"
                   : `${view} months`}{" "}
               — self-evaluated vs moderated
             </h4>
             <p className="mt-1 text-xs text-slate-600">
-              Target and weight are unchanged. Self-evaluated values are read-only; enter moderated monthly
-              performance below.
+              {view === "cumulative"
+                ? "Year-end average summarizes Q1-Q4 weighted scores. Switch to a month or cumulative tab to edit moderated monthly performance."
+                : "Target and weight are unchanged. Self-evaluated values are read-only; enter moderated monthly performance below."}
             </p>
           </div>
           {item.moderated.moderatedBy ? (
@@ -650,7 +771,8 @@ function EmployeeRow({
   onToggleSelect,
   onToggleDetails,
   onSaved,
-  onVersionConflict
+  onVersionConflict,
+  allowApprovedOverride
 }: {
   item: ModerationItem;
   view: PerformanceView;
@@ -660,6 +782,7 @@ function EmployeeRow({
   onToggleDetails: (scorecardId: string) => void;
   onSaved: () => void;
   onVersionConflict?: (label: string) => void;
+  allowApprovedOverride: boolean;
 }) {
   const achieve = achieveFor(item, view);
   const weighted = weightedFor(item, view);
@@ -699,7 +822,7 @@ function EmployeeRow({
         <td className="px-4 py-2.5 text-right tabular-nums text-slate-800">{fmt(weighted)}</td>
         <td className="px-4 py-2.5">
           <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${kriStatusClass(kri)}`}>
-            {kri}
+            {kri ?? "—"}
           </span>
         </td>
         <td className="px-4 py-2.5">
@@ -720,12 +843,13 @@ function EmployeeRow({
       </tr>
       {expanded ? (
         <tr className="border-t border-slate-100/80 bg-white/40">
-          <td colSpan={8} className="px-4 py-3">
+          <td colSpan={8} className="max-w-0 px-4 py-3">
             <ModerationDetail
               item={item}
               view={view}
               onSaved={onSaved}
               onVersionConflict={onVersionConflict}
+              allowApprovedOverride={allowApprovedOverride}
             />
           </td>
         </tr>
@@ -740,6 +864,7 @@ function KpiGroupCard({
   open,
   onToggleOpen,
   expandedScorecardId,
+  allowApprovedOverride,
   selectedIds,
   onToggleSelect,
   onToggleDetails,
@@ -750,7 +875,8 @@ function KpiGroupCard({
   view: PerformanceView;
   open: boolean;
   onToggleOpen: () => void;
-  expandedScorecardId: string | null;
+  expandedScorecardId: Set<string>;
+  allowApprovedOverride: boolean;
   selectedIds: Set<string>;
   onToggleSelect: (scorecardId: string) => void;
   onToggleDetails: (scorecardId: string) => void;
@@ -825,12 +951,13 @@ function KpiGroupCard({
                   key={item.scorecardId}
                   item={item}
                   view={view}
-                  expanded={expandedScorecardId === item.scorecardId}
+                  expanded={expandedScorecardId.has(item.scorecardId)}
                   selected={selectedIds.has(item.scorecardId)}
                   onToggleSelect={onToggleSelect}
                   onToggleDetails={onToggleDetails}
                   onSaved={onSaved}
                   onVersionConflict={onVersionConflict}
+                  allowApprovedOverride={allowApprovedOverride}
                 />
               ))}
             </tbody>
@@ -857,7 +984,7 @@ export default function ModerationPortalPage() {
   const [kriFilter, setKriFilter] = useState<"all" | "OK" | "ADDRESS">("all");
   const [quadrant, setQuadrant] = useState<"all" | Perspective>("all");
   const [page, setPage] = useState(1);
-  const [expandedScorecardId, setExpandedScorecardId] = useState<string | null>(null);
+  const [expandedScorecardIds, setExpandedScorecardIds] = useState<Set<string>>(() => new Set());
   const [groupOpenState, setGroupOpenState] = useState<Record<string, boolean>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkFinalizeOpen, setBulkFinalizeOpen] = useState(false);
@@ -865,6 +992,7 @@ export default function ModerationPortalPage() {
   const [bulkWorking, setBulkWorking] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
   const [versionConflict, setVersionConflict] = useState<{ labels: string[] } | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
 
   const reportVersionConflict = useCallback((label: string) => {
     setVersionConflict((prev) => ({
@@ -900,7 +1028,11 @@ export default function ModerationPortalPage() {
   const loadInitial = useCallback(async () => {
     setErr(null);
     try {
-      const fy = await apiJson<Fy[]>("/api/ref/fiscal-years?all=1");
+      const [user, fy] = await Promise.all([
+        apiJson<Me>("/api/auth/me").catch(() => null),
+        apiJson<Fy[]>("/api/ref/fiscal-years?all=1")
+      ]);
+      setMe(user);
       setFiscalYears(fy);
       const active = fy.find((f) => f.isActive) ?? fy[0];
       setFyId(active?.id ?? "");
@@ -920,7 +1052,7 @@ export default function ModerationPortalPage() {
 
   const resetPaging = useCallback(() => {
     setPage(1);
-    setExpandedScorecardId(null);
+    setExpandedScorecardIds(new Set());
     setGroupOpenState({});
     setSelectedIds(new Set());
   }, []);
@@ -948,7 +1080,15 @@ export default function ModerationPortalPage() {
       if (currentlyOpen) return prev;
       return { ...prev, [group.groupKey]: true };
     });
-    setExpandedScorecardId((current) => (current === scorecardId ? null : scorecardId));
+    setExpandedScorecardIds((current) => {
+      const next = new Set(current);
+      if (next.has(scorecardId)) {
+        next.delete(scorecardId);
+      } else {
+        next.add(scorecardId);
+      }
+      return next;
+    });
   }, []);
 
   const employees = useMemo(() => {
@@ -1207,7 +1347,6 @@ export default function ModerationPortalPage() {
               tabs={REVIEW_PERIOD_TABS}
               active={view}
               onChange={(next) => {
-                if (next === "all") return;
                 setView(next);
                 resetPaging();
               }}
@@ -1448,7 +1587,8 @@ export default function ModerationPortalPage() {
                       view={view}
                       open={isGroupOpen(group)}
                       onToggleOpen={() => toggleGroupOpen(group)}
-                      expandedScorecardId={expandedScorecardId}
+                      expandedScorecardId={expandedScorecardIds}
+                      allowApprovedOverride={["CEO", "SystemAdmin"].includes(me?.role ?? "")}
                       selectedIds={selectedIds}
                       onToggleSelect={toggleSelect}
                       onToggleDetails={(id) => openDetails(id, group)}
@@ -1474,7 +1614,7 @@ export default function ModerationPortalPage() {
               disabled={currentPage <= 1}
               onClick={() => {
                 setPage((p) => Math.max(1, p - 1));
-                setExpandedScorecardId(null);
+                setExpandedScorecardIds(new Set());
               }}
               className="rounded-md border border-slate-300 px-3 py-1.5 disabled:opacity-40"
             >
@@ -1485,7 +1625,7 @@ export default function ModerationPortalPage() {
               disabled={currentPage >= totalPages}
               onClick={() => {
                 setPage((p) => Math.min(totalPages, p + 1));
-                setExpandedScorecardId(null);
+                setExpandedScorecardIds(new Set());
               }}
               className="rounded-md border border-slate-300 px-3 py-1.5 disabled:opacity-40"
             >

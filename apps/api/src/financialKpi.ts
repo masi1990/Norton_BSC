@@ -1,6 +1,12 @@
-import { KpiAggregationMode } from "#prisma";
+import { KpiAggregationMode, Measure, type Prisma } from "#prisma";
 import { realInitiativesForCorporate } from "./kpiScope.js";
 import { prisma } from "./prisma.js";
+import { combineMonthSeries } from "./sharedKpiPerformance.js";
+
+type FinancialKpiClient = Pick<
+  Prisma.TransactionClient,
+  "corporateKPI" | "corporateKpiInitiative" | "financialKPIValue"
+>;
 
 export function normalizeFinancialMonthRows(rows: Array<{ month: number; value: number }>): number[] {
   const monthMap = new Map<number, number>();
@@ -13,8 +19,10 @@ export function normalizeFinancialMonthRows(rows: Array<{ month: number; value: 
 export async function loadCanonicalFinancialMonths(input: {
   corporateKpiId: string;
   corporateKpiInitiativeId?: string | null;
+  client?: FinancialKpiClient;
 }): Promise<number[]> {
-  const fvs = await prisma.financialKPIValue.findMany({
+  const db = input.client ?? prisma;
+  const fvs = await db.financialKPIValue.findMany({
     where: {
       corporateKpiId: input.corporateKpiId,
       corporateKpiInitiativeId: input.corporateKpiInitiativeId ?? null
@@ -25,8 +33,12 @@ export async function loadCanonicalFinancialMonths(input: {
 }
 
 /** Parent KPI with budget-line initiatives: sum each initiative's canonical months. */
-export async function loadCanonicalFinancialMonthsForCorporateKpi(corporateKpiId: string): Promise<number[]> {
-  const corp = await prisma.corporateKPI.findUnique({
+export async function loadCanonicalFinancialMonthsForCorporateKpi(
+  corporateKpiId: string,
+  client?: FinancialKpiClient
+): Promise<number[]> {
+  const db = client ?? prisma;
+  const corp = await db.corporateKPI.findUnique({
     where: { id: corporateKpiId },
     include: { initiatives: { orderBy: { sortOrder: "asc" } } }
   });
@@ -35,18 +47,20 @@ export async function loadCanonicalFinancialMonthsForCorporateKpi(corporateKpiId
   }
   const initiatives = realInitiativesForCorporate(corp, corp.initiatives);
   if (initiatives.length === 0) {
-    return loadCanonicalFinancialMonths({ corporateKpiId, corporateKpiInitiativeId: null });
+    return loadCanonicalFinancialMonths({ corporateKpiId, corporateKpiInitiativeId: null, client: db });
   }
   const series = await Promise.all(
     initiatives.map((initiative) =>
       loadCanonicalFinancialMonths({
         corporateKpiId,
-        corporateKpiInitiativeId: initiative.id
+        corporateKpiInitiativeId: initiative.id,
+        client: db
       })
     )
   );
-  return Array.from({ length: 12 }, (_, idx) =>
-    series.reduce((total, months) => total + (months[idx] ?? 0), 0)
+  return combineMonthSeries(
+    series,
+    (corp.measure as Measure) ?? Measure.Currency
   );
 }
 
@@ -74,10 +88,12 @@ export async function upsertCanonicalFinancialValues(input: {
   corporateKpiId: string;
   corporateKpiInitiativeId?: string | null;
   values: Array<{ month: number; value: number }>;
+  client?: FinancialKpiClient;
 }): Promise<void> {
+  const db = input.client ?? prisma;
   const initiativeId = input.corporateKpiInitiativeId ?? null;
   if (initiativeId) {
-    const initiative = await prisma.corporateKpiInitiative.findFirst({
+    const initiative = await db.corporateKpiInitiative.findFirst({
       where: { id: initiativeId, corporateKpiId: input.corporateKpiId }
     });
     if (!initiative) {
@@ -85,7 +101,7 @@ export async function upsertCanonicalFinancialValues(input: {
     }
   }
   for (const { month, value } of input.values) {
-    const existing = await prisma.financialKPIValue.findFirst({
+    const existing = await db.financialKPIValue.findFirst({
       where: {
         corporateKpiId: input.corporateKpiId,
         corporateKpiInitiativeId: initiativeId,
@@ -93,10 +109,10 @@ export async function upsertCanonicalFinancialValues(input: {
       }
     });
     if (existing) {
-      await prisma.financialKPIValue.update({ where: { id: existing.id }, data: { value } });
+      await db.financialKPIValue.update({ where: { id: existing.id }, data: { value } });
       continue;
     }
-    await prisma.financialKPIValue.create({
+    await db.financialKPIValue.create({
       data: {
         corporateKpiId: input.corporateKpiId,
         corporateKpiInitiativeId: initiativeId,

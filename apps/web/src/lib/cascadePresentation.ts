@@ -45,7 +45,7 @@ export function monthEntryHint(input: {
   useCanonicalFinancialValues?: boolean;
 }): string | null {
   if (input.useCanonicalFinancialValues && input.isProcessOwner) {
-    return "You are the KPI owner — enter official months here. Assignees on this line will sync from your entries.";
+    return "You are the KPI owner — enter official months here. Saves update canonical finance SSOT and sync every assignee on this line.";
   }
   if (input.useCanonicalFinancialValues) {
     return "Canonical financial line — months sync from the KPI owner or Finance. You may add contribution evidence.";
@@ -57,7 +57,7 @@ export function monthEntryHint(input: {
     return "Standards counts sync from the KPI owner — your line updates when they save the register or monthly actuals.";
   }
   if (isSharedOutcomeMode(input.aggregationMode) && !input.isProcessOwner) {
-    return "Shared outcome KPI — only the KPI owner enters official months; your line updates when they save.";
+    return "Shared outcome KPI — only the KPI owner enters official months; your line updates when they save (same database values).";
   }
   if (normalizeAggregationMode(input.aggregationMode) === "IndependentWeighted") {
     return "Independent weighted — enter your own monthly performance on this line.";

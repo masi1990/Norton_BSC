@@ -1,14 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadStandardsPipelinePdf } from "@/lib/scorecardPdfBuilder";
 import { StandardsMonthlyMatrixPanels } from "@/components/StandardsMonthlyMatrixTable";
+import { StandardsEntryModal } from "@/components/StandardsEntryModal";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 import { SectionJumpNav } from "@/components/SectionJumpNav";
 import { ListPanel } from "@/components/ListPanel";
+import { STANDARDS_REGISTER_LABEL } from "@/lib/kpiLineTerminology";
 import type { StandardsMonthlyMatrixReport } from "@/lib/standardsStageCatalog";
 
 type FiscalYear = { id: string; year: number; isActive?: boolean };
@@ -57,6 +59,14 @@ type PipelineReport = {
     enteredByName: string;
   }>;
   monthlyMatrix: StandardsMonthlyMatrixReport;
+  registerLines: Array<{
+    departmentKpiId: string;
+    kpiTitle: string;
+    standardsKpiKind: string;
+    technicalCommitteeId: string | null;
+    technicalCommitteeCode: string | null;
+    technicalCommitteeName: string | null;
+  }>;
 };
 
 type ActiveContext = {
@@ -86,6 +96,14 @@ export default function StandardsPipelinePage() {
   const [tcManagers, setTcManagers] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedRegisterLineId, setSelectedRegisterLineId] = useState("");
+  const [lineMatrix, setLineMatrix] = useState<StandardsMonthlyMatrixReport | null>(null);
+  const [lineMatrixSource, setLineMatrixSource] = useState<"manual" | "derived" | null>(null);
+  const [lineMatrixLoading, setLineMatrixLoading] = useState(false);
+  const [standardsModal, setStandardsModal] = useState<{
+    departmentKpiId: string;
+    kpiTitle: string;
+  } | null>(null);
 
   const loadReport = useCallback(async (fyId: string, options?: { silent?: boolean }) => {
     if (!options?.silent) {
@@ -145,6 +163,80 @@ export default function StandardsPipelinePage() {
     }, POLL_MS);
     return () => window.clearInterval(id);
   }, [fiscalYearId, loadReport]);
+
+  const registerLines = report?.registerLines ?? [];
+  const selectedRegisterLine = useMemo(
+    () => registerLines.find((row) => row.departmentKpiId === selectedRegisterLineId) ?? null,
+    [registerLines, selectedRegisterLineId]
+  );
+
+  useEffect(() => {
+    if (registerLines.length === 0) {
+      setSelectedRegisterLineId("");
+      return;
+    }
+    setSelectedRegisterLineId((current) =>
+      current && registerLines.some((row) => row.departmentKpiId === current)
+        ? current
+        : registerLines[0]!.departmentKpiId
+    );
+  }, [registerLines]);
+
+  const loadLineMatrix = useCallback(async (departmentKpiId: string, fyId: string) => {
+    if (!departmentKpiId || !fyId) {
+      setLineMatrix(null);
+      setLineMatrixSource(null);
+      return;
+    }
+    setLineMatrixLoading(true);
+    try {
+      const data = await apiJson<{
+        monthlyMatrix?: StandardsMonthlyMatrixReport;
+        matrixSource?: "manual" | "derived";
+        standardsKpiKind?: string;
+      }>(`/api/standards/tc-lines/${departmentKpiId}/progress?fiscalYearId=${encodeURIComponent(fyId)}`);
+      setLineMatrix(data.monthlyMatrix ?? null);
+      setLineMatrixSource(data.matrixSource ?? null);
+    } catch {
+      setLineMatrix(null);
+      setLineMatrixSource(null);
+    } finally {
+      setLineMatrixLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!fiscalYearId || !selectedRegisterLineId) return;
+    void loadLineMatrix(selectedRegisterLineId, fiscalYearId);
+  }, [fiscalYearId, loadLineMatrix, selectedRegisterLineId]);
+
+  const openRegisterModal = useCallback(
+    (line: { departmentKpiId: string; kpiTitle: string }) => {
+      setStandardsModal(line);
+    },
+    []
+  );
+
+  const openRegisterForTc = useCallback(
+    (technicalCommitteeId: string | null) => {
+      const matches = registerLines.filter((row) => row.technicalCommitteeId === technicalCommitteeId);
+      const line =
+        matches.find((row) => row.standardsKpiKind === "PipelineStatus") ??
+        matches[0] ??
+        registerLines.find((row) => !row.technicalCommitteeId);
+      if (line) openRegisterModal(line);
+    },
+    [openRegisterModal, registerLines]
+  );
+
+  const handleRegisterSaved = useCallback(async () => {
+    if (fiscalYearId) {
+      await loadReport(fiscalYearId, { silent: true });
+      if (selectedRegisterLineId) {
+        await loadLineMatrix(selectedRegisterLineId, fiscalYearId);
+      }
+    }
+  }, [fiscalYearId, loadLineMatrix, loadReport, selectedRegisterLineId]);
 
   const handleExportPdf = useCallback(() => {
     if (!report) return;
@@ -279,8 +371,82 @@ export default function StandardsPipelinePage() {
           </section>
 
           {report.monthlyMatrix ? (
-            <div id="standards-matrix" className="scroll-mt-24" tabIndex={-1}>
-              <StandardsMonthlyMatrixPanels matrix={report.monthlyMatrix} />
+            <div id="standards-matrix" className="scroll-mt-24 space-y-4" tabIndex={-1}>
+              <section className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Monthly performance — {STANDARDS_REGISTER_LABEL}
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Same matrix as the Individual workspace register. Counts sync to scorecard months when the TC
+                      manager saves; this line view is the source of truth for standards performance.
+                    </p>
+                  </div>
+                  {selectedRegisterLine ? (
+                    <button
+                      type="button"
+                      onClick={() => openRegisterModal(selectedRegisterLine)}
+                      className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-900 hover:bg-indigo-100"
+                    >
+                      Open {STANDARDS_REGISTER_LABEL}
+                    </button>
+                  ) : null}
+                </div>
+                {registerLines.length > 0 ? (
+                  <label className="mt-4 block max-w-xl text-sm">
+                    <span className="mb-1 block font-medium text-slate-700">KPI line</span>
+                    <select
+                      className="w-full rounded-md border border-slate-300 px-3 py-2"
+                      value={selectedRegisterLineId}
+                      onChange={(e) => setSelectedRegisterLineId(e.target.value)}
+                    >
+                      {registerLines.map((line) => (
+                        <option key={line.departmentKpiId} value={line.departmentKpiId}>
+                          {line.kpiTitle}
+                          {line.technicalCommitteeCode ? ` · ${line.technicalCommitteeCode}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <p className="mt-4 text-sm text-slate-500">No standards KPI lines for this fiscal year.</p>
+                )}
+                {lineMatrixLoading ? (
+                  <p className="mt-4 text-sm text-slate-500">Loading register matrix…</p>
+                ) : lineMatrix ? (
+                  <div className="mt-4 space-y-3">
+                    {lineMatrixSource ? (
+                      <p className="text-xs text-slate-500">
+                        Source:{" "}
+                        {lineMatrixSource === "manual"
+                          ? "Saved register counts (synced to scorecards)"
+                          : "Derived from registered projects"}
+                      </p>
+                    ) : null}
+                    <StandardsMonthlyMatrixPanels
+                      matrix={lineMatrix}
+                      showPipeline={selectedRegisterLine?.standardsKpiKind !== "SectorDeliverables"}
+                      showPublished={selectedRegisterLine?.standardsKpiKind === "SectorDeliverables"}
+                    />
+                  </div>
+                ) : selectedRegisterLineId ? (
+                  <p className="mt-4 text-sm text-slate-500">No matrix data for this line yet.</p>
+                ) : null}
+              </section>
+
+              <details className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
+                <summary className="cursor-pointer text-sm font-medium text-slate-800">
+                  Organisation rollup (all projects, reference only)
+                </summary>
+                <p className="mt-2 text-xs text-slate-600">
+                  Aggregated from all standards register projects and stage events. For scorecard performance, use the
+                  selected line register above as the source of truth.
+                </p>
+                <div className="mt-4">
+                  <StandardsMonthlyMatrixPanels matrix={report.monthlyMatrix} />
+                </div>
+              </details>
             </div>
           ) : null}
 
@@ -354,9 +520,20 @@ export default function StandardsPipelinePage() {
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-xs font-semibold text-indigo-800">{row.code}</span>
-                      <span className="text-slate-600">
-                        Pipeline {row.pipelineCount} · Published {row.publishedCount} · Projects {row.projectCount}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-slate-600">
+                          Pipeline {row.pipelineCount} · Published {row.publishedCount} · Projects {row.projectCount}
+                        </span>
+                        {registerLines.some((line) => line.technicalCommitteeId === row.technicalCommitteeId) ? (
+                          <button
+                            type="button"
+                            onClick={() => openRegisterForTc(row.technicalCommitteeId)}
+                            className="rounded border border-indigo-200 bg-white px-2 py-0.5 text-xs font-medium text-indigo-800 hover:bg-indigo-50"
+                          >
+                            {STANDARDS_REGISTER_LABEL}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                     <p className="mt-1 text-slate-800">{row.name}</p>
                     <p className="text-xs text-slate-500">
@@ -412,6 +589,17 @@ export default function StandardsPipelinePage() {
 
       {fiscalYearId && !loading && !report && !error ? (
         <p className="text-sm text-slate-500">No pipeline data for the selected fiscal year.</p>
+      ) : null}
+
+      {standardsModal && fiscalYearId ? (
+        <StandardsEntryModal
+          open
+          onClose={() => setStandardsModal(null)}
+          onSaved={() => void handleRegisterSaved()}
+          departmentKpiId={standardsModal.departmentKpiId}
+          fiscalYearId={fiscalYearId}
+          kpiTitle={standardsModal.kpiTitle}
+        />
       ) : null}
     </div>
   );

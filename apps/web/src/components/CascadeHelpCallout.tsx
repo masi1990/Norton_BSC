@@ -87,7 +87,7 @@ const variantCopy: Record<
         text: "Adjust strategy, weights, or ownership — then re-enter Plan for the next cycle."
       },
       {
-        text: "Card approvals follow the reporting-manager chain before CEO adoption."
+        text: "Plan card and moderated scorecard approvals follow the reporting-manager chain before CEO adoption."
       }
     ]
   }

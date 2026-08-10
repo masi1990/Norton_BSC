@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canSubmitManagerActDecision,
+  isHiddenFromActPerformanceDecisions,
   isMidYearAdopted,
   midYearGateError,
   suggestDecisionFromScore
@@ -20,6 +21,27 @@ describe("suggestDecisionFromScore", () => {
   it("suggests PIP for scores below 60", () => {
     expect(suggestDecisionFromScore(59)).toBe("PIP");
     expect(suggestDecisionFromScore(0)).toBe("PIP");
+  });
+});
+
+describe("isHiddenFromActPerformanceDecisions", () => {
+  it("hides SystemAdmin role", () => {
+    expect(
+      isHiddenFromActPerformanceDecisions({ email: "someone@arso.org", roleName: "SystemAdmin" })
+    ).toBe(true);
+  });
+
+  it("hides ADMIN_EMAIL even when role is Employee", () => {
+    const adminEmail = (process.env.ADMIN_EMAIL ?? "admin@example.com").trim().toLowerCase();
+    expect(
+      isHiddenFromActPerformanceDecisions({ email: adminEmail, roleName: "Employee" })
+    ).toBe(true);
+  });
+
+  it("keeps ordinary employees visible", () => {
+    expect(
+      isHiddenFromActPerformanceDecisions({ email: "staff@arso.org", roleName: "Employee" })
+    ).toBe(false);
   });
 });
 

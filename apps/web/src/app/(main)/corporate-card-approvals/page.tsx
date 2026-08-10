@@ -191,12 +191,16 @@ export default function CorporateCardApprovalsPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h1 className="text-2xl font-semibold text-slate-900">Corporate card approvals</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Review preparer-signed moderated corporate scorecards. Manager and CEO approve in sequence — same workflow
-          as individual card approvals.
+          Review preparer-signed moderated corporate scorecards. Manager and CEO approve in sequence — separate from
+          individual plan cards and moderated individual scorecards.
         </p>
         <div className="mt-3 flex flex-wrap gap-2 text-sm">
           <Link href="/individual-card-approvals" className="font-medium text-cyan-800 underline hover:text-cyan-900">
-            Individual card approvals
+            Individual card approvals (Plan)
+          </Link>
+          <span className="text-slate-400">·</span>
+          <Link href="/staff/check/approvals" className="font-medium text-amber-800 underline hover:text-amber-900">
+            Moderated scorecard approvals
           </Link>
           <span className="text-slate-400">·</span>
           <Link

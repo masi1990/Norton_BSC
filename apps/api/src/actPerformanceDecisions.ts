@@ -102,6 +102,19 @@ const isCeoRole = (role: string) => {
 
 const isManagerTierEmployeeRole = (role: string) => normalizeRoleName(role) === "Manager";
 
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "admin@example.com").trim().toLowerCase();
+
+/** Hide SystemAdmin / bootstrap admin from Act performance decision employee lists. */
+export const isHiddenFromActPerformanceDecisions = (user: {
+  email?: string | null;
+  roleName?: string | null;
+}): boolean => {
+  const role = normalizeRoleName(user.roleName ?? "");
+  if (role === "SystemAdmin") return true;
+  const email = (user.email ?? "").trim().toLowerCase();
+  return Boolean(email) && email === ADMIN_EMAIL;
+};
+
 export const canSubmitManagerActDecision = (
   viewer: { id: string; role: string },
   employee: { userId: string; role: string },
@@ -192,13 +205,14 @@ export const loadActPerformanceDecisionsForFiscalYear = async (
       individualKpi: {
         fiscalYearId,
         isActive: true,
-        ...(departmentId ? { departmentKpi: { departmentId } } : {})
+        // Filter by the employee's home department (user profile), not KPI cascade dept.
+        ...(departmentId ? { user: { departmentId } } : {})
       }
     },
     include: {
       individualKpi: {
         include: {
-          user: true,
+          user: { include: { department: true, role: true } },
           departmentKpi: {
             include: {
               department: true,
@@ -210,7 +224,15 @@ export const loadActPerformanceDecisionsForFiscalYear = async (
     }
   });
 
-  const report = buildQuadrantTotalsReport(scorecards, { sortView: scoreView });
+  const visibleScorecards = scorecards.filter(
+    (row) =>
+      !isHiddenFromActPerformanceDecisions({
+        email: row.individualKpi.user.email,
+        roleName: row.individualKpi.user.role?.name
+      })
+  );
+
+  const report = buildQuadrantTotalsReport(visibleScorecards, { sortView: scoreView });
   const existing = await prisma.actPerformanceDecision.findMany({
     where: { fiscalYearId, reviewPhase },
     include: decisionInclude
@@ -245,12 +267,26 @@ export const listActPerformanceDecisions = async (
     (
       await prisma.user.findMany({
         where: { id: { in: report.employees.map((row) => row.userId) } },
-        select: { id: true, isActive: true, role: { select: { name: true } } }
+        select: {
+          id: true,
+          email: true,
+          isActive: true,
+          role: { select: { name: true } },
+          department: { select: { name: true } }
+        }
       })
     ).map((user) => [user.id, user] as const)
   );
 
-  const items = report.employees.map((employee) => {
+  const items = report.employees
+    .filter((employee) => {
+      const userRow = usersById.get(employee.userId);
+      return !isHiddenFromActPerformanceDecisions({
+        email: userRow?.email,
+        roleName: userRow?.role.name
+      });
+    })
+    .map((employee) => {
     const scoreView = scoreViewForReviewPhase(reviewPhase);
     const slice = employee.byView[scoreView];
     const scores = {
@@ -275,6 +311,7 @@ export const listActPerformanceDecisions = async (
       scores,
       {
         ...employee,
+        department: userRow?.department?.name ?? employee.department,
         employeeRole: userRow?.role.name ?? "Employee",
         employeeIsActive: userRow?.isActive !== false
       },

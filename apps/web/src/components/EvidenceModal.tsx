@@ -84,7 +84,7 @@ function rowTypeLabel(row: EvidenceDetailRow) {
   return "Attachment";
 }
 
-function buildEvidenceDetailRows(
+export function buildEvidenceDetailRows(
   artifacts: EvidenceArtifact[],
   narratives: NarrativeEntry[]
 ): EvidenceDetailRow[] {
@@ -138,6 +138,9 @@ function buildEvidenceDetailRows(
     .filter((row) => row.narrative || row.attachments.length > 0)
     .sort((a, b) => a.sortAt.localeCompare(b.sortAt));
 }
+
+export const findEditableEvidenceRow = (rows: EvidenceDetailRow[]) =>
+  rows.find((row) => row.canEdit) ?? null;
 
 type RawUploadedArtifact = {
   id: string;
@@ -240,7 +243,8 @@ function EvidenceRowContent({
   editable,
   onTogglePreview,
   onDownload,
-  onDelete
+  onDelete,
+  onEdit
 }: {
   row: EvidenceDetailRow;
   rowNumber: number;
@@ -249,6 +253,7 @@ function EvidenceRowContent({
   onTogglePreview: (id: string) => void;
   onDownload: (artifact: EvidenceArtifact) => void;
   onDelete: (id: string) => void;
+  onEdit: (row: EvidenceDetailRow) => void;
 }) {
   const previewArtifact =
     previewArtifactId != null
@@ -315,10 +320,23 @@ function EvidenceRowContent({
             <span className="text-slate-400">—</span>
           )}
         </td>
+        <td className="px-3 py-2.5 text-sm">
+          {row.canEdit && editable ? (
+            <button
+              type="button"
+              onClick={() => onEdit(row)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Edit
+            </button>
+          ) : (
+            <span className="text-slate-400">—</span>
+          )}
+        </td>
       </tr>
       {previewArtifact ? (
         <tr>
-          <td colSpan={8} className="border-t border-slate-100 bg-slate-50/50 px-3 py-3">
+          <td colSpan={9} className="border-t border-slate-100 bg-slate-50/50 px-3 py-3">
             <p className="mb-1 text-xs font-medium text-slate-600">{previewArtifact.fileName}</p>
             <EvidencePreview artifact={previewArtifact} />
           </td>
@@ -353,7 +371,9 @@ export function EvidenceModal(props: EvidenceModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const jumpedToNewestRef = useRef(false);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const formSectionRef = useRef<HTMLElement | null>(null);
   const [narr, setNarr] = useState({ summary: "", correctiveAction: "", timeline: "" });
+  const [editingScorecardId, setEditingScorecardId] = useState<string | null>(null);
 
   const clearSelectedFile = useCallback(() => {
     setSelectedFile(null);
@@ -382,6 +402,7 @@ export function EvidenceModal(props: EvidenceModalProps) {
       const narratives = Array.isArray(data.narratives) ? data.narratives : [];
       setBundle({ ...data, artifacts, narratives });
       setNarr({ summary: "", correctiveAction: "", timeline: "" });
+      setEditingScorecardId(null);
     } catch (e) {
       setError((e as Error).message);
       if (!options?.silent) setBundle(null);
@@ -397,6 +418,7 @@ export function EvidenceModal(props: EvidenceModalProps) {
       setSelectedFile(null);
       setMessage(null);
       setPage(0);
+      setEditingScorecardId(null);
       jumpedToNewestRef.current = false;
       void loadEvidence();
     });
@@ -405,6 +427,10 @@ export function EvidenceModal(props: EvidenceModalProps) {
   const evidenceSheetRows = useMemo(
     () => (bundle ? buildEvidenceDetailRows(bundle.artifacts ?? [], bundle.narratives ?? []) : []),
     [bundle]
+  );
+  const editableEvidenceRow = useMemo(
+    () => findEditableEvidenceRow(evidenceSheetRows),
+    [evidenceSheetRows]
   );
 
   const totalPages = Math.max(1, Math.ceil(evidenceSheetRows.length / ROWS_PER_PAGE));
@@ -428,6 +454,8 @@ export function EvidenceModal(props: EvidenceModalProps) {
   const hasUploadTarget = !!uploadDepartmentKpiId || !!bundle?.scorecardId;
   const canModify = canEdit && !locked;
   const editable = canModify && hasUploadTarget;
+  const editingExisting = editingScorecardId != null;
+  const addDisabledByExistingContribution = editable && !!editableEvidenceRow && !editingExisting;
 
   const goToLastPage = useCallback((rowCount?: number) => {
     const count = rowCount ?? evidenceSheetRows.length;
@@ -447,6 +475,25 @@ export function EvidenceModal(props: EvidenceModalProps) {
   const notifyChanged = useCallback(() => {
     onChanged?.();
   }, [onChanged]);
+
+  const startEditingContribution = useCallback((row: EvidenceDetailRow) => {
+    setEditingScorecardId(row.scorecardId || null);
+    setNarr({
+      summary: row.narrative?.summary ?? "",
+      correctiveAction: row.narrative?.correctiveAction ?? "",
+      timeline: row.narrative?.timeline ?? ""
+    });
+    clearSelectedFile();
+    requestAnimationFrame(() => {
+      formSectionRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+  }, [clearSelectedFile]);
+
+  const cancelEditingContribution = useCallback(() => {
+    setEditingScorecardId(null);
+    setNarr({ summary: "", correctiveAction: "", timeline: "" });
+    clearSelectedFile();
+  }, [clearSelectedFile]);
 
   const uploadArtifact = useCallback(
     async (file: File): Promise<RawUploadedArtifact | null> => {
@@ -489,6 +536,10 @@ export function EvidenceModal(props: EvidenceModalProps) {
   const saveContribution = async (e: FormEvent) => {
     e.preventDefault();
     if (!canModify || !hasUploadTarget) return;
+    if (editableEvidenceRow && !editingExisting) {
+      setError("You already have evidence for this initiative. Use Edit on your existing row.");
+      return;
+    }
     if (!narr.summary.trim()) {
       setError("Summary is required.");
       return;
@@ -501,12 +552,20 @@ export function EvidenceModal(props: EvidenceModalProps) {
         const params = new URLSearchParams({ fiscalYearId });
         await apiJson(`/api/kpi-lines/${uploadDepartmentKpiId}/narrative?${params.toString()}`, {
           method: "POST",
-          body: JSON.stringify(narr)
+          body: JSON.stringify({
+            summary: narr.summary.trim(),
+            correctiveAction: narr.correctiveAction.trim(),
+            timeline: narr.timeline.trim()
+          })
         });
       } else if (bundle?.scorecardId) {
         await apiJson(`/api/scorecards/${bundle.scorecardId}/narrative`, {
           method: "POST",
-          body: JSON.stringify(narr)
+          body: JSON.stringify({
+            summary: narr.summary.trim(),
+            correctiveAction: narr.correctiveAction.trim(),
+            timeline: narr.timeline.trim()
+          })
         });
       }
 
@@ -516,8 +575,15 @@ export function EvidenceModal(props: EvidenceModalProps) {
 
       clearSelectedFile();
       setNarr({ summary: "", correctiveAction: "", timeline: "" });
+      setEditingScorecardId(null);
       setMessage(
-        selectedFile ? "Contribution saved with narrative and attachment." : "Contribution saved."
+        editingExisting
+          ? selectedFile
+            ? "Contribution updated with narrative and attachment."
+            : "Contribution updated."
+          : selectedFile
+            ? "Contribution saved with narrative and attachment."
+            : "Contribution saved."
       );
       await loadEvidence({ silent: true });
       if (bundle) {
@@ -655,12 +721,13 @@ export function EvidenceModal(props: EvidenceModalProps) {
                         <th className="px-3 py-2.5 min-w-[6rem]">Timeline</th>
                         <th className="px-3 py-2.5">Date</th>
                         <th className="px-3 py-2.5 min-w-[5rem]">Files</th>
+                        <th className="px-3 py-2.5">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {!evidenceSheetRows.length ? (
                         <tr>
-                          <td colSpan={8} className="px-3 py-8 text-center text-sm text-slate-400">
+                          <td colSpan={9} className="px-3 py-8 text-center text-sm text-slate-400">
                             No evidence yet. Add an attachment or narrative below.
                           </td>
                         </tr>
@@ -677,13 +744,14 @@ export function EvidenceModal(props: EvidenceModalProps) {
                             }
                             onDownload={(artifact) => void downloadArtifact(artifact)}
                             onDelete={(id) => void deleteEvidence(id)}
+                            onEdit={startEditingContribution}
                           />
                         ))
                       )}
                       {evidenceSheetRows.length > 0 && pagedRows.length < ROWS_PER_PAGE
                         ? Array.from({ length: ROWS_PER_PAGE - pagedRows.length }).map((_, i) => (
                             <tr key={`pad-${i}`} className="h-[3.25rem]" aria-hidden="true">
-                              <td colSpan={8} />
+                              <td colSpan={9} />
                             </tr>
                           ))
                         : null}
@@ -718,13 +786,46 @@ export function EvidenceModal(props: EvidenceModalProps) {
                   You are not assigned to this KPI line yet. Complete the Plan phase assignment on your
                   Individual card, then return here to add evidence.
                 </p>
-              ) : (
-                <section className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Add contribution</h3>
+              ) : addDisabledByExistingContribution ? (
+                <section ref={formSectionRef} className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+                  <h3 className="text-sm font-semibold text-slate-900">Contribution already added</h3>
                   <p className="mt-1 text-xs text-slate-600">
-                    Enter your narrative and optionally attach a file — both are saved together when you
-                    submit.
+                    You already have evidence for this initiative. Use Edit on your row to update the existing
+                    narrative or add another attachment to that contribution.
                   </p>
+                  {editableEvidenceRow ? (
+                    <button
+                      type="button"
+                      onClick={() => startEditingContribution(editableEvidenceRow)}
+                      className="mt-3 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
+                    >
+                      Edit existing contribution
+                    </button>
+                  ) : null}
+                </section>
+              ) : (
+                <section ref={formSectionRef} className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        {editingExisting ? "Edit contribution" : "Add contribution"}
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-600">
+                        {editingExisting
+                          ? "Update your existing narrative and optionally attach another file to the same contribution."
+                          : "Enter your narrative and optionally attach a file — both are saved together when you submit."}
+                      </p>
+                    </div>
+                    {editingExisting ? (
+                      <button
+                        type="button"
+                        onClick={cancelEditingContribution}
+                        className="rounded-lg px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                      >
+                        Cancel edit
+                      </button>
+                    ) : null}
+                  </div>
                   <form onSubmit={saveContribution} className="mt-4 space-y-4">
                     <label className="block text-sm">
                       <span className="font-medium text-slate-700">Summary</span>
@@ -810,7 +911,7 @@ export function EvidenceModal(props: EvidenceModalProps) {
                         disabled={!hasUploadTarget || saving}
                         className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        {saving ? "Saving…" : "Save contribution"}
+                        {saving ? "Saving…" : editingExisting ? "Update contribution" : "Save contribution"}
                       </button>
                       <p className="text-xs text-slate-500">{EVIDENCE_CONTRIBUTION_HINT}</p>
                     </div>

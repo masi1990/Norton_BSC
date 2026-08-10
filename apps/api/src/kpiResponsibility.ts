@@ -250,20 +250,49 @@ export function userIsOnStandaloneCorpTeam(
   );
 }
 
+export async function withLockedLineAssignments<T>(
+  departmentKpiId: string,
+  fiscalYearId: string,
+  fn: (tx: Prisma.TransactionClient) => Promise<T>
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(
+        hashtext(${departmentKpiId}),
+        hashtext(${fiscalYearId})
+      )
+    `;
+    return fn(tx);
+  });
+}
+
 export async function syncProcessOwnerForDepartmentLine(
   departmentKpiId: string,
   fiscalYearId: string,
   ownerUserId: string | null
 ): Promise<void> {
-  if (!ownerUserId) return;
-  // Single statement avoids deadlocks from two updateMany calls locking rows in different orders.
-  await prisma.$executeRaw`
-    UPDATE "IndividualKPICascaded"
-    SET "isProcessOwner" = ("userId" = ${ownerUserId})
-    WHERE "departmentKpiId" = ${departmentKpiId}
-      AND "fiscalYearId" = ${fiscalYearId}
-      AND "isActive" = true
-  `;
+  // Two-step update inside a row lock: the partial unique index on
+  // (departmentKpiId, fiscalYearId) allows only one active process owner, and
+  // concurrent callers otherwise race between clear and set steps.
+  await withLockedLineAssignments(departmentKpiId, fiscalYearId, async (tx) => {
+    await tx.$executeRaw`
+      UPDATE "IndividualKPICascaded"
+      SET "isProcessOwner" = false
+      WHERE "departmentKpiId" = ${departmentKpiId}
+        AND "fiscalYearId" = ${fiscalYearId}
+        AND "isActive" = true
+    `;
+    if (ownerUserId) {
+      await tx.$executeRaw`
+        UPDATE "IndividualKPICascaded"
+        SET "isProcessOwner" = true
+        WHERE "departmentKpiId" = ${departmentKpiId}
+          AND "fiscalYearId" = ${fiscalYearId}
+          AND "userId" = ${ownerUserId}
+          AND "isActive" = true
+      `;
+    }
+  });
 }
 
 export async function resolveLineSupervisorUserId(departmentKpiId: string): Promise<string | null> {

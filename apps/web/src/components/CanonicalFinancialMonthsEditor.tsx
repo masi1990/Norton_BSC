@@ -16,8 +16,13 @@ type Props = {
 
 const MONTH_LABELS = ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun"];
 
-function normalizeApiMonths(rows: MonthRow[] | number[]): number[] {
-  if (rows.length === 12 && typeof rows[0] === "number") {
+function normalizeApiMonths(
+  rows: MonthRow[] | number[] | { months: MonthRow[] | number[] }
+): number[] {
+  if (rows && typeof rows === "object" && "months" in rows) {
+    return normalizeApiMonths(rows.months);
+  }
+  if (Array.isArray(rows) && rows.length === 12 && typeof rows[0] === "number") {
     return rows as number[];
   }
   const map = new Map<number, number>();
@@ -39,6 +44,7 @@ export function CanonicalFinancialMonthsEditor({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<string[]>(Array(12).fill("0"));
 
   const query = initiativeId ? `?initiativeId=${encodeURIComponent(initiativeId)}` : "";
@@ -63,27 +69,42 @@ export function CanonicalFinancialMonthsEditor({
     if (open) void load();
   }, [open, load]);
 
-  const ytdTotal = useMemo(
-    () => drafts.reduce((sum, value) => sum + Number(value || 0), 0),
-    [drafts]
-  );
+  const ytdTotal = useMemo(() => {
+    const values = drafts.map((value) => Number(value || 0));
+    if (measure === "Percentage") {
+      return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+    }
+    return values.reduce((sum, value) => sum + value, 0);
+  }, [drafts, measure]);
 
   const save = async () => {
     setSaving(true);
     setError(null);
+    setSyncNote(null);
     try {
       const values = drafts.map((value, index) => ({
         month: index + 1,
         value: Number(value || 0)
       }));
-      await apiJson(`/api/kpis/corporate/${corporateKpiId}/financial-values`, {
+      const response = await apiJson<
+        MonthRow[] | number[] | { months: MonthRow[] | number[]; syncedScorecards?: number }
+      >(`/api/kpis/corporate/${corporateKpiId}/financial-values`, {
         method: "PUT",
         body: JSON.stringify({
           initiativeId: initiativeId ?? null,
           values
         })
       });
-      await load();
+      const months = normalizeApiMonths(response);
+      setDrafts(months.map((value) => String(value)));
+      if (response && typeof response === "object" && "syncedScorecards" in response) {
+        const count = response.syncedScorecards ?? 0;
+        setSyncNote(
+          count > 0
+            ? `Saved — ${count} scorecard${count === 1 ? "" : "s"} updated with M1–M12 performance.`
+            : "Saved — canonical months stored (no assignee scorecards yet)."
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to save financial months");
     } finally {
@@ -105,12 +126,13 @@ export function CanonicalFinancialMonthsEditor({
         {open ? "Hide" : "Edit"} canonical months
         {initiativeTitle ? ` — ${initiativeTitle}` : ""}
         {!open ? (
-          <span className="ml-1 font-normal text-cyan-800">(finance SSOT)</span>
+          <span className="ml-1 font-normal text-cyan-800">(finance SSOT; overwrites KPI-owner values)</span>
         ) : null}
       </button>
       {open ? (
         <div className="mt-2 space-y-2">
           {error ? <p className="text-xs text-rose-700">{error}</p> : null}
+          {syncNote ? <p className="text-xs text-emerald-800">{syncNote}</p> : null}
           {loading ? (
             <p className="text-xs text-slate-600">Loading months…</p>
           ) : (
@@ -120,8 +142,8 @@ export function CanonicalFinancialMonthsEditor({
                   <label key={MONTH_LABELS[index]} className="text-[11px] text-slate-700">
                     <span className="mb-0.5 block font-medium">{MONTH_LABELS[index]}</span>
                     <input
-                      type="number"
-                      step="any"
+                      type="text"
+                      inputMode="decimal"
                       className="w-full rounded border border-slate-300 px-1.5 py-1 text-xs tabular-nums"
                       value={value}
                       onChange={(e) =>
@@ -131,6 +153,7 @@ export function CanonicalFinancialMonthsEditor({
                           return next;
                         })
                       }
+                      onWheel={(e) => e.currentTarget.blur()}
                     />
                   </label>
                 ))}
@@ -141,6 +164,9 @@ export function CanonicalFinancialMonthsEditor({
                   <strong className="tabular-nums">
                     {ytdTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })} {measure}
                   </strong>
+                  <span className="ml-1 text-slate-500">
+                    Saved canonical months sync over the KPI owner and all assignee scorecards.
+                  </span>
                 </span>
                 <button
                   type="button"

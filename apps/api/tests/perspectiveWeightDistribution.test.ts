@@ -1,11 +1,14 @@
-﻿import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   computeEvenCorporateKpiWeights,
   CORPORATE_PERSPECTIVE_TARGET_WEIGHTS,
   MAX_SCORECARD_WEIGHT,
+  redistributeIndividualAssignmentWeightsForTier,
   redistributePerspectiveWeights,
-  redistributePerspectiveWeightsForTier
+  redistributePerspectiveWeightsForTier,
+  roundRedistributedWeightsForStorage
 } from "../src/perspectiveWeightDistribution.js";
+import { TIER_PERSPECTIVE_WEIGHTS, WEIGHT_TOLERANCE } from "../src/staffTierPolicy.js";
 
 describe("redistributePerspectiveWeights", () => {
   it("scales lines within each perspective to corporate top-management targets", () => {
@@ -74,6 +77,92 @@ describe("redistributePerspectiveWeights", () => {
     const byId = redistributePerspectiveWeightsForTier("TopManagement", rows);
     expect(byId.l1).toBeCloseTo(5, 4);
     expect(byId.l2).toBeCloseTo(5, 4);
+  });
+
+  it("even-splits when a new zero-weight line is added within an on-target perspective", () => {
+    const rows = [
+      { id: "f1", perspective: "Financial" as const, weight: 7.5 },
+      { id: "f2", perspective: "Financial" as const, weight: 7.5 },
+      { id: "f3", perspective: "Financial" as const, weight: 0 }
+    ];
+    const byId = redistributeIndividualAssignmentWeightsForTier("TopManagement", rows);
+    expect(byId.f1).toBeCloseTo(5, 1);
+    expect(byId.f2).toBeCloseTo(5, 1);
+    expect(byId.f3).toBeCloseTo(5, 1);
+    expect((byId.f1 ?? 0) + (byId.f2 ?? 0) + (byId.f3 ?? 0)).toBeCloseTo(15, 2);
+  });
+
+  it("scales down when a perspective exceeds its tier target", () => {
+    const rows = [
+      { id: "f1", perspective: "Financial" as const, weight: 10 },
+      { id: "f2", perspective: "Financial" as const, weight: 8.8 }
+    ];
+    const byId = redistributeIndividualAssignmentWeightsForTier("TopManagement", rows);
+    expect((byId.f1 ?? 0) + (byId.f2 ?? 0)).toBeCloseTo(15, 2);
+    expect(byId.f1).toBeCloseTo(7.98, 1);
+    expect(byId.f2).toBeCloseTo(7.02, 1);
+  });
+
+  it("stores one-decimal weights without exceeding perspective targets after rounding", () => {
+    const rows = [
+      { id: "f1", perspective: "Financial" as const, weight: 4 },
+      { id: "f2", perspective: "Financial" as const, weight: 4 },
+      { id: "f3", perspective: "Financial" as const, weight: 4 },
+      { id: "f4", perspective: "Financial" as const, weight: 4 },
+      { id: "c1", perspective: "Customer" as const, weight: 15 },
+      { id: "i1", perspective: "InternalProcess" as const, weight: 60 },
+      { id: "l1", perspective: "LearningAndGrowth" as const, weight: 10 }
+    ];
+    const byId = redistributeIndividualAssignmentWeightsForTier("TopManagement", rows);
+    const stored = roundRedistributedWeightsForStorage(
+      rows,
+      byId,
+      TIER_PERSPECTIVE_WEIGHTS.TopManagement
+    );
+    const financial =
+      (stored.f1 ?? 0) + (stored.f2 ?? 0) + (stored.f3 ?? 0) + (stored.f4 ?? 0);
+    expect(financial).toBeLessThanOrEqual(
+      TIER_PERSPECTIVE_WEIGHTS.TopManagement.Financial + WEIGHT_TOLERANCE
+    );
+    expect(financial).toBeCloseTo(TIER_PERSPECTIVE_WEIGHTS.TopManagement.Financial, 2);
+    const total = Object.values(stored).reduce((sum, w) => sum + w, 0);
+    expect(total).toBeLessThanOrEqual(MAX_SCORECARD_WEIGHT);
+    expect(total).toBeCloseTo(100, 2);
+  });
+
+  it("apportions stored weights to exact tier targets (no ±0.1% delta)", () => {
+    const rows = [
+      { id: "f1", perspective: "Financial" as const, weight: 3.8 },
+      { id: "f2", perspective: "Financial" as const, weight: 3.8 },
+      { id: "f3", perspective: "Financial" as const, weight: 3.8 },
+      { id: "f4", perspective: "Financial" as const, weight: 3.6 },
+      { id: "c1", perspective: "Customer" as const, weight: 5.04 },
+      { id: "c2", perspective: "Customer" as const, weight: 9.96 },
+      { id: "i1", perspective: "InternalProcess" as const, weight: 9.95 },
+      { id: "i2", perspective: "InternalProcess" as const, weight: 50.05 },
+      { id: "l1", perspective: "LearningAndGrowth" as const, weight: 10 }
+    ];
+    const byId = redistributeIndividualAssignmentWeightsForTier("TopManagement", rows);
+    const stored = roundRedistributedWeightsForStorage(
+      rows,
+      byId,
+      TIER_PERSPECTIVE_WEIGHTS.TopManagement
+    );
+    const sumByPerspective = {
+      Financial: (stored.f1 ?? 0) + (stored.f2 ?? 0) + (stored.f3 ?? 0) + (stored.f4 ?? 0),
+      Customer: (stored.c1 ?? 0) + (stored.c2 ?? 0),
+      InternalProcess: (stored.i1 ?? 0) + (stored.i2 ?? 0),
+      LearningAndGrowth: stored.l1 ?? 0
+    };
+    for (const perspective of Object.keys(TIER_PERSPECTIVE_WEIGHTS.TopManagement) as Array<
+      keyof (typeof TIER_PERSPECTIVE_WEIGHTS)["TopManagement"]
+    >) {
+      const target = TIER_PERSPECTIVE_WEIGHTS.TopManagement[perspective];
+      const got = sumByPerspective[perspective];
+      expect(Math.abs(got - target)).toBeLessThanOrEqual(WEIGHT_TOLERANCE);
+    }
+    const total = Object.values(stored).reduce((sum, w) => sum + w, 0);
+    expect(total).toBeCloseTo(100, 2);
   });
 });
 

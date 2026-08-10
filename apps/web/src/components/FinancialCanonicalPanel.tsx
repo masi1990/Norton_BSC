@@ -4,6 +4,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { ListPanel } from "@/components/ListPanel";
+import { FinancialUtilizationMatrix } from "@/components/FinancialUtilizationMatrix";
+import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
+import { downloadFinancialMatrixPdf } from "@/lib/financialMatrixPdfExport";
 
 type FinancialCanonicalReport = {
   fiscalYearId: string;
@@ -11,22 +14,36 @@ type FinancialCanonicalReport = {
   lineCount: number;
   totalTarget: number;
   totalActual: number;
+  utilizationPercent: number | null;
+  monthlyTotals: number[];
+  monthlyUtilization: Array<number | null>;
   lines: Array<{
     corporateKpiId: string;
     title: string;
     measure: string;
     targetOutput: number;
     fiscalYearTotal: number;
+    utilizationPercent: number | null;
+    months: number[];
     initiativeCount: number;
+    initiatives: Array<{
+      id: string;
+      title: string;
+      targetOutput: number;
+      fiscalYearTotal: number;
+      months: number[];
+      utilizationPercent: number | null;
+    }>;
   }>;
 };
 
 type Props = {
   fiscalYearId?: string;
   className?: string;
+  refreshKey?: number;
 };
 
-export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props) {
+export function FinancialCanonicalPanel({ fiscalYearId, className = "", refreshKey = 0 }: Props) {
   const [report, setReport] = useState<FinancialCanonicalReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,16 +66,13 @@ export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props)
     } finally {
       setLoading(false);
     }
-  }, [fiscalYearId]);
+  }, [fiscalYearId, refreshKey]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const pct =
-    report && report.totalTarget > 0
-      ? Math.round((report.totalActual / report.totalTarget) * 1000) / 10
-      : null;
+  const pct = report?.utilizationPercent ?? null;
 
   return (
     <section
@@ -72,12 +86,21 @@ export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props)
             Official finance actuals from corporate KPI budget initiatives (Check / Act).
           </p>
         </div>
-        <Link
-          href="/corporate-scorecard/kpis"
-          className="rounded-lg border border-cyan-300 bg-white px-3 py-1.5 text-sm font-medium text-cyan-900 hover:bg-cyan-50"
-        >
-          Manage KPI lines
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          {report ? (
+            <ScorecardPdfExportButton
+              onExport={() => downloadFinancialMatrixPdf(report)}
+              documentTitle="Export financial matrix PDF"
+              label="Export PDF"
+            />
+          ) : null}
+          <Link
+            href="/corporate-scorecard/kpis"
+            className="rounded-lg border border-cyan-300 bg-white px-3 py-1.5 text-sm font-medium text-cyan-900 hover:bg-cyan-50"
+          >
+            Manage KPI lines
+          </Link>
+        </div>
       </div>
 
       {loading ? <p className="mt-3 text-sm text-slate-600">Loading financial summary…</p> : null}
@@ -104,6 +127,9 @@ export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props)
             </div>
           </div>
           <div className="mt-4">
+            <FinancialUtilizationMatrix report={report} />
+          </div>
+          <div className="mt-4">
             <ListPanel
               items={report.lines}
               accent="do"
@@ -118,6 +144,7 @@ export function FinancialCanonicalPanel({ fiscalYearId, className = "" }: Props)
                     {line.fiscalYearTotal.toLocaleString(undefined, { maximumFractionDigits: 0 })} /{" "}
                     {line.targetOutput.toLocaleString(undefined, { maximumFractionDigits: 0 })}{" "}
                     {line.measure}
+                    {line.utilizationPercent != null ? ` · ${line.utilizationPercent}% utilized` : ""}
                     {line.initiativeCount > 0 ? ` · ${line.initiativeCount} lines` : ""}
                   </span>
                 </div>

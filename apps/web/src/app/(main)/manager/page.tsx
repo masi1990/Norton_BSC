@@ -16,6 +16,7 @@ import { IndividualPerformancePeriodTabs } from "@/components/IndividualPerforma
 import { SectionJumpNav } from "@/components/SectionJumpNav";
 import {
   achieveForReviewView,
+  kriForReviewView,
   quartersForReviewView,
   REVIEW_PERIOD_TABS,
   reviewViewLabel,
@@ -30,7 +31,6 @@ import { tabPanelProps } from "@/lib/accessibleTabs";
 import { ResponsibilitySummary, type ResolvedResponsibility } from "@/lib/kpiResponsibility";
 import {
   achievementPercentClass,
-  deriveAchievementStatus,
   kriStatusClass
 } from "@/lib/kri";
 
@@ -182,9 +182,9 @@ const totalFor = (item: PerformanceItem, quarter: QuarterKey): number => {
   }
 };
 
-/** KRI aligned with the individual / department / corporate scorecards: OK at ≥90% achievement. */
+/** KRI uses pro-rata quarter targets (Q1 25%, Q2 50%, Q3 75%, Q4 100%). */
 const kriFor = (item: PerformanceItem, view: PerformanceView) =>
-  deriveAchievementStatus(achieveFor(item, view));
+  kriForReviewView(item, view, item.targetOutput, item.measure);
 
 const fmt = (value: number, digits = 2) =>
   Number.isFinite(value) ? value.toFixed(digits) : "—";

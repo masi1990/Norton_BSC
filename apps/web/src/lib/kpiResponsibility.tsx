@@ -22,11 +22,7 @@ export function teamFromResponsibilityRow(row: ResponsibilityEntity): {
   const ownerUserId = row.ownerUserId ?? row.owner?.id ?? "";
   const supervisorUserId = row.supervisorUserId ?? row.supervisor?.id ?? "";
   const fromJoin = (row.responsibleUsers ?? []).map((join) => join.user.id);
-  const assigneeUserIds = ownerUserId
-    ? fromJoin.filter((id) => id !== ownerUserId && id !== supervisorUserId)
-    : fromJoin.length > 0
-      ? fromJoin.slice(1).filter((id) => id !== supervisorUserId)
-      : [];
+  const assigneeUserIds = fromJoin.filter((id) => id !== ownerUserId && id !== supervisorUserId);
   const blocked = new Set([ownerUserId, supervisorUserId].filter(Boolean));
   return {
     ownerUserId,

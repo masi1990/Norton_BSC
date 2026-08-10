@@ -193,7 +193,7 @@ export function IndividualCardSignatureSection({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
-            {scopeLabel ? `${scopeLabel} — acceptance` : "Acceptance & digital signature"}
+            {scopeLabel ? `${scopeLabel} — acceptance` : "Individual Card (Plan) — acceptance"}
           </h2>
           <p className="mt-1 text-sm text-slate-600">
             {reviewPhase

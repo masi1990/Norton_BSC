@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { apiJson } from "@/lib/api";
 import {
@@ -11,7 +11,7 @@ import {
   BSC_PERSPECTIVE_TARGET_WEIGHTS,
   type BscPerspective
 } from "@/lib/bscPerspectives";
-import { achievementPercentClass, deriveAchievementStatus, kriStatusClass } from "@/lib/kri";
+import { kriForPerformancePeriod, kriStatusClass } from "@/lib/kri";
 import {
   groupScorecardRowsByParent,
   paginateScorecardGroups,
@@ -35,10 +35,14 @@ import {
   visibleMonthsForPeriod as visibleMonthsForPerformancePeriod,
   isQuarterPeriod as isPerformanceQuarter,
   quadrantCardsForPhase,
+  periodWeightedFromPerformance,
   type PerspectiveWeightedSlice
 } from "@/lib/individualPerformanceMetrics";
 import { ScorecardObjectivePinControl } from "@/components/ScorecardObjectivePinControl";
 import { ScorecardWeightedScore } from "@/components/ScorecardWeightedScore";
+import { ScorecardAchievementPercent } from "@/components/ScorecardAchievementPercent";
+import { ScorecardTargetOutput } from "@/components/ScorecardTargetOutput";
+import { linePerformanceDisplay } from "@/lib/proRataPerformanceDisplay";
 import { ScorecardPdfExportButton } from "@/lib/scorecardPdfExport";
 import { downloadRollupScorecardPdf, type PerformanceTab as PdfPerformanceTab } from "@/lib/scorecardPdfBuilder";
 
@@ -109,10 +113,12 @@ export type ScorecardPerformanceGridProps = {
   level: ScorecardPerformanceGridLevel;
   fiscalYearId: string;
   departmentId?: string;
+  performanceSignal?: "self" | "moderated";
   fiscalYearLabel?: string;
   departmentName?: string;
   strategicPeriodLabel?: string;
   defaultPerformanceTab?: PerformanceTab;
+  anchorPrefix?: string;
 };
 
 const PERSPECTIVE_ORDER = BSC_PERSPECTIVE_ORDER;
@@ -176,6 +182,7 @@ const emptyPerspectiveAggregate = (): PerspectiveAggregate => ({
   q2Weighted: 0,
   q3Weighted: 0,
   q4Weighted: 0,
+  halfYearWeighted: 0,
   cumulativeWeighted: 0
 });
 
@@ -198,6 +205,10 @@ const buildPerspectiveAggregates = (
     bucket.q2Weighted += Number(perf.q2Weighted) || 0;
     bucket.q3Weighted += Number(perf.q3Weighted) || 0;
     bucket.q4Weighted += Number(perf.q4Weighted) || 0;
+    bucket.halfYearWeighted += periodWeightedFromPerformance(perf, "halfYear", Number(row.weight) || 0, {
+      measure: row.measure,
+      annualTarget: row.targetOutput
+    });
     bucket.cumulativeWeighted += Number(perf.cumulativeWeighted) || 0;
   }
   return agg;
@@ -214,6 +225,7 @@ const sumGrandAggregate = (
       total.q2Weighted += row.q2Weighted;
       total.q3Weighted += row.q3Weighted;
       total.q4Weighted += row.q4Weighted;
+      total.halfYearWeighted += row.halfYearWeighted;
       total.cumulativeWeighted += row.cumulativeWeighted;
       return total;
     },
@@ -253,26 +265,12 @@ function PerformanceMetricCells({
   visibleMonths: MonthKey[];
 }) {
   const perf = row.performance;
-  const quarter = isQuarterTab(performanceTab) ? performanceTab : null;
-  const isHalfYear = performanceTab === "halfYear";
-  const total = quarter
-    ? perf?.[`${quarter.toLowerCase()}Total` as "q1Total"] ?? 0
-    : isHalfYear
-      ? (perf?.q1Total ?? 0) + (perf?.q2Total ?? 0)
-      : perf?.cumulativeTotal ?? 0;
-  const weighted = quarter
-    ? perf?.[`${quarter.toLowerCase()}Weighted` as "q1Weighted"] ?? 0
-    : isHalfYear
-      ? (perf?.q1Weighted ?? 0) + (perf?.q2Weighted ?? 0)
-      : perf?.cumulativeWeighted ?? 0;
-  const achieve = quarter
-    ? perf?.[`${quarter.toLowerCase()}Achieve` as "q1Achieve"] ?? 0
-    : isHalfYear
-      ? row.weight > 0
-        ? (weighted / row.weight) * 100
-        : 0
-      : perf?.cumulativeAchieve ?? 0;
-  const kri = deriveAchievementStatus(Number(achieve));
+  const kri = perf
+    ? kriForPerformancePeriod(perf, performanceTab, row.targetOutput, row.measure, {
+        lineWeight: row.weight,
+        suppressCumulativeKri: performanceTab === "cumulative"
+      })
+    : "ADDRESS";
 
   if (!perf) {
     return (
@@ -284,6 +282,14 @@ function PerformanceMetricCells({
       </td>
     );
   }
+
+  const display =
+    performanceTab === "cumulative"
+      ? linePerformanceDisplay(perf, "cumulative", row.targetOutput, row.weight, row.measure)
+      : linePerformanceDisplay(perf, performanceTab, row.targetOutput, row.weight, row.measure);
+  const total = display?.total ?? 0;
+  const weighted = display?.weighted ?? 0;
+  const achieve = display?.achieve ?? 0;
 
   return (
     <>
@@ -306,11 +312,15 @@ function PerformanceMetricCells({
       )}
       <td className="whitespace-nowrap px-2 py-3">
         <span className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${kriStatusClass(kri)}`}>
-          {kri}
+          {kri ?? "—"}
         </span>
       </td>
       <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums">
-        <span className={achievementPercentClass(Number(achieve))}>{fmt(Number(achieve))}%</span>
+        <ScorecardAchievementPercent
+          achievePercent={Number(achieve)}
+          uncappedAchievePercent={display?.uncappedAchieve}
+          compact
+        />
       </td>
       <td className="whitespace-nowrap px-2 py-3 text-xs tabular-nums">
         <ScorecardWeightedScore
@@ -318,6 +328,7 @@ function PerformanceMetricCells({
           achievePercent={Number(achieve)}
           weight={row.weight}
           className="font-medium"
+          compact
         />
       </td>
     </>
@@ -600,17 +611,19 @@ function PerformanceMetricsRow({
   nested?: boolean;
 }) {
   const perf = row.performance;
-  const quarter = isQuarterTab(performanceTab) ? performanceTab : null;
-  const total = quarter
-    ? perf?.[`${quarter.toLowerCase()}Total` as "q1Total"] ?? 0
-    : perf?.cumulativeTotal ?? 0;
-  const achieve = quarter
-    ? perf?.[`${quarter.toLowerCase()}Achieve` as "q1Achieve"] ?? 0
-    : perf?.cumulativeAchieve ?? 0;
-  const weighted = quarter
-    ? perf?.[`${quarter.toLowerCase()}Weighted` as "q1Weighted"] ?? 0
-    : perf?.cumulativeWeighted ?? 0;
-  const kri = deriveAchievementStatus(Number(achieve));
+  const display =
+    perf && performanceTab !== "all"
+      ? linePerformanceDisplay(perf, performanceTab, row.targetOutput, row.weight, row.measure)
+      : null;
+  const total = display?.total ?? perf?.cumulativeTotal ?? 0;
+  const achieve = display?.achieve ?? perf?.cumulativeAchieve ?? 0;
+  const weighted = display?.weighted ?? perf?.cumulativeWeighted ?? 0;
+  const kri = perf
+    ? kriForPerformancePeriod(perf, performanceTab, row.targetOutput, row.measure, {
+        lineWeight: row.weight,
+        suppressCumulativeKri: performanceTab === "cumulative"
+      })
+    : "ADDRESS";
 
   return (
     <tr className={nested ? "bg-white/70" : "bg-white"}>
@@ -621,7 +634,9 @@ function PerformanceMetricsRow({
           <RollupBadge performance={perf} />
         </div>
       </td>
-      <td className="p-2 tabular-nums text-slate-700">{row.targetOutput}</td>
+      <td className="p-2 tabular-nums text-slate-700">
+        <ScorecardTargetOutput annualTarget={row.targetOutput} period={performanceTab === "all" ? null : performanceTab} compact />
+      </td>
       <td className="p-2 tabular-nums text-slate-700">{row.weight.toFixed(1)}%</td>
       {!perf ? (
         <td colSpan={performanceTab === "cumulative" ? 7 : visibleMonths.length + 4} className="p-2 text-xs text-slate-400">
@@ -648,11 +663,15 @@ function PerformanceMetricsRow({
           )}
           <td className="p-2">
             <span className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${kriStatusClass(kri)}`}>
-              {kri}
+              {kri ?? "—"}
             </span>
           </td>
           <td className="p-2 tabular-nums">
-            <span className={achievementPercentClass(Number(achieve))}>{fmt(Number(achieve))}%</span>
+            <ScorecardAchievementPercent
+              achievePercent={Number(achieve)}
+              uncappedAchievePercent={display?.uncappedAchieve}
+              compact
+            />
           </td>
           <td className="p-2 tabular-nums">
             <ScorecardWeightedScore
@@ -660,6 +679,7 @@ function PerformanceMetricsRow({
               achievePercent={Number(achieve)}
               weight={row.weight}
               className="font-medium"
+              compact
             />
           </td>
         </>
@@ -746,10 +766,12 @@ export function ScorecardPerformanceGrid({
   level,
   fiscalYearId,
   departmentId,
+  performanceSignal,
   fiscalYearLabel,
   departmentName,
   strategicPeriodLabel,
-  defaultPerformanceTab = "halfYear"
+  defaultPerformanceTab = "halfYear",
+  anchorPrefix = "rollup"
 }: ScorecardPerformanceGridProps) {
   const [performanceTab, setPerformanceTab] = useState<PerformanceTab>(defaultPerformanceTab);
   const [grid, setGrid] = useState<ScorecardGridResponse | null>(null);
@@ -763,6 +785,7 @@ export function ScorecardPerformanceGrid({
   });
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   const [lineFilters, setLineFilters] = useState<ScorecardLineFilterState>(DEFAULT_LINE_FILTERS);
+  const loadSeqRef = useRef(0);
   const { containerWidth, attachTableContainerRef } = useTableContainerWidth();
   const { pinObjectives, setPinObjectives, freezeTier, freezeTierMessage } = useScorecardObjectivePin({
     containerWidth,
@@ -772,6 +795,7 @@ export function ScorecardPerformanceGrid({
   const loadGrid = useCallback(async () => {
     if (!fiscalYearId) return;
     if (level === "department" && !departmentId) return;
+    const loadSeq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -779,15 +803,20 @@ export function ScorecardPerformanceGrid({
       if (level === "department" && departmentId) {
         params.set("departmentId", departmentId);
       }
+      if (performanceSignal) {
+        params.set("performanceSignal", performanceSignal);
+      }
       const data = await apiJson<ScorecardGridResponse>(`/api/scorecards/grid?${params.toString()}`);
+      if (loadSeq !== loadSeqRef.current) return;
       setGrid(data);
     } catch (e) {
+      if (loadSeq !== loadSeqRef.current) return;
       setError(e instanceof Error ? e.message : "Failed to load performance roll-up");
       setGrid(null);
     } finally {
-      setLoading(false);
+      if (loadSeq === loadSeqRef.current) setLoading(false);
     }
-  }, [departmentId, fiscalYearId, level]);
+  }, [departmentId, fiscalYearId, level, performanceSignal]);
 
   useEffect(() => {
     void Promise.resolve().then(() => loadGrid());
@@ -801,7 +830,7 @@ export function ScorecardPerformanceGrid({
       LearningAndGrowth: 0
     });
     setExpandedRows({});
-  }, [fiscalYearId, departmentId, level, defaultPerformanceTab]);
+  }, [fiscalYearId, departmentId, level, defaultPerformanceTab, performanceSignal]);
 
   useEffect(() => {
     setPerformanceTab(defaultPerformanceTab);
@@ -809,7 +838,7 @@ export function ScorecardPerformanceGrid({
 
   useEffect(() => {
     setLineFilters(DEFAULT_LINE_FILTERS);
-  }, [fiscalYearId, departmentId, level]);
+  }, [fiscalYearId, departmentId, level, performanceSignal]);
 
   const visibleMonths: MonthKey[] = useMemo(
     () => visibleMonthsForPerformancePeriod(performanceTab) as MonthKey[],
@@ -845,7 +874,11 @@ export function ScorecardPerformanceGrid({
   const quadrantTotalCards = useMemo(() => quadrantCardsForPhase("do"), []);
 
   const activeTabLabel = PERFORMANCE_TABS.find((tab) => tab.key === performanceTab)?.label ?? performanceTab;
-  const levelTitle = level === "corporate" ? "Corporate performance roll-up" : "Department performance roll-up";
+  const signalLabel = performanceSignal === "self" ? "self-assessment" : "moderated";
+  const levelTitle =
+    level === "corporate"
+      ? `Corporate ${signalLabel} performance roll-up`
+      : `Department ${signalLabel} performance roll-up`;
 
   const handleExportPdf = useCallback(() => {
     if (!grid || grid.rows.length === 0) return;
@@ -854,7 +887,12 @@ export function ScorecardPerformanceGrid({
       fileName: `${scopeLabel.replace(/\s+/g, "-")}-performance-FY${fiscalYearLabel?.replace(/\D/g, "") ?? fiscalYearId}`,
       metadata: {
         title: levelTitle,
-        subtitle: grid.performanceSignal === "moderated" ? "Official moderated roll-up" : undefined,
+        subtitle:
+          grid.performanceSignal === "self"
+            ? "Raw self-assessment roll-up"
+            : grid.performanceSignal === "moderated"
+              ? "Official moderated roll-up"
+              : undefined,
         quarter: activeTabLabel,
         userName: scopeLabel,
         department: level === "department" ? (departmentName ?? "—") : "Organisation",
@@ -891,7 +929,7 @@ export function ScorecardPerformanceGrid({
         filters={lineFilters}
         onChange={setLineFilters}
         onSearch={() => {
-          const el = document.getElementById("rollup-scorecard-lines");
+          const el = document.getElementById(`${anchorPrefix}-scorecard-lines`);
           el?.scrollIntoView({ behavior: "smooth", block: "start" });
         }}
         resultCount={filteredRows.length}
@@ -899,7 +937,7 @@ export function ScorecardPerformanceGrid({
         showStatusFilter={false}
       />
 
-      <section id="rollup-performance-period" className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-4 shadow-sm" tabIndex={-1}>
+      <section id={`${anchorPrefix}-performance-period`} className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-4 shadow-sm" tabIndex={-1}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-slate-900">Performance period</h2>
           {grid && grid.rows.length > 0 ? (
@@ -912,7 +950,7 @@ export function ScorecardPerformanceGrid({
             active={performanceTab}
             onChange={setPerformanceTab}
             accent="cyan"
-            idPrefix={`rollup-${level}-period`}
+            idPrefix={`${anchorPrefix}-${level}-period`}
           />
         </div>
       </section>
@@ -926,16 +964,16 @@ export function ScorecardPerformanceGrid({
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
       {loading ? <p className="text-sm text-slate-600">Loading performance roll-up…</p> : null}
 
-      {!loading && grid && grid.rows.length > 0 ? (
+      {grid && grid.rows.length > 0 ? (
         <section
-          id="rollup-quadrant-totals"
+          id={`${anchorPrefix}-quadrant-totals`}
           className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
           tabIndex={-1}
         >
           <h2 className="text-lg font-semibold text-slate-900">Quadrant totals</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines, for every performance
-            view at once.
+            Weighted scores per balanced-scorecard quadrant, rolled up from parent KPI lines for the selected data
+            source.
             {grid.performanceSignal === "self" ? " (Self-evaluated preview.)" : ""}
             {grid.performanceSignal === "moderated" || !grid.performanceSignal
               ? " Official roll-up uses moderated actuals where available."
@@ -997,17 +1035,17 @@ export function ScorecardPerformanceGrid({
         </section>
       ) : null}
 
-      {!loading && grid
+      {grid
         ? level === "corporate" ? (
             <section
-              id="rollup-scorecard-lines"
+              id={`${anchorPrefix}-scorecard-lines`}
               className="scroll-mt-24 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
               tabIndex={-1}
             >
               <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
                 <h2 className="text-lg font-semibold text-slate-900">KPI lines by perspective</h2>
                 <p className="mt-0.5 text-sm text-slate-600">
-                  All corporate KPI lines with moderated performance roll-up. Weights are auto-distributed within each
+                  All corporate KPI lines with {grid.performanceSignal === "self" ? "raw self-assessment" : "moderated"} performance roll-up. Weights are auto-distributed within each
                   perspective (Financial 15%, Customer 15%, Internal Business 60%, Learning 10%).
                 </p>
               </div>
@@ -1035,7 +1073,7 @@ export function ScorecardPerformanceGrid({
               </div>
             </section>
           ) : (
-            <div id="rollup-scorecard-lines" className="scroll-mt-24 space-y-4" tabIndex={-1}>
+            <div id={`${anchorPrefix}-scorecard-lines`} className="scroll-mt-24 space-y-4" tabIndex={-1}>
             {PERSPECTIVE_ORDER.map((perspective) => {
             const allRows = groupedByPerspective.get(perspective) ?? [];
             const kpiGroups = groupScorecardRowsByParent(allRows);
@@ -1089,7 +1127,7 @@ export function ScorecardPerformanceGrid({
           )
         : null}
 
-      {!loading && grid && grid.rows.length === 0 ? (
+      {grid && grid.rows.length === 0 ? (
         <p className="text-sm text-slate-600">No KPI lines with performance data for this selection.</p>
       ) : null}
     </div>

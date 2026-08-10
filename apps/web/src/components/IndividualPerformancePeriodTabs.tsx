@@ -89,7 +89,7 @@ export function IndividualPerformanceSourceLegend({
         Moderated — {variant === "act" ? "CEO-adopted official record" : "manager-calibrated official values"}
       </span>
       <span className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-slate-600">
-        Weighted score = weight × achievement % (objective formula)
+        Achievement % vs pro-rata target · Weighted = weight × achievement % ÷ 100 (capped at line weight)
       </span>
     </div>
   );

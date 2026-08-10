@@ -1,4 +1,5 @@
 import { StandardsKpiKind, StandardsStage, type StandardsProjectProgress } from "#prisma";
+import { resolveStandardsLineTechnicalCommitteeId } from "./standardsKpi.js";
 import { prisma } from "./prisma.js";
 import { buildStandardsMonthlyMatrixReport, type StandardsMonthlyMatrixReport } from "./standardsMonthlyMatrix.js";
 import { STANDARDS_STAGE_CATALOG, stageLabel } from "./standardsStageCatalog.js";
@@ -45,6 +46,14 @@ export type StandardsPipelineReport = {
     enteredByName: string;
   }>;
   monthlyMatrix: StandardsMonthlyMatrixReport;
+  registerLines: Array<{
+    departmentKpiId: string;
+    kpiTitle: string;
+    standardsKpiKind: StandardsKpiKind;
+    technicalCommitteeId: string | null;
+    technicalCommitteeCode: string | null;
+    technicalCommitteeName: string | null;
+  }>;
 };
 
 function isAging(project: Pick<StandardsProjectProgress, "updatedAt">, now = Date.now()) {
@@ -56,7 +65,7 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
   const fiscalYear = await prisma.fiscalYear.findUnique({ where: { id: fiscalYearId } });
   if (!fiscalYear) return null;
 
-  const [projects, deliverableKpis, stageEvents] = await Promise.all([
+  const [projects, deliverableKpis, stageEvents, registerLineRows] = await Promise.all([
     prisma.standardsProjectProgress.findMany({
       where: { fiscalYearId },
       include: {
@@ -76,6 +85,34 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
     prisma.standardsStageEvent.findMany({
       where: { progress: { fiscalYearId } },
       select: { toStage: true, changedAt: true, progressId: true }
+    }),
+    prisma.departmentKPICascaded.findMany({
+      where: {
+        corporateKpi: {
+          fiscalYearId,
+          isStandardsKpi: true,
+          standardsKpiKind: { not: null }
+        }
+      },
+      select: {
+        id: true,
+        initiative: {
+          select: {
+            title: true,
+            technicalCommitteeId: true,
+            technicalCommittee: { select: { id: true, code: true, name: true } }
+          }
+        },
+        corporateKpi: {
+          select: {
+            title: true,
+            standardsKpiKind: true,
+            technicalCommitteeId: true,
+            technicalCommittee: { select: { id: true, code: true, name: true } }
+          }
+        }
+      },
+      orderBy: [{ corporateKpi: { no: "asc" } }, { id: "asc" }]
     })
   ]);
 
@@ -159,6 +196,30 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
     kinds: [StandardsKpiKind.PipelineStatus, StandardsKpiKind.SectorDeliverables]
   });
 
+  const registerLines = registerLineRows
+    .map((row) => {
+      const corp = row.corporateKpi;
+      const kind = corp.standardsKpiKind;
+      if (!kind) return null;
+      const technicalCommitteeId = resolveStandardsLineTechnicalCommitteeId({
+        initiativeTechnicalCommitteeId: row.initiative?.technicalCommitteeId,
+        corporateTechnicalCommitteeId: corp.technicalCommitteeId
+      });
+      const tc = row.initiative?.technicalCommittee ?? corp.technicalCommittee;
+      const kpiTitle = row.initiative?.title?.trim()
+        ? `${corp.title} — ${row.initiative.title}`
+        : corp.title;
+      return {
+        departmentKpiId: row.id,
+        kpiTitle,
+        standardsKpiKind: kind,
+        technicalCommitteeId,
+        technicalCommitteeCode: tc?.code ?? null,
+        technicalCommitteeName: tc?.name ?? null
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null);
+
   return {
     fiscalYearId,
     fiscalYear: { id: fiscalYear.id, year: fiscalYear.year, isActive: fiscalYear.isActive },
@@ -199,6 +260,7 @@ export async function buildStandardsPipelineReport(fiscalYearId: string): Promis
       updatedAt: project.updatedAt.toISOString(),
       enteredByName: project.enteredBy.name
     })),
-    monthlyMatrix
+    monthlyMatrix,
+    registerLines
   };
 }

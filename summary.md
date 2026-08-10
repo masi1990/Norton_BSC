@@ -1,3 +1,9 @@
+pm2 stop norton-bsc-api
+npm run build
+npm run build:web
+pm2 restart norton-bsc-api norton-bsc-web
+
+
 # PMS-BSC Full-Stack Summary (From Login to Runtime Flow)
 
 ## 1) Monorepo Structure

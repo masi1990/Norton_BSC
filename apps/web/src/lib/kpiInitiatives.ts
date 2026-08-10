@@ -24,14 +24,10 @@ type InitiativeAssignment = {
 /** Initiative rows to show under a parent KPI (excludes standalone placeholder lines). */
 export function visibleInitiativeAssignments<T extends InitiativeAssignment>(children: T[]): T[] {
   if (children.length === 0) return [];
-  const corp = {
-    title: children[0].corporateTitle,
-    specificObjective: children[0].specificObjective ?? null
-  };
-  const real = realInitiativesForCorporate(corp, children[0].initiatives ?? []);
-  if (real.length === 0) return [];
-  const realTitles = new Set(real.map((row) => row.title));
-  return children.filter((row) => row.initiativeTitle && realTitles.has(row.initiativeTitle));
+  if (isStandaloneKpiGroup(children)) return [];
+  // Show every cascaded assignment — including placeholder initiative lines that share the
+  // parent KPI title. Hiding them made weights count toward the tier total with no visible row.
+  return [...children];
 }
 
 function corporateFromAssignments<T extends InitiativeAssignment>(children: T[]) {
@@ -49,7 +45,7 @@ export function isStandaloneKpiGroup<T extends InitiativeAssignment>(children: T
   return realInitiativesForCorporate(corp, corp.initiatives).length === 0;
 }
 
-/** Rows to render under a parent KPI — real initiatives only (standalone lines stay on the parent row). */
+/** Rows to render under a parent KPI (standalone lines stay on the parent row only). */
 export function displayAssignmentRows<T extends InitiativeAssignment>(children: T[]): T[] {
   return visibleInitiativeAssignments(children);
 }

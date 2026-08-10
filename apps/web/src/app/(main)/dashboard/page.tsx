@@ -6,6 +6,7 @@ import { DashboardPerformanceOverview } from "@/components/DashboardPerformanceO
 import { DashboardUserManagement } from "@/components/DashboardUserManagement";
 import { CascadeHelpCallout } from "@/components/CascadeHelpCallout";
 import { FinancialCanonicalPanel } from "@/components/FinancialCanonicalPanel";
+import { GlobalPerformanceSyncButton } from "@/components/GlobalPerformanceSyncButton";
 import { StandardsProcessPanel } from "@/components/StandardsProcessPanel";
 import { WorkspaceTabNav } from "@/components/WorkspaceTabNav";
 import { apiJson } from "@/lib/api";
@@ -21,6 +22,7 @@ export default function DashboardPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [fyId, setFyId] = useState("");
+  const [syncRefreshKey, setSyncRefreshKey] = useState(0);
 
   useEffect(() => {
     apiJson<Me>("/api/auth/me")
@@ -70,6 +72,11 @@ export default function DashboardPage() {
 
       <CascadeHelpCallout variant="check" className="mt-0" />
 
+      <GlobalPerformanceSyncButton
+        fiscalYearId={fyId || undefined}
+        onSynced={() => setSyncRefreshKey((k) => k + 1)}
+      />
+
       <WorkspaceTabNav
         tabs={tabs}
         active={tab}
@@ -82,15 +89,17 @@ export default function DashboardPage() {
       />
 
       <div className="min-h-[320px]">
-        {tab === "performance" ? <DashboardPerformanceOverview /> : null}
+        {tab === "performance" ? (
+          <DashboardPerformanceOverview key={syncRefreshKey} />
+        ) : null}
         {tab === "financial" ? (
           <div className="space-y-4">
-            <FinancialCanonicalPanel fiscalYearId={fyId || undefined} />
+            <FinancialCanonicalPanel fiscalYearId={fyId || undefined} refreshKey={syncRefreshKey} />
           </div>
         ) : null}
         {tab === "standards" ? (
           <div className="space-y-4">
-            <StandardsProcessPanel fiscalYearId={fyId || undefined} />
+            <StandardsProcessPanel fiscalYearId={fyId || undefined} refreshKey={syncRefreshKey} />
             <p className="text-sm text-slate-600">
               <Link href="/standards/pipeline" className="font-medium text-cyan-800 underline hover:text-cyan-900">
                 Open full standards pipeline report →

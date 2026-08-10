@@ -1,6 +1,7 @@
 "use client";
 
 import type { StandardsMonthlyMatrixReport, StandardsStageKey } from "@/lib/standardsStageCatalog";
+import { performanceMonthInputClass } from "@/lib/performanceInputStyles";
 
 function MatrixTable({
   title,
@@ -58,11 +59,12 @@ function MatrixTable({
                         min={0}
                         step={1}
                         disabled={disabled}
-                        className="mx-auto w-full min-w-[2.5rem] max-w-[3.25rem] rounded border border-slate-300 bg-white px-1 py-1 text-center text-xs tabular-nums disabled:bg-slate-50"
+                        className={`mx-auto ${performanceMonthInputClass({ saving: disabled })} text-center`}
                         value={value > 0 ? value : ""}
                         placeholder="0"
                         aria-label={`${row.abbreviation} ${monthLabels[idx]}`}
                         onChange={(e) => onMonthChange(row.stage, idx, e.target.value)}
+                        onWheel={(e) => e.currentTarget.blur()}
                       />
                     ) : (
                       <span className="text-slate-800">{value > 0 ? value : "—"}</span>

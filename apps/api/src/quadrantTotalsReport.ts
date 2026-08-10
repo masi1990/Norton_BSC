@@ -1,11 +1,13 @@
-import type { IndividualScorecardSelfAssessment, Measure } from "#prisma";
+import type { IndividualScorecardSelfAssessment, KpiAggregationMode, Measure } from "#prisma";
 import {
+  achievementTargetFromAssignment,
   computeScorecardMetrics,
   effectiveModeratedWeight,
   scorecardToModeratedMonths,
   scorecardToMonths,
   type ComputedScorecardMetrics
 } from "./sharedKpiPerformance.js";
+import { halfYearWeightedScore, halfYearYtdAchievePercent } from "./calculation.js";
 
 export const BSC_PERSPECTIVES = ["Financial", "Customer", "InternalProcess", "LearningAndGrowth"] as const;
 export type BscPerspective = (typeof BSC_PERSPECTIVES)[number];
@@ -29,8 +31,7 @@ export const QUADRANT_VIEWS: Array<{
   {
     key: "halfYear",
     label: "Half-year",
-    hint: "M1–6",
-    combineWeightedKeys: ["q1Weighted", "q2Weighted"]
+    hint: "M1–6"
   },
   { key: "allMonths", label: "All months", hint: "M1–12", weightedKey: "cumulativeWeighted" },
   { key: "cumulative", label: "Cumulative", weightedKey: "cumulativeWeighted" }
@@ -69,10 +70,17 @@ export type QuadrantTotalsReport = {
 type ScorecardWithRelations = IndividualScorecardSelfAssessment & {
   individualKpi: {
     userId: string;
-    user: { name: string };
+    user: {
+      name: string;
+      email?: string | null;
+      department?: { name: string } | null;
+      role?: { name: string } | null;
+    };
     departmentKpi: {
+      targetOutput: number;
+      corporateKpiInitiativeId: string | null;
       department: { name: string };
-      corporateKpi: { perspective: string; measure: Measure };
+      corporateKpi: { perspective: string; measure: Measure; aggregationMode: KpiAggregationMode };
     };
   };
 };
@@ -86,7 +94,17 @@ const emptyPerspectiveMap = (): Record<BscPerspective, number> => ({
 
 const roundWeighted = (value: number) => Number(value.toFixed(2));
 
-const weightedForView = (metrics: ComputedScorecardMetrics, view: (typeof QUADRANT_VIEWS)[number]) => {
+const weightedForView = (
+  metrics: ComputedScorecardMetrics,
+  view: (typeof QUADRANT_VIEWS)[number],
+  weight: number,
+  months: number[],
+  measure: Measure,
+  targetOutput: number
+) => {
+  if (view.key === "halfYear") {
+    return halfYearWeightedScore(halfYearYtdAchievePercent(months, measure, targetOutput), weight);
+  }
   if (view.combineWeightedKeys) {
     return view.combineWeightedKeys.reduce(
       (sum, key) => sum + (Number(metrics[key]) || 0),
@@ -182,18 +200,31 @@ export const buildQuadrantTotalsReport = (
 
     const userId = row.individualKpi.userId;
     const userName = row.individualKpi.user.name;
-    const department = row.individualKpi.departmentKpi.department.name;
+    // Prefer the employee's home department (user profile) over KPI cascade department.
+    const department =
+      row.individualKpi.user.department?.name?.trim() ||
+      row.individualKpi.departmentKpi.department.name;
+    const deptKpi = row.individualKpi.departmentKpi;
+    const achievementTarget = achievementTargetFromAssignment({
+      aggregationMode: corp.aggregationMode,
+      departmentKpiTarget: deptKpi.targetOutput,
+      assignmentTarget: row.targetOutput,
+      corporateKpiInitiativeId: deptKpi.corporateKpiInitiativeId
+    });
+
+    const selfMonths = scorecardToMonths(row);
+    const modMonths = scorecardToModeratedMonths(row, { fallbackToSelf: true });
 
     const selfMetrics = computeScorecardMetrics(
-      scorecardToMonths(row),
+      selfMonths,
       corp.measure,
-      row.targetOutput,
+      achievementTarget,
       row.weight
     );
     const modMetrics = computeScorecardMetrics(
-      scorecardToModeratedMonths(row, { fallbackToSelf: true }),
+      modMonths,
       corp.measure,
-      row.targetOutput,
+      achievementTarget,
       effectiveModeratedWeight(row)
     );
 
@@ -226,8 +257,23 @@ export const buildQuadrantTotalsReport = (
     }
 
     for (const view of QUADRANT_VIEWS) {
-      const selfValue = weightedForView(selfMetrics, view);
-      const modValue = weightedForView(modMetrics, view);
+      const modWeight = effectiveModeratedWeight(row);
+      const selfValue = weightedForView(
+        selfMetrics,
+        view,
+        row.weight,
+        selfMonths,
+        corp.measure,
+        achievementTarget
+      );
+      const modValue = weightedForView(
+        modMetrics,
+        view,
+        modWeight,
+        modMonths,
+        corp.measure,
+        achievementTarget
+      );
       orgSelf[view.key][perspective] += selfValue;
       orgModerated[view.key][perspective] += modValue;
       employee.self[view.key][perspective] += selfValue;

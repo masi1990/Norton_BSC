@@ -45,6 +45,7 @@ const NAV_META: Record<
   "/pdca": { icon: "pdca", group: "Plan" },
   "/corporate-scorecard": { icon: "hierarchy", group: "Plan", lens: "Corporate" },
   "/corporate-scorecard/kpis": { icon: "corporate-scorecard", group: "Plan", lens: "Corporate" },
+  "/plan/kpi-migration": { icon: "corporate-scorecard", group: "Plan", lens: "Corporate" },
   "/corporate-scorecard/performance": { icon: "corporate-scorecard", group: "Check", lens: "Corporate" },
   "/department-scorecards": { icon: "department-scorecards", group: "Plan", lens: "Departmental" },
   "/individual-scorecard": { icon: "individual-scorecard", group: "Plan", lens: "Individual" },
@@ -56,6 +57,7 @@ const NAV_META: Record<
   "/setup": { icon: "setup", group: "Plan" },
   "/staff": { icon: "staff", group: "Do", lens: "Individual" },
   "/staff/check": { icon: "staff", group: "Check", lens: "Individual" },
+  "/staff/check/approvals": { icon: "individual-card-approvals", group: "Check", lens: "Individual" },
   "/staff/act": { icon: "staff", group: "Act", lens: "Individual" },
   "/manager": { icon: "manager", group: "Do", lens: "Departmental" },
   "/moderation": { icon: "moderation", group: "Check" },
@@ -370,19 +372,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const visibleNav = PORTAL_NAV.filter((item) => (me ? canSeeNav(me.role, item.href) : false));
   const navGroups = PDCA_GROUPS.map((group) => ({
     ...group,
-    items: visibleNav.filter((item) => (NAV_META[item.href]?.group ?? "Plan") === group.title)
+    items: visibleNav
+      .filter((item) => (NAV_META[item.href]?.group ?? "Plan") === group.title)
+      .sort((a, b) => a.step - b.step)
   })).filter((group) => group.items.length > 0);
 
   const { badges: navBadges } = useNavBadges(activeContext?.fiscalYear?.id, pathname ?? "");
 
   const isNavItemActive = (href: string) => {
-    if (href === "/corporate-scorecard") {
-      return pathname === "/corporate-scorecard";
-    }
-    if (href === "/corporate-scorecard/kpis") {
-      return pathname === "/corporate-scorecard/kpis" || (pathname != null && pathname.startsWith("/corporate-scorecard/kpis/"));
-    }
-    return pathname === href || (pathname != null && pathname.startsWith(`${href}/`));
+    if (!pathname) return false;
+    const matches = visibleNav.filter((item) => {
+      if (pathname === item.href) return true;
+      return pathname.startsWith(`${item.href}/`);
+    });
+    if (matches.length === 0) return false;
+    const bestMatch = matches.reduce((longest, item) =>
+      item.href.length > longest.href.length ? item : longest
+    );
+    return bestMatch.href === href;
   };
 
   const navBadgeForHref = (href: string) => {
@@ -604,7 +611,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {mobileNavOpen ? (
             <div id="mobile-portal-nav" className="mt-2 space-y-2.5">
               {PDCA_GROUPS.map((group) => {
-                const groupItems = visibleNav.filter((item) => (NAV_META[item.href]?.group ?? "Plan") === group.title);
+                const groupItems = visibleNav
+                  .filter((item) => (NAV_META[item.href]?.group ?? "Plan") === group.title)
+                  .sort((a, b) => a.step - b.step);
                 if (groupItems.length === 0) return null;
                 const theme = PHASE_THEME[group.title];
                 return (

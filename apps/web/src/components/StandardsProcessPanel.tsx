@@ -19,9 +19,10 @@ type PipelineReport = {
 type Props = {
   fiscalYearId?: string;
   className?: string;
+  refreshKey?: number;
 };
 
-export function StandardsProcessPanel({ fiscalYearId, className = "" }: Props) {
+export function StandardsProcessPanel({ fiscalYearId, className = "", refreshKey = 0 }: Props) {
   const [report, setReport] = useState<PipelineReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +45,7 @@ export function StandardsProcessPanel({ fiscalYearId, className = "" }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [fiscalYearId]);
+  }, [fiscalYearId, refreshKey]);
 
   useEffect(() => {
     void load();

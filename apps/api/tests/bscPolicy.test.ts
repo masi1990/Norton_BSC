@@ -5,6 +5,7 @@ import {
   expectedTotalWeightForTier,
   TIER_PERSPECTIVE_WEIGHTS,
   validatePerspectiveAssignmentWeights,
+  validateWeightDistributionHardLimits,
   WEIGHT_TOLERANCE
 } from "../src/staffTierPolicy.js";
 import { sumWeightsByPerspective, totalLineWeight } from "../src/scorecardWeights.js";
@@ -87,6 +88,27 @@ describe("staff tier perspective validation", () => {
     };
     const v = validatePerspectiveAssignmentWeights(sums, 100, "TopManagement");
     expect(v.ok).toBe(true);
+  });
+
+  it("hard limits allow partial distribution under tier caps", () => {
+    const rows = [
+      { perspective: "Financial" as const, weight: 10 },
+      { perspective: "Financial" as const, weight: 2.5 }
+    ];
+    const active = activePerspectivesFromRows(rows);
+    const sums = sumWeightsByPerspective(rows);
+    const total = totalLineWeight(rows);
+    const v = validateWeightDistributionHardLimits(sums, total, "TopManagement", active);
+    expect(v.ok).toBe(true);
+    expect(total).toBe(12.5);
+  });
+
+  it("hard limits still reject exceeded perspective caps", () => {
+    const rows = [{ perspective: "Financial" as const, weight: 15.1 }];
+    const active = activePerspectivesFromRows(rows);
+    const sums = sumWeightsByPerspective(rows);
+    const v = validateWeightDistributionHardLimits(sums, 15.1, "TopManagement", active);
+    expect(v.ok).toBe(false);
   });
 });
 

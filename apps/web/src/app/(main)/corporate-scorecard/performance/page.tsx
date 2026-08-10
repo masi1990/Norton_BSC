@@ -13,6 +13,8 @@ import { SectionJumpNav } from "@/components/SectionJumpNav";
 import { ScorecardWorkspaceNav } from "@/components/ScorecardWorkspaceNav";
 import { ScorecardPerformanceGrid } from "@/components/ScorecardPerformanceGrid";
 import { IndividualPerformancePeriodTabs } from "@/components/IndividualPerformancePeriodTabs";
+import { ApprovalWorkflowSteps } from "@/components/IndividualCardSignatureSection";
+import { signatureStatusLabel, signatureStatusTone } from "@/components/DigitalSignaturePad";
 import { REVIEW_PHASE_LABEL, type PerformanceReviewPhase } from "@/lib/performanceReviewBands";
 import { SIGNATURE_SCOPE_LABEL } from "@/lib/signatureScope";
 import { tabPanelProps } from "@/lib/accessibleTabs";
@@ -21,6 +23,7 @@ type Me = { id: string; name: string; role: string };
 type FiscalYear = { id: string; year: number; isActive?: boolean };
 
 type CorpPerfPhase = "MidYear" | "YearEnd";
+type CorporatePerformanceView = "all" | "self" | "moderated";
 
 const PHASE_TABS = [
   {
@@ -39,13 +42,70 @@ const PHASE_TABS = [
   }
 ];
 
+const VIEW_TABS: Array<{ key: CorporatePerformanceView; label: string; description: string }> = [
+  {
+    key: "all",
+    label: "All",
+    description: "Show raw self-assessment first, then the official moderated corporate scorecard."
+  },
+  {
+    key: "self",
+    label: "Self assessment only",
+    description: "Raw corporate scorecard from user self-assessment values."
+  },
+  {
+    key: "moderated",
+    label: "Moderated only",
+    description: "Official moderated corporate scorecard."
+  }
+];
+
+function ModeratedApprovalSummary({
+  signature,
+  scopeLabel,
+  fiscalYearLabel
+}: {
+  signature: CorporateCardSignatureRecord | null;
+  scopeLabel: string;
+  fiscalYearLabel: string;
+}) {
+  const status = signature?.status ?? "PendingEmployee";
+  const approved = status === "CeoApproved";
+  return (
+    <div
+      className={`rounded-lg border px-4 py-3 ${
+        approved ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-white"
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-slate-900">
+            {approved ? "Official moderated corporate scorecard approved" : "Moderated approval status"}
+          </p>
+          <p className="mt-1 text-xs text-slate-600">
+            {scopeLabel} for {fiscalYearLabel || "the selected fiscal year"} uses moderated values from the
+            moderation workflow. Approval status mirrors the moderated scorecard approvals page.
+          </p>
+        </div>
+        <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${signatureStatusTone[status]}`}>
+          {signatureStatusLabel[status]}
+        </span>
+      </div>
+      <div className="mt-3">
+        <ApprovalWorkflowSteps status={status} />
+      </div>
+    </div>
+  );
+}
+
 function CorporateReviewSection({
   fiscalYearId,
   fiscalYearLabel,
   me,
   elevated,
   reviewPhase,
-  defaultPerformanceTab
+  defaultPerformanceTab,
+  viewFilter
 }: {
   fiscalYearId: string;
   fiscalYearLabel: string;
@@ -53,6 +113,7 @@ function CorporateReviewSection({
   elevated: boolean;
   reviewPhase: PerformanceReviewPhase;
   defaultPerformanceTab: "halfYear" | "cumulative";
+  viewFilter: CorporatePerformanceView;
 }) {
   const [cardSignature, setCardSignature] = useState<CorporateCardSignatureRecord | null>(null);
   const scopeLabel = SIGNATURE_SCOPE_LABEL[reviewPhase === "MidYear" ? "MidYearModerated" : "YearEndModerated"];
@@ -86,6 +147,8 @@ function CorporateReviewSection({
       cardSignature.status === "PendingEmployee" ||
       cardSignature.status === "ReturnedForAmendments") &&
     (cardSignature?.canSign !== false);
+  const showSelf = viewFilter === "all" || viewFilter === "self";
+  const showModerated = viewFilter === "all" || viewFilter === "moderated";
 
   return (
     <section
@@ -113,14 +176,53 @@ function CorporateReviewSection({
         ) : null}
       </div>
 
-      <ScorecardPerformanceGrid
-        level="corporate"
-        fiscalYearId={fiscalYearId}
-        fiscalYearLabel={fiscalYearLabel}
-        defaultPerformanceTab={defaultPerformanceTab}
-      />
+      {showSelf ? (
+        <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Raw self assessment</p>
+            <h3 className="text-base font-semibold text-slate-900">Corporate scorecard from user self entries</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              This view uses only raw monthly values reported by users before moderation adjustments.
+            </p>
+          </div>
+          <ScorecardPerformanceGrid
+            level="corporate"
+            fiscalYearId={fiscalYearId}
+            fiscalYearLabel={fiscalYearLabel}
+            defaultPerformanceTab={defaultPerformanceTab}
+            performanceSignal="self"
+            anchorPrefix={`${reviewPhase.toLowerCase()}-self-rollup`}
+          />
+        </section>
+      ) : null}
 
-      {elevated ? (
+      {showModerated ? (
+        <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Moderated official record</p>
+            <h3 className="text-base font-semibold text-slate-900">Moderated corporate scorecard</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              This view uses moderated monthly values and shows whether the corporate moderated scorecard has been
+              approved.
+            </p>
+          </div>
+          <ModeratedApprovalSummary
+            signature={cardSignature}
+            scopeLabel={scopeLabel}
+            fiscalYearLabel={fiscalYearLabel}
+          />
+          <ScorecardPerformanceGrid
+            level="corporate"
+            fiscalYearId={fiscalYearId}
+            fiscalYearLabel={fiscalYearLabel}
+            defaultPerformanceTab={defaultPerformanceTab}
+            performanceSignal="moderated"
+            anchorPrefix={`${reviewPhase.toLowerCase()}-moderated-rollup`}
+          />
+        </section>
+      ) : null}
+
+      {elevated && showModerated ? (
         <div id="corp-perf-signatures">
           <CorporateCardSignatureSection
             fiscalYearId={fiscalYearId}
@@ -148,6 +250,7 @@ export default function CorporateCardPerformancePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activePhase, setActivePhase] = useState<CorpPerfPhase>("MidYear");
+  const [performanceView, setPerformanceView] = useState<CorporatePerformanceView>("all");
 
   const elevated = me ? roleHasAtLeast(me.role, "Manager") : false;
   const fiscalYearLabel = fiscalYears.find((fy) => fy.id === fiscalYearId)
@@ -255,6 +358,32 @@ export default function CorporateCardPerformancePage() {
             idPrefix="corp-perf-phase"
             showPanel={false}
           />
+          <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+            <p className="text-sm font-semibold text-slate-900">Corporate performance view</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {VIEW_TABS.map((view) => {
+                const active = performanceView === view.key;
+                return (
+                  <button
+                    key={view.key}
+                    type="button"
+                    onClick={() => setPerformanceView(view.key)}
+                    className={`rounded-lg border px-3 py-2 text-left text-sm transition ${
+                      active
+                        ? "border-cyan-700 bg-cyan-800 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                    title={view.description}
+                  >
+                    {view.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-xs text-slate-600">
+              {VIEW_TABS.find((view) => view.key === performanceView)?.description}
+            </p>
+          </div>
           <div {...tabPanelProps("corp-perf-phase", periodTabKey, "corp-perf-phase-panel")} className="mt-4">
             {activePhase === "MidYear" ? (
               <CorporateReviewSection
@@ -264,6 +393,7 @@ export default function CorporateCardPerformancePage() {
                 elevated={elevated}
                 reviewPhase="MidYear"
                 defaultPerformanceTab="halfYear"
+                viewFilter={performanceView}
               />
             ) : (
               <CorporateReviewSection
@@ -273,6 +403,7 @@ export default function CorporateCardPerformancePage() {
                 elevated={elevated}
                 reviewPhase="YearEnd"
                 defaultPerformanceTab="cumulative"
+                viewFilter={performanceView}
               />
             )}
           </div>

@@ -9,21 +9,27 @@ type ScorecardWeightedScoreProps = {
   achievePercent: number;
   weight: number;
   className?: string;
+  compact?: boolean;
+  /** When set (e.g. half-year Q1+Q2 sum), replaces the default weight × achievement caption. */
+  formulaSubtext?: string;
 };
 
 export function ScorecardWeightedScore({
   weighted,
   achievePercent,
   weight,
-  className = ""
+  className = "",
+  compact = false,
+  formulaSubtext
 }: ScorecardWeightedScoreProps) {
   const capped = isWeightedScoreCapped(achievePercent, weight);
   const uncapped = rawWeightedScore(achievePercent, weight);
+  const subtextClass = compact ? "text-[10px]" : "text-[11px]";
 
   return (
     <span className={`inline-flex flex-col gap-0.5 ${className}`}>
-      <span className="inline-flex items-center gap-1">
-        <span className="tabular-nums">{fmt(weighted)}</span>
+      <span className="inline-flex items-center gap-1 tabular-nums text-slate-800">
+        <span>{fmt(weighted)}</span>
         {capped ? (
           <span
             className="inline-flex rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900"
@@ -43,12 +49,20 @@ export function ScorecardWeightedScore({
       </span>
       {capped ? (
         <span
-          className="text-[10px] tabular-nums text-slate-500"
-          title="What the weighted score would have been without the line-weight cap."
+          className={`leading-tight text-amber-800 ${subtextClass}`}
+          title="Weighted score = line weight × achievement % ÷ 100, capped at line weight."
         >
-          {fmt(uncapped)} before cap
+          Capped at {weight.toFixed(1)}% — was {fmt(uncapped)}
         </span>
-      ) : null}
+      ) : formulaSubtext ? (
+        <span className={`leading-tight text-slate-500 ${subtextClass}`} title={formulaSubtext}>
+          {formulaSubtext}
+        </span>
+      ) : (
+        <span className={`leading-tight text-slate-500 ${subtextClass}`}>
+          {weight.toFixed(1)}% × {fmt(achievePercent, 1)}%
+        </span>
+      )}
     </span>
   );
 }

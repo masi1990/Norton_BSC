@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
+import { NAV_BADGES_REFRESH_EVENT } from "@/lib/refreshNavBadges";
 
 export type NavBadges = {
   staff: number;
@@ -50,8 +51,15 @@ export function useNavBadges(fiscalYearId?: string, refreshKey?: string) {
     const onFocus = () => {
       void reload();
     };
+    const onRefresh = () => {
+      void reload();
+    };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener(NAV_BADGES_REFRESH_EVENT, onRefresh);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(NAV_BADGES_REFRESH_EVENT, onRefresh);
+    };
   }, [reload]);
 
   return { badges, reload };
