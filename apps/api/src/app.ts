@@ -5043,6 +5043,51 @@ app.delete("/api/kpis/corporate/:id/risks/:riskId", requireManagerPlus, async (r
   res.status(204).send();
 });
 
+app.post(
+  "/api/kpis/corporate/redistribute-weights",
+  requireManagerPlus,
+  async (req, res) => {
+    const body = z
+      .object({ fiscalYearId: z.string().min(1).optional() })
+      .parse(req.body ?? {});
+
+    let fiscalYearId = body.fiscalYearId ?? null;
+    if (!fiscalYearId) {
+      const active = await prisma.fiscalYear.findFirst({
+        where: activeFiscalYearLineWhere,
+        select: { id: true }
+      });
+      if (!active) {
+        res.status(400).json({ error: "No active fiscal year" });
+        return;
+      }
+      fiscalYearId = active.id;
+    } else {
+      const exists = await prisma.fiscalYear.findUnique({
+        where: { id: fiscalYearId },
+        select: { id: true }
+      });
+      if (!exists) {
+        res.status(404).json({ error: "Fiscal year not found" });
+        return;
+      }
+    }
+
+    const result = await redistributeCorporateKpiWeightsEvenly(fiscalYearId);
+    await writeAudit({
+      prisma,
+      actorId: req.user?.id,
+      actorRole: req.user?.role,
+      action: "update",
+      entityType: "CorporateKPI",
+      entityId: fiscalYearId,
+      after: result,
+      source: req.path
+    });
+    res.json({ fiscalYearId, ...result });
+  }
+);
+
 app.patch("/api/kpis/corporate/:id", requireManagerPlus, async (req, res) => {
   const payload = corporateKpiInputSchema.partial().parse(req.body);
   const before = await prisma.corporateKPI.findUnique({
