@@ -11,7 +11,9 @@ export async function redistributeCorporateKpiWeightsEvenly(fiscalYearId: string
 }> {
   const kpis = await prisma.corporateKPI.findMany({
     where: { fiscalYearId },
-    select: { id: true, perspective: true, weight: true }
+    select: { id: true, perspective: true, weight: true },
+    // Stable order so largest-remainder / last-row rounding is idempotent across runs.
+    orderBy: [{ perspective: "asc" }, { id: "asc" }]
   });
 
   const rows = kpis.map((k) => ({
